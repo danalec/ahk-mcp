@@ -121,6 +121,12 @@ bool RustAhkClient::IsConfigured() const
     return false;
 }
 
+std::wstring RustAhkClient::ExePath() const
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    return (mode_ == Mode::Stdio && FileExistsW(exe_path_)) ? exe_path_ : std::wstring();
+}
+
 bool RustAhkClient::ParseRustOracleName(const std::string &name, std::string &out_dialect)
 {
     std::string low = enc::ToLowerAscii(name);
@@ -147,6 +153,16 @@ bool RustAhkClient::ParseRustOracleName(const std::string &name, std::string &ou
     if (low == "rust-ks20")
     {
         out_dialect = "ks20";
+        return true;
+    }
+    if (low == "rust-h1")
+    {
+        out_dialect = "h1";
+        return true;
+    }
+    if (low == "rust-h2")
+    {
+        out_dialect = "h2";
         return true;
     }
     return false;
@@ -571,7 +587,8 @@ json::Value RustAhkClient::Check(const std::string &source, const std::string &d
 }
 
 json::Value RustAhkClient::Run(const std::string &source, const std::string &dialect,
-                               const std::vector<std::string> &script_args)
+                               const std::vector<std::string> &script_args,
+                               bool trace, uint32_t trace_capacity)
 {
     json::Value args = json::Value::Object();
     args.Set("source", json::Value::String(source));
@@ -583,6 +600,12 @@ json::Value RustAhkClient::Run(const std::string &source, const std::string &dia
         for (const auto &a : script_args)
             arr.Push(json::Value::String(a));
         args.Set("args", std::move(arr));
+    }
+    if (trace)
+    {
+        args.Set("trace", json::Value::Bool(true));
+        if (trace_capacity > 0)
+            args.Set("trace_capacity", json::Value::Int((int64_t)trace_capacity));
     }
     json::Value r = CallTool("run", args);
     if (r.IsObject() && !r.find("ok"))

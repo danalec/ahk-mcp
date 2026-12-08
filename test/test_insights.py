@@ -144,6 +144,119 @@ def main():
                   and dt.get("ok") is True,
                   repr((surf, rchk, rrun, dt)))
 
+            # 4a. Rust `run(..., trace=True)` returns structured events + callHotspots
+            tr_rust_src = (
+                "#NoTrayIcon\n"
+                "res := OuterR(5)\n"
+                "FileAppend(res, \"*\")\n"
+                "OuterR(n) {\n"
+                "    return InnerR(n) + 1\n"
+                "}\n"
+                "InnerR(k) {\n"
+                "    tot := 0\n"
+                "    Loop k\n"
+                "        tot += A_Index\n"
+                "    return tot\n"
+                "}\n"
+            )
+            r_tr = c.tool("run", {"source": tr_rust_src, "interpreter": "rust-v2.1", "trace": True})
+            r_evs = r_tr.get("trace", {}).get("events", [])
+            r_kinds = {e.get("kind") for e in r_evs}
+            r_pr = r_tr.get("profile", {})
+            check("Rust run trace=True emits line/call_enter/call_leave & callHotspots",
+                  r_tr.get("ok") is True and r_tr.get("console") == "16"
+                  and {"line", "call_enter", "call_leave"}.issubset(r_kinds)
+                  and len(r_pr.get("hotspots", [])) >= 4
+                  and len(r_pr.get("callHotspots", [])) >= 2,
+                  repr((r_kinds, r_pr)))
+
+            # 4b. Line-by-line diff_trace comparing rust-v2.1 vs v2.1 (match + divergence)
+            dt_match = c.tool("diff_trace", {
+                "source": "#NoTrayIcon\na := 2\nb := a + 3\nFileAppend(b, \"*\")\n",
+                "interp_a": "rust-v2.1",
+                "interp_b": "v2.1",
+            })
+            dt_div = c.tool("diff_trace", {
+                "source": (
+                    "#NoTrayIcon\n"
+                    "if InStr(A_AhkVersion, \"2.1\")\n"
+                    "    x := 100\n"
+                    "else\n"
+                    "    x := 200\n"
+                    "FileAppend(x, \"*\")\n"
+                ),
+                "interp_a": "rust-v2.1",
+                "interp_b": "v2.1",
+            })
+            div_info = dt_div.get("divergence", {})
+            check("line-by-line diff_trace across rust-v2.1 vs v2.1 detects parity & branch divergence",
+                  dt_match.get("ok") is True
+                  and dt_match.get("sideA", {}).get("eventCount", 0) > 0
+                  and dt_match.get("sideB", {}).get("eventCount", 0) > 0
+                  and dt_div.get("ok") is True
+                  and (div_info.get("traceDiverged") is True or div_info.get("diverged") is True),
+                  repr((dt_match, dt_div)))
+
+            # 4c. Interactive DBGp session against Rust ahk (`--debug`)
+            dbg_src = (
+                "#NoTrayIcon\n"
+                "SumUp(n) {\n"
+                "    acc := n * 2\n"
+                "    return acc + 1\n"
+                "}\n"
+                "x := 5\n"
+                "res := SumUp(x)\n"
+                "FileAppend(res, \"*\")\n"
+            )
+            rdl = c.tool("debug_launch", {"source": dbg_src, "interpreter": "rust-v2.1", "stop_on_entry": True})
+            rsid = rdl.get("sessionId")
+            rbp = c.tool("breakpoint_set", {"session_id": rsid, "line": 3})
+            rcont = c.tool("debug_continue", {"session_id": rsid, "wait_ms": 5000})
+            rstk = c.tool("stack_get", {"session_id": rsid})
+            rstep = c.tool("debug_step", {"session_id": rsid, "mode": "over", "wait_ms": 5000})
+            rvars = c.tool("vars_get", {"session_id": rsid, "context": "all"})
+            rvset = c.tool("var_set", {"session_id": rsid, "name": "acc", "context": "local", "type": "integer", "value": "99"})
+            rcont2 = c.tool("debug_continue", {"session_id": rsid, "wait_ms": 5000})
+            rterm = c.tool("debug_terminate", {"session_id": rsid})
+            loc_names = {v.get("name"): v.get("value") for v in rvars.get("locals", [])}
+            check("Rust ahk native DBGp debug_launch/bp/continue/stack/vars/var_set/step works",
+                  rdl.get("ok") is True and rbp.get("ok") is True
+                  and rcont.get("paused") is True and rcont.get("frame", {}).get("line") == 3
+                  and len(rstk.get("frames", [])) >= 2
+                  and rstep.get("paused") is True and rstep.get("frame", {}).get("line") == 4
+                  and loc_names.get("n") == "5" and loc_names.get("acc") == "10"
+                  and rvset.get("ok") is True
+                  and rcont2.get("state") == "exited"
+                  and rterm.get("output") == "100",
+                  repr((rdl, rcont, rstk, rstep, rvars, rvset, rcont2, rterm)))
+
+            # 4d. AHK_REFERENCE_MCP peer delegation from Rust ahk -> ahk-mcp-hub.exe
+            rust_exe = rust_info.get("path", "")
+            hub_exe = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "ahk-mcp-hub.exe")
+            if rust_exe and os.path.exists(rust_exe) and os.path.exists(hub_exe):
+                import json as _json, subprocess as _sp
+                peer_env = os.environ.copy()
+                peer_env["AHK_REFERENCE_MCP"] = hub_exe
+                proc = _sp.Popen([rust_exe, "--mcp"], stdin=_sp.PIPE, stdout=_sp.PIPE, stderr=_sp.PIPE, env=peer_env)
+                try:
+                    req_init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}\n'
+                    req_diff = _json.dumps({
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": "diff", "arguments": {"source": "MsgBox, from-peer\n", "dialect": "v1"}},
+                    }) + "\n"
+                    out_bytes, _ = proc.communicate((req_init + req_diff).encode("utf-8"), timeout=15)
+                    lines_p = [l for l in out_bytes.decode("utf-8", "replace").splitlines() if l.strip()]
+                    diff_pay = _json.loads(_json.loads(lines_p[-1])["result"]["content"][0]["text"])
+                    check("AHK_REFERENCE_MCP delegates Rust diff through ahk-mcp-hub.exe without MsgBox hang",
+                          diff_pay.get("v1", {}).get("hung") is False
+                          and diff_pay.get("v1", {}).get("code") == 0,
+                          repr(diff_pay))
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+
             pm = c.tool("probe_matrix", {
                 "mode": "check",
                 "interpreters": ["v1", "v2.1", "rust-v2.1"],

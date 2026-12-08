@@ -29,12 +29,14 @@ public:
     void AutoDiscover(const std::wstring &hub_dir);
 
     bool IsConfigured() const;
+    std::wstring ExePath() const;
     json::Value Status();
 
     // Runs `check`, `run`, or `surface` on Rust `ahk` over MCP.
     json::Value Check(const std::string &source, const std::string &dialect);
     json::Value Run(const std::string &source, const std::string &dialect,
-                    const std::vector<std::string> &args = {});
+                    const std::vector<std::string> &args = {},
+                    bool trace = false, uint32_t trace_capacity = 0);
     json::Value Surface(const std::string &dialect, const std::string &name = std::string());
 
     static bool ParseRustOracleName(const std::string &name, std::string &out_dialect);

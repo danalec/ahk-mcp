@@ -134,6 +134,9 @@ public:
 
     bool LaunchDebug(const Oracle &oracle, const DebugLaunchRequest &req,
                      std::shared_ptr<DebugSession> &out_session, std::string &out_err);
+    bool LaunchRustDebug(const std::wstring &rust_exe, const std::string &interp_name,
+                         const std::string &dialect, const DebugLaunchRequest &req,
+                         std::shared_ptr<DebugSession> &out_session, std::string &out_err);
     bool AttachDebug(const DebugAttachRequest &req,
                      std::shared_ptr<DebugSession> &out_session, std::string &out_err);
     std::shared_ptr<DebugSession> GetSession(const std::string &id);

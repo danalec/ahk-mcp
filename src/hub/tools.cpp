@@ -686,7 +686,11 @@ json::Value ToolRegistry::ToolRun(const json::Value &args)
             std::string inline_src = req.source;
             if (inline_src.empty() && !req.file.empty() && !ReadFileUtf8ForInline(req.file, inline_src))
                 return ErrJson("could not read file for Rust ahk run: " + req.file);
-            json::Value r = rust_ahk_->Run(inline_src, rust_dialect, req.args);
+            uint32_t cap = 0;
+            if (const json::Value *cv = args.find("trace_capacity"))
+                if (cv->IsNumber() && cv->AsInt64(0) > 0)
+                    cap = (uint32_t)cv->AsInt64(0);
+            json::Value r = rust_ahk_->Run(inline_src, rust_dialect, req.args, req.trace, cap);
             if (r.IsObject())
                 r.Set("interpreter", json::Value::String(interp));
             return r;
@@ -786,6 +790,31 @@ json::Value ToolRegistry::ToolDebugLaunch(const json::Value &args)
     if (trv && trv->IsBool()) req.trace_enabled = trv->AsBool(false);
 
     std::string interp = (iv && iv->IsString() && !iv->AsString().empty()) ? iv->AsString() : "auto";
+    {
+        std::string rust_dialect;
+        if (RustAhkClient::ParseRustOracleName(interp, rust_dialect))
+        {
+            if (!rust_ahk_)
+                return ErrJson("RustAhkClient not initialized");
+            std::wstring exe = rust_ahk_->ExePath();
+            if (exe.empty())
+                return ErrJson("debug_launch requires local Rust ahk executable (--rust-ahk or auto-discovered), not TCP-only mode");
+            std::shared_ptr<DebugSession> sess;
+            std::string err;
+            if (!sessions_.LaunchRustDebug(exe, interp, rust_dialect, req, sess, err))
+                return ErrJson(err);
+            json::Value out = sess->SnapshotSummary();
+            out.Set("ok", json::Value::Bool(true));
+            if (req.stop_on_entry && sess->dbgp)
+            {
+                std::vector<DbgpStackFrame> frames;
+                std::string serr;
+                if (sess->dbgp->GetStack(frames, serr) && !frames.empty())
+                    out.Set("frame", FrameToJson(frames[0]));
+            }
+            return out;
+        }
+    }
     Oracle chosen;
     if (interp == "auto")
     {
@@ -1572,8 +1601,8 @@ json::Value ToolRegistry::ToolDiffTrace(const json::Value &args)
         return ErrJson("could not read file for Rust ahk diff: " + req.file);
     }
 
-    auto run_rust_side = [&](const std::string &name, const std::string &dialect) {
-        json::Value r = rust_ahk_->Run(inline_src, dialect, req.args);
+    auto run_rust_side = [&](const std::string &name, const std::string &dialect, json::Value &out_trace) {
+        json::Value r = rust_ahk_->Run(inline_src, dialect, req.args, true, req.trace_capacity);
         json::Value s = json::Value::Object();
         s.Set("interpreter", json::Value::String(name));
         bool ok = r.find("ok") ? r.find("ok")->AsBool(false) : false;
@@ -1586,6 +1615,17 @@ json::Value ToolRegistry::ToolDiffTrace(const json::Value &args)
         {
             if (ev->IsString() && !ev->AsString().empty())
                 s.Set("error", *ev);
+        }
+        if (const json::Value *tr = r.find("trace"))
+        {
+            out_trace = *tr;
+            if (const json::Value *evs = tr->find("events"))
+                s.Set("eventCount", json::Value::Int((int64_t)evs->items.size()));
+        }
+        if (const json::Value *pr = r.find("profile"))
+        {
+            if (const json::Value *te = pr->find("totalLineExecutions"))
+                s.Set("totalLineExecutions", *te);
         }
         if (const json::Value *st = r.find("steps"))
             s.Set("steps", *st);
@@ -1609,18 +1649,95 @@ json::Value ToolRegistry::ToolDiffTrace(const json::Value &args)
         return s;
     };
 
+    auto extract_line_events = [](const json::Value &trace_obj) {
+        std::vector<json::Value> lines;
+        if (const json::Value *evs = trace_obj.find("events"))
+        {
+            if (evs->IsArray())
+            {
+                for (const auto &ev : evs->items)
+                {
+                    const json::Value *kv = ev.find("kind");
+                    if (!kv || kv->AsString() == "line")
+                        lines.push_back(ev);
+                }
+            }
+        }
+        return lines;
+    };
+
     if (a_is_rust || b_is_rust)
     {
-        json::Value sa = a_is_rust ? run_rust_side(ia, rust_da) : summarize_vanilla(oa, sessions_.RunOneShot(oa, req));
-        json::Value sb = b_is_rust ? run_rust_side(ib, rust_db) : summarize_vanilla(ob, sessions_.RunOneShot(ob, req));
+        json::Value tr_a = json::Value::Null();
+        json::Value tr_b = json::Value::Null();
+        json::Value sa, sb;
+        if (a_is_rust)
+        {
+            sa = run_rust_side(ia, rust_da, tr_a);
+        }
+        else
+        {
+            OneShotResult ra = sessions_.RunOneShot(oa, req);
+            tr_a = ra.trace;
+            sa = summarize_vanilla(oa, ra);
+        }
+        if (b_is_rust)
+        {
+            sb = run_rust_side(ib, rust_db, tr_b);
+        }
+        else
+        {
+            OneShotResult rb = sessions_.RunOneShot(ob, req);
+            tr_b = rb.trace;
+            sb = summarize_vanilla(ob, rb);
+        }
+
+        std::vector<json::Value> la_evs = extract_line_events(tr_a);
+        std::vector<json::Value> lb_evs = extract_line_events(tr_b);
+        size_t na = la_evs.size(), nb = lb_evs.size();
+        size_t nmin = na < nb ? na : nb;
+        bool trace_div = false;
+        size_t div_idx = 0;
+        json::Value step_a = json::Value::Null();
+        json::Value step_b = json::Value::Null();
+        if (na > 0 && nb > 0)
+        {
+            for (size_t i = 0; i < nmin; ++i)
+            {
+                int64_t la = la_evs[i].find("line") ? la_evs[i].find("line")->AsInt64(0) : 0;
+                int64_t lb = lb_evs[i].find("line") ? lb_evs[i].find("line")->AsInt64(0) : 0;
+                if (la != lb)
+                {
+                    trace_div = true;
+                    div_idx = i;
+                    step_a = la_evs[i];
+                    step_b = lb_evs[i];
+                    break;
+                }
+            }
+            if (!trace_div && na != nb)
+            {
+                trace_div = true;
+                div_idx = nmin;
+                if (nmin < na) step_a = la_evs[nmin];
+                if (nmin < nb) step_b = lb_evs[nmin];
+            }
+        }
+
         bool eq_out = (sa.find("output")->AsString() == sb.find("output")->AsString());
         std::string ea = sa.find("error") ? sa.find("error")->AsString() : std::string();
         std::string eb = sb.find("error") ? sb.find("error")->AsString() : std::string();
         bool eq_exit = ((sa.find("ok")->AsBool(false) == sb.find("ok")->AsBool(false)) &&
                         (ea.empty() == eb.empty()));
         json::Value div = json::Value::Object();
-        div.Set("diverged", json::Value::Bool(!eq_out || !eq_exit));
-        div.Set("traceDiverged", json::Value::Bool(false));
+        div.Set("diverged", json::Value::Bool(trace_div || !eq_out || !eq_exit));
+        div.Set("traceDiverged", json::Value::Bool(trace_div));
+        div.Set("index", json::Value::Int((int64_t)div_idx));
+        if (trace_div)
+            div.Set("firstDivergentEventIndex", json::Value::Int((int64_t)div_idx));
+        if (!step_a.IsNull()) div.Set("stepA", step_a);
+        if (!step_b.IsNull()) div.Set("stepB", step_b);
+
         json::Value out = json::Value::Object();
         out.Set("ok", json::Value::Bool(true));
         out.Set("equivalentOutput", json::Value::Bool(eq_out));
@@ -1798,7 +1915,7 @@ json::Value ToolRegistry::ToolProbeMatrix(const json::Value &args)
                 else if (mode == "check")
                     item = rust_ahk_->Check(csrc, rust_dialect);
                 else
-                    item = rust_ahk_->Run(csrc, rust_dialect, cargs);
+                    item = rust_ahk_->Run(csrc, rust_dialect, cargs, trace);
             }
             else
             {

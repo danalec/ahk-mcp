@@ -104,6 +104,16 @@ bool DebugSession::PayloadRpc(const json::Value &cmd, json::Value &out_reply, DW
 
 void DebugSession::Close(bool kill_target)
 {
+    bool already_exited = false;
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        already_exited = (state == "exited" || state == "crashed");
+    }
+    if (already_exited && target_proc)
+    {
+        if (WaitForSingleObject(target_proc, 300) == WAIT_OBJECT_0)
+            kill_target = false;
+    }
     if (kill_target)
     {
         if (job.handle())
@@ -120,17 +130,28 @@ void DebugSession::Close(bool kill_target)
     if (stop_wait_ev)
         SetEvent(stop_wait_ev);
 
-    if (out_read)
-        CancelIoEx(out_read, nullptr);
-    if (err_read)
-        CancelIoEx(err_read, nullptr);
-
+    if (out_thread.joinable())
+    {
+        if (already_exited && !kill_target)
+            out_thread.join();
+        else
+        {
+            if (out_read) CancelIoEx(out_read, nullptr);
+            out_thread.join();
+        }
+    }
+    if (err_thread.joinable())
+    {
+        if (already_exited && !kill_target)
+            err_thread.join();
+        else
+        {
+            if (err_read) CancelIoEx(err_read, nullptr);
+            err_thread.join();
+        }
+    }
     if (pipe_reader.joinable())
         pipe_reader.join();
-    if (out_thread.joinable())
-        out_thread.join();
-    if (err_thread.joinable())
-        err_thread.join();
     if (wait_thread.joinable())
         wait_thread.join();
 
@@ -1032,6 +1053,242 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
             std::string st, rsn, err;
             sess->dbgp->Continue("step_into", 5000, paused, st, rsn, err);
         }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(sessions_mu_);
+        sessions_[sess->id] = sess;
+    }
+    out_session = std::move(sess);
+    return true;
+}
+
+bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::string &interp_name,
+                                     const std::string &dialect, const DebugLaunchRequest &req,
+                                     std::shared_ptr<DebugSession> &out_session, std::string &out_err)
+{
+    if (rust_exe.empty() || GetFileAttributesW(rust_exe.c_str()) == INVALID_FILE_ATTRIBUTES)
+    {
+        out_err = "Rust ahk executable not found for debug_launch";
+        return false;
+    }
+
+    LONG seq = InterlockedIncrement(&seq_);
+    LONG dseq = InterlockedIncrement(&dbg_seq_);
+
+    auto sess = std::make_shared<DebugSession>();
+    sess->id = "dbg-" + std::to_string((long)dseq);
+    sess->oracle.name = interp_name;
+    sess->oracle.path = rust_exe;
+    sess->oracle.pe.file_version = "rust-ahk";
+    sess->oracle.pe.bits = 64;
+    sess->headless = req.headless;
+
+    if (!req.file.empty())
+    {
+        wchar_t full[MAX_PATH * 4];
+        std::wstring w = enc::Utf8ToWide(req.file);
+        DWORD n = GetFullPathNameW(w.c_str(), (DWORD)_countof(full), full, nullptr);
+        sess->script_path = n ? std::wstring(full, (size_t)n) : w;
+    }
+    else
+    {
+        sess->temp_script = true;
+        sess->script_path = TempFilePath(L"ahk-mcp-rdbg", seq, L".ahk");
+        if (!WriteBytesFile(sess->script_path, req.source))
+        {
+            out_err = "could not write temporary Rust debug script";
+            return false;
+        }
+    }
+
+    if (req.headless)
+    {
+        if (!sess->desk.Create(L"ahk-mcp-dbg"))
+        {
+            out_err = "could not create isolated desktop for Rust debug session";
+            return false;
+        }
+    }
+    if (!sess->job.Create())
+    {
+        out_err = "could not create Job Object for Rust debug session";
+        return false;
+    }
+
+    sess->dbgp = std::make_unique<DbgpServer>();
+    uint16_t dbg_port = 0;
+    if (!sess->dbgp->Listen(dbg_port))
+    {
+        out_err = "could not bind loopback DBGp port";
+        return false;
+    }
+
+    std::weak_ptr<DebugSession> weak_sess = sess;
+    sess->dbgp->SetCallbacks(
+        nullptr,
+        [weak_sess](const std::string &st, const std::string &rsn) {
+            if (auto s = weak_sess.lock())
+            {
+                std::lock_guard<std::mutex> lock(s->mu);
+                if (s->state == "exited" || s->state == "crashed")
+                    return;
+                if (st == "break") s->state = "paused";
+                else if (st == "running") s->state = "running";
+                else if (st == "stopping" || st == "stopped") s->state = "exited";
+                if (!rsn.empty())
+                    s->stop_reason = rsn;
+            }
+        });
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE out_read = nullptr, out_write = nullptr;
+    HANDLE err_read = nullptr, err_write = nullptr;
+    HANDLE nul_in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                &sa, OPEN_EXISTING, 0, nullptr);
+    if (!CreatePipe(&out_read, &out_write, &sa, 0) ||
+        !CreatePipe(&err_read, &err_write, &sa, 0))
+    {
+        if (nul_in && nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+        if (out_read) CloseHandle(out_read);
+        if (out_write) CloseHandle(out_write);
+        if (err_read) CloseHandle(err_read);
+        if (err_write) CloseHandle(err_write);
+        out_err = "could not create Rust debug pipes";
+        return false;
+    }
+    SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0);
+    sess->out_read = out_read;
+    sess->err_read = err_read;
+
+    std::wstring cmd = L"\"" + rust_exe + L"\" --dialect=" + enc::Utf8ToWide(dialect) +
+                       L" --debug=127.0.0.1:" + std::to_wstring((unsigned)dbg_port);
+    if (req.headless)
+        cmd += L" --auto-ok";
+    cmd += L" \"" + sess->script_path + L"\"";
+    for (const std::string &a : req.args)
+    {
+        cmd += L" ";
+        cmd += enc::QuoteWin32Arg(enc::Utf8ToWide(a));
+    }
+
+    std::wstring cwd_w = enc::Utf8ToWide(req.cwd);
+    std::wstring desk_w = req.headless ? sess->desk.name() : std::wstring();
+    PROCESS_INFORMATION pi{};
+    bool spawned = isolation::SpawnProcessWithHandles(
+        rust_exe, cmd, cwd_w, desk_w,
+        CREATE_SUSPENDED | CREATE_NO_WINDOW,
+        nul_in, out_write, err_write, {}, pi);
+
+    if (nul_in && nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+    CloseHandle(out_write);
+    CloseHandle(err_write);
+
+    if (!spawned)
+    {
+        out_err = "could not spawn Rust ahk process for debugging";
+        return false;
+    }
+
+    sess->job.Assign(pi.hProcess);
+    sess->pid = pi.dwProcessId;
+    sess->stop_wait_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    sess->target_proc = pi.hProcess;
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+
+    {
+        json::Value caps = json::Value::Object();
+        caps.Set("dbgp", json::Value::Bool(true));
+        caps.Set("iatDialogs", json::Value::Bool(false));
+        caps.Set("vehCrash", json::Value::Bool(false));
+        caps.Set("memTrace", json::Value::Bool(false));
+        caps.Set("memSymbols", json::Value::Bool(false));
+        caps.Set("hwWatchpoints", json::Value::Bool(false));
+        caps.Set("liveAttach", json::Value::Bool(false));
+        caps.Set("validateHook", json::Value::Bool(false));
+        caps.Set("eval", json::Value::Bool(false));
+        sess->capabilities = std::move(caps);
+    }
+
+    sess->out_thread = std::thread([weak_sess]() {
+        auto s = weak_sess.lock();
+        if (!s) return;
+        char buf[4096];
+        for (;;)
+        {
+            DWORD got = 0;
+            if (!ReadFile(s->out_read, buf, sizeof(buf), &got, nullptr) || got == 0)
+                break;
+            std::string chunk = enc::OutputToUtf8(std::string(buf, (size_t)got));
+            std::lock_guard<std::mutex> lock(s->mu);
+            s->stdout_buf += chunk;
+        }
+    });
+    sess->err_thread = std::thread([weak_sess]() {
+        auto s = weak_sess.lock();
+        if (!s) return;
+        char buf[4096];
+        for (;;)
+        {
+            DWORD got = 0;
+            if (!ReadFile(s->err_read, buf, sizeof(buf), &got, nullptr) || got == 0)
+                break;
+            std::string chunk = enc::OutputToUtf8(std::string(buf, (size_t)got));
+            std::lock_guard<std::mutex> lock(s->mu);
+            s->stderr_buf += chunk;
+        }
+    });
+
+    if (!sess->dbgp->Accept(10000, [&]() {
+            return sess->target_proc && WaitForSingleObject(sess->target_proc, 0) == WAIT_OBJECT_0;
+        }))
+    {
+        Sleep(30);
+        out_err = "Rust ahk target did not connect to DBGp loopback server";
+        if (!sess->stderr_buf.empty())
+            out_err += ": " + sess->stderr_buf;
+        return false;
+    }
+
+    sess->dbgp->ConfigureDefaults();
+    {
+        std::lock_guard<std::mutex> lock(sess->mu);
+        sess->state = "paused";
+        sess->stop_reason = "entry";
+    }
+
+    sess->wait_thread = std::thread([weak_sess]() {
+        auto s = weak_sess.lock();
+        if (!s || !s->target_proc) return;
+        HANDLE waits[2] = {s->target_proc, s->stop_wait_ev};
+        DWORD w = WaitForMultipleObjects(s->stop_wait_ev ? 2 : 1, waits, FALSE, INFINITE);
+        if (w != WAIT_OBJECT_0)
+            return;
+        DWORD code = 0;
+        GetExitCodeProcess(s->target_proc, &code);
+        std::lock_guard<std::mutex> lock(s->mu);
+        s->exit_code = code;
+        s->died = errparse::DiedOfAFault(code);
+        if (s->died)
+            s->fault_code = errparse::CodeOf(code);
+        if (s->state != "crashed" && s->state != "detached")
+            s->state = s->died ? "crashed" : "exited";
+        s->rpc_cv.notify_all();
+    });
+
+    if (!req.stop_on_entry)
+    {
+        bool paused = false;
+        std::string st, rsn, err;
+        sess->dbgp->Continue("run", 0, paused, st, rsn, err);
+        std::lock_guard<std::mutex> lock(sess->mu);
+        sess->state = "running";
+        sess->stop_reason.clear();
     }
 
     {

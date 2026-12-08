@@ -1,0 +1,47 @@
+// ABI-safe InjectConfig POD and full-duplex framed named-pipe IPC protocol
+// shared between ahk-mcp-hub.exe, ahk-mcp-inject-{x64|x86}.exe, and payload DLLs.
+
+#pragma once
+
+#include <windows.h>
+#include <cstdint>
+#include <string>
+
+namespace ipc {
+
+constexpr uint32_t kInjectMagic = 0x41484B4Du; // 'AHKM'
+constexpr uint32_t kInjectVersion = 1;
+constexpr uint32_t kMaxFrameBytes = 32u * 1024u * 1024u;
+
+#pragma pack(push, 8)
+struct InjectConfig {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t attach_mode;          // 0 = launch-suspended, 1 = live-attach
+    uint32_t suppress_all_dialogs; // 1 = headless (intercept all dialogs), 0 = interpreter dialogs only
+    uint32_t validate_only;        // 1 = intercept post-load and exit 0 (v1/H-v2 check)
+    uint32_t trace_enabled;        // 1 = enable PreExecLine/LeaveFunction/PreThrow ring trace
+    uint32_t trace_capacity;       // ring buffer event slots (0 = default 262144)
+    uint32_t debug_port;           // loopback DBGp port (0 = none)
+    uint32_t install_hooks;        // 1 = install IAT shield + VEH + discovery/tracer hooks
+    uint32_t fast_trace_bypass;    // 1 = fast-bypass PreExecLine Winsock polling (one-shot trace)
+    wchar_t pipe_name[128];        // \\.\pipe\ahk-mcp-...
+    wchar_t profiles_dir[512];     // directory containing *.json Tier-1 profiles
+    wchar_t script_path[512];      // primary script path for reporting
+};
+#pragma pack(pop)
+
+// Full-duplex overlapped pipe read/write (safe for concurrent reader + writer threads).
+bool WritePipeFrame(HANDLE pipe, const std::string &payload);
+bool ReadPipeFrame(HANDLE pipe, std::string &out, HANDLE cancel_event = nullptr);
+
+// Creates a duplex overlapped pipe server instance.
+HANDLE CreateNamedPipeServer(const std::wstring &pipe_name);
+
+// Waits up to `timeout_ms` for the payload client to connect to the pipe server.
+bool AcceptPipeClient(HANDLE pipe_server, DWORD timeout_ms);
+
+// Connects as a full-duplex overlapped client to an existing named pipe server.
+HANDLE ConnectNamedPipeClient(const std::wstring &pipe_name, DWORD timeout_ms = 5000);
+
+} // namespace ipc

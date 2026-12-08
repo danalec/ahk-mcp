@@ -1,0 +1,51 @@
+{
+  "name": "ahk-h-v1-x64",
+  "sha256": "0041408abe8d4f48141c954d1ce9f64746907541329bee681197cf90c3db9edb",
+  "bits": 64,
+  "timestamp": 1790510227,
+  "imageBase": 5368709120,
+  "rvas": {
+    "dbgpCommands": {
+      "run": 37824,
+      "step_into": 37952,
+      "step_over": 38080,
+      "step_out": 38208,
+      "break": 38336,
+      "stop": 38368,
+      "detach": 38416,
+      "status": 36720,
+      "stack_get": 41216,
+      "stack_depth": 41136,
+      "context_get": 42240,
+      "context_names": 42208,
+      "property_get": 43424,
+      "property_set": 50896,
+      "property_value": 43456,
+      "feature_get": 36800,
+      "feature_set": 37520,
+      "breakpoint_set": 38496,
+      "breakpoint_get": 39712,
+      "breakpoint_update": 40224,
+      "breakpoint_remove": 40624,
+      "breakpoint_list": 40800,
+      "stdout": 53840,
+      "stderr": 54000,
+      "typemap_get": 43392,
+      "source": 52096
+    },
+    "g_script": 1241168,
+    "g_script_is_ptr": false,
+    "preExecLine": 34992,
+    "mCurrLine": 1223080,
+    "preExecLineAbi": "rdx",
+    "mSocket": 1223072,
+    "sSourceFile": 1231712,
+    "enterBreakState": 35392
+  },
+  "offsets": {
+    "lineFileIndex": 2,
+    "lineLineNumber": 4,
+    "lineNextLine": 32,
+    "lineBreakpoint": 56
+  }
+}

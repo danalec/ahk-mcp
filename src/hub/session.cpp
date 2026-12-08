@@ -1,0 +1,1410 @@
+// Session & debug-session manager for ahk-mcp-hub.exe.
+
+#include "session.h"
+#include "../common/encoding.h"
+#include "../common/error_parse.h"
+#include "../common/ipc.h"
+
+#include <cstdio>
+
+namespace hub {
+
+namespace {
+
+std::wstring TempFilePath(const wchar_t *prefix, LONG seq, const wchar_t *ext)
+{
+    wchar_t dir[MAX_PATH];
+    if (!GetTempPathW(MAX_PATH, dir))
+        wcscpy_s(dir, L".");
+    std::wstring base(dir);
+    if (!base.empty() && base.back() != L'\\')
+        base += L'\\';
+    wchar_t name[96];
+    swprintf_s(name, L"%s-%lu-%ld%s", prefix, (unsigned long)GetCurrentProcessId(), (long)seq, ext);
+    return base + name;
+}
+
+bool WriteBytesFile(const std::wstring &path, const std::string &bytes)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    DWORD written = 0;
+    BOOL ok = bytes.empty() || WriteFile(h, bytes.data(), (DWORD)bytes.size(), &written, nullptr);
+    CloseHandle(h);
+    return ok && written == bytes.size();
+}
+
+void DrainPipe(HANDLE h, std::string &sink)
+{
+    char buf[16384];
+    for (;;)
+    {
+        DWORD avail = 0;
+        if (!PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr) || avail == 0)
+            break;
+        DWORD want = avail > sizeof(buf) ? (DWORD)sizeof(buf) : avail;
+        DWORD read = 0;
+        if (!ReadFile(h, buf, want, &read, nullptr) || read == 0)
+            break;
+        sink.append(buf, (size_t)read);
+    }
+}
+
+std::string ReadAllPipeBlocking(HANDLE h)
+{
+    std::string out;
+    char buf[4096];
+    for (;;)
+    {
+        DWORD read = 0;
+        if (!ReadFile(h, buf, sizeof(buf), &read, nullptr) || read == 0)
+            break;
+        out.append(buf, (size_t)read);
+    }
+    return out;
+}
+
+} // namespace
+
+DebugSession::~DebugSession()
+{
+    Close(!attached);
+}
+
+bool DebugSession::PayloadRpc(const json::Value &cmd, json::Value &out_reply, DWORD timeout_ms)
+{
+    int64_t rid = 0;
+    json::Value req = cmd;
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        if (pipe_srv == INVALID_HANDLE_VALUE)
+            return false;
+        rid = next_rpc_id++;
+        req.Set("id", json::Value::Int(rid));
+    }
+
+    if (!ipc::WritePipeFrame(pipe_srv, json::Dump(req)))
+        return false;
+
+    std::unique_lock<std::mutex> lock(mu);
+    bool got = rpc_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] {
+        return rpc_replies.find(rid) != rpc_replies.end() || state == "exited" || state == "crashed";
+    });
+    if (!got)
+        return false;
+    auto it = rpc_replies.find(rid);
+    if (it == rpc_replies.end())
+        return false;
+    out_reply = std::move(it->second);
+    rpc_replies.erase(it);
+    return true;
+}
+
+void DebugSession::Close(bool kill_target)
+{
+    if (kill_target)
+    {
+        if (job.handle())
+            job.TerminateAll(1);
+        else if (target_proc)
+            TerminateProcess(target_proc, 1);
+        if (target_proc)
+            WaitForSingleObject(target_proc, 2000);
+    }
+    if (dbgp)
+        dbgp->Close();
+    if (pipe_cancel)
+        SetEvent(pipe_cancel);
+    if (stop_wait_ev)
+        SetEvent(stop_wait_ev);
+
+    if (out_read)
+        CancelIoEx(out_read, nullptr);
+    if (err_read)
+        CancelIoEx(err_read, nullptr);
+
+    if (pipe_reader.joinable())
+        pipe_reader.join();
+    if (out_thread.joinable())
+        out_thread.join();
+    if (err_thread.joinable())
+        err_thread.join();
+    if (wait_thread.joinable())
+        wait_thread.join();
+
+    if (out_read)
+    {
+        CloseHandle(out_read);
+        out_read = nullptr;
+    }
+    if (err_read)
+    {
+        CloseHandle(err_read);
+        err_read = nullptr;
+    }
+
+    if (pipe_srv != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(pipe_srv);
+        pipe_srv = INVALID_HANDLE_VALUE;
+    }
+    if (pipe_cancel)
+    {
+        CloseHandle(pipe_cancel);
+        pipe_cancel = nullptr;
+    }
+    if (stop_wait_ev)
+    {
+        CloseHandle(stop_wait_ev);
+        stop_wait_ev = nullptr;
+    }
+    if (target_proc)
+    {
+        CloseHandle(target_proc);
+        target_proc = nullptr;
+    }
+    job.Close();
+    desk.Close();
+    if (temp_script && !script_path.empty())
+    {
+        DeleteFileW(script_path.c_str());
+        temp_script = false;
+    }
+}
+
+json::Value DebugSession::SnapshotSummary() const
+{
+    std::lock_guard<std::mutex> lock(mu);
+    json::Value s = json::Value::Object();
+    s.Set("sessionId", json::Value::String(id));
+    s.Set("pid", json::Value::Int((int64_t)pid));
+    s.Set("interpreter", json::Value::String(oracle.name));
+    s.Set("version", json::Value::String(oracle.pe.file_version));
+    s.Set("bits", json::Value::Int(oracle.pe.bits));
+    s.Set("state", json::Value::String(state));
+    if (!stop_reason.empty())
+        s.Set("reason", json::Value::String(stop_reason));
+    s.Set("script", json::Value::String(enc::WideToUtf8(script_path)));
+    if (state == "exited" || state == "crashed")
+    {
+        s.Set("exitCode", json::Value::Int((int64_t)(int)exit_code));
+        s.Set("died", json::Value::Bool(died));
+        if (died)
+            s.Set("faultCode", json::Value::String(fault_code));
+    }
+    if (!capabilities.IsNull())
+        s.Set("capabilities", capabilities);
+    if (!crash_report.IsNull())
+        s.Set("crashReport", crash_report);
+    return s;
+}
+
+SessionManager::SessionManager(std::wstring hub_dir, std::wstring profiles_dir)
+    : hub_dir_(std::move(hub_dir)), profiles_dir_(std::move(profiles_dir))
+{
+}
+
+SessionManager::~SessionManager()
+{
+    std::vector<std::shared_ptr<DebugSession>> all;
+    {
+        std::lock_guard<std::mutex> lock(sessions_mu_);
+        for (auto &kv : sessions_)
+            all.push_back(kv.second);
+        sessions_.clear();
+    }
+    for (auto &s : all)
+        s->Close(!s->attached);
+}
+
+OneShotResult SessionManager::RunOneShot(const Oracle &oracle, const OneShotRequest &req)
+{
+    OneShotResult res;
+    if (!oracle.available || oracle.path.empty())
+    {
+        res.error_message = "oracle binary is not available";
+        return res;
+    }
+
+    LONG seq = InterlockedIncrement(&seq_);
+    bool temp_script = false;
+    std::wstring script_path;
+    std::string source_utf8 = req.source;
+
+    if (!req.file.empty())
+    {
+        script_path = enc::Utf8ToWide(req.file);
+    }
+    else
+    {
+        temp_script = true;
+        script_path = TempFilePath(L"ahk-mcp-src", seq, L".ahk");
+        std::string bytes = oracle.IsV1() ? enc::EnsureUtf8Bom(source_utf8) : source_utf8;
+        if (!WriteBytesFile(script_path, bytes))
+        {
+            res.error_message = "could not write temporary script file";
+            return res;
+        }
+    }
+
+    isolation::ScopedDesktop desk;
+    if (!desk.Create(L"ahk-mcp-os"))
+    {
+        if (temp_script) DeleteFileW(script_path.c_str());
+        res.error_message = "could not create isolated desktop";
+        return res;
+    }
+
+    isolation::ScopedJob job;
+    if (!job.Create())
+    {
+        if (temp_script) DeleteFileW(script_path.c_str());
+        res.error_message = "could not create Job Object";
+        return res;
+    }
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE out_read = nullptr, out_write = nullptr;
+    HANDLE err_read = nullptr, err_write = nullptr;
+    HANDLE inj_read = nullptr, inj_write = nullptr;
+    HANDLE in_read = nullptr, in_write = nullptr;
+    HANDLE nul_in = nullptr;
+
+    if (!CreatePipe(&out_read, &out_write, &sa, 0) ||
+        !CreatePipe(&err_read, &err_write, &sa, 0) ||
+        !CreatePipe(&inj_read, &inj_write, &sa, 0))
+    {
+        if (out_read) CloseHandle(out_read);
+        if (out_write) CloseHandle(out_write);
+        if (err_read) CloseHandle(err_read);
+        if (err_write) CloseHandle(err_write);
+        if (temp_script) DeleteFileW(script_path.c_str());
+        res.error_message = "could not create stdio pipes";
+        return res;
+    }
+    SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(inj_read, HANDLE_FLAG_INHERIT, 0);
+
+    std::thread stdin_writer;
+    if (!req.stdin_data.empty())
+    {
+        if (CreatePipe(&in_read, &in_write, &sa, 0))
+            SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0);
+    }
+    else
+    {
+        nul_in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             &sa, OPEN_EXISTING, 0, nullptr);
+        in_read = nul_in;
+    }
+
+    wchar_t pipe_buf[128];
+    swprintf_s(pipe_buf, L"\\\\.\\pipe\\ahk-mcp-%lu-%ld-%lu",
+               (unsigned long)GetCurrentProcessId(), (long)seq, (unsigned long)GetTickCount());
+    std::wstring pipe_name(pipe_buf);
+    HANDLE pipe_srv = ipc::CreateNamedPipeServer(pipe_name);
+
+    bool use_dbgp_check = req.is_check && (oracle.IsV1() || oracle.dialect == Dialect::HV2);
+    bool use_dbgp_trace = !req.is_check && req.trace;
+    std::unique_ptr<DbgpServer> aux_dbgp;
+    uint16_t aux_port = 0;
+    if (use_dbgp_check || use_dbgp_trace)
+    {
+        aux_dbgp = std::make_unique<DbgpServer>();
+        if (!aux_dbgp->Listen(aux_port))
+        {
+            aux_dbgp.reset();
+            use_dbgp_check = false;
+            use_dbgp_trace = false;
+        }
+    }
+
+    std::wstring cmd = L"\"" + oracle.path + L"\"";
+    if (req.is_check)
+    {
+        if (use_dbgp_check)
+            cmd += L" /Debug=127.0.0.1:" + std::to_wstring((unsigned)aux_port) + L" /force /ErrorStdOut \"" + script_path + L"\"";
+        else if (oracle.IsV1())
+            cmd += L" /iLib \"NUL\" /ErrorStdOut \"" + script_path + L"\"";
+        else
+            cmd += L" /validate /ErrorStdOut \"" + script_path + L"\"";
+    }
+    else
+    {
+        if (use_dbgp_trace)
+            cmd += L" /Debug=127.0.0.1:" + std::to_wstring((unsigned)aux_port);
+        cmd += L" /ErrorStdOut \"" + script_path + L"\"";
+        for (const std::string &a : req.args)
+        {
+            cmd += L" ";
+            cmd += enc::QuoteWin32Arg(enc::Utf8ToWide(a));
+        }
+    }
+
+    json::Value spec = json::Value::Object();
+    spec.Set("mode", json::Value::String("launch"));
+    spec.Set("target", json::Value::String(enc::WideToUtf8(oracle.path)));
+    spec.Set("cmdLine", json::Value::String(enc::WideToUtf8(cmd)));
+    spec.Set("cwd", json::Value::String(req.cwd));
+    spec.Set("desktop", json::Value::String(enc::WideToUtf8(desk.name())));
+    spec.Set("suppressAllDialogs", json::Value::Bool(true));
+    spec.Set("validateOnly", json::Value::Bool(req.is_check));
+    spec.Set("traceEnabled", json::Value::Bool(req.trace));
+    spec.Set("traceCapacity", json::Value::Int((int64_t)req.trace_capacity));
+    spec.Set("debugPort", json::Value::Int((int64_t)aux_port));
+    spec.Set("installHooks", json::Value::Bool(true));
+    spec.Set("fastTraceBypass", json::Value::Bool(use_dbgp_trace));
+    spec.Set("pipeName", json::Value::String(enc::WideToUtf8(pipe_name)));
+    spec.Set("profilesDir", json::Value::String(enc::WideToUtf8(profiles_dir_)));
+    spec.Set("scriptPath", json::Value::String(enc::WideToUtf8(script_path)));
+    spec.Set("stdInHandle", json::Value::Int((int64_t)(uintptr_t)in_read));
+    spec.Set("stdOutHandle", json::Value::Int((int64_t)(uintptr_t)out_write));
+    spec.Set("stdErrHandle", json::Value::Int((int64_t)(uintptr_t)err_write));
+    if (req.env.IsObject())
+        spec.Set("env", req.env);
+
+    std::wstring spec_path = TempFilePath(L"ahk-mcp-spec", seq, L".json");
+    if (!WriteBytesFile(spec_path, json::Dump(spec)))
+    {
+        if (pipe_srv != INVALID_HANDLE_VALUE) CloseHandle(pipe_srv);
+        if (in_read) CloseHandle(in_read);
+        if (in_write) CloseHandle(in_write);
+        CloseHandle(out_read); CloseHandle(out_write);
+        CloseHandle(err_read); CloseHandle(err_write);
+        CloseHandle(inj_read); CloseHandle(inj_write);
+        if (temp_script) DeleteFileW(script_path.c_str());
+        res.error_message = "could not write injector spec";
+        return res;
+    }
+
+    std::wstring injector_exe = hub_dir_ + (oracle.pe.bits == 32 ? L"\\ahk-mcp-inject-x86.exe"
+                                                                  : L"\\ahk-mcp-inject-x64.exe");
+    std::wstring inj_cmd = L"\"" + injector_exe + L"\" --spec \"" + spec_path + L"\"";
+
+    std::vector<HANDLE> extra_inherit;
+    if (in_read && in_read != INVALID_HANDLE_VALUE) extra_inherit.push_back(in_read);
+    extra_inherit.push_back(out_write);
+    extra_inherit.push_back(err_write);
+
+    HANDLE nul_inj = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 &sa, OPEN_EXISTING, 0, nullptr);
+
+    PROCESS_INFORMATION pi_inj{};
+    bool inj_spawned = isolation::SpawnProcessWithHandles(
+        injector_exe, inj_cmd, L"", L"",
+        CREATE_SUSPENDED | CREATE_NO_WINDOW,
+        nul_inj, inj_write, inj_write, extra_inherit, pi_inj);
+
+    if (nul_inj && nul_inj != INVALID_HANDLE_VALUE) CloseHandle(nul_inj);
+    CloseHandle(inj_write);
+    if (in_read && in_read != INVALID_HANDLE_VALUE) CloseHandle(in_read);
+    CloseHandle(out_write);
+    CloseHandle(err_write);
+
+    if (!inj_spawned)
+    {
+        if (in_write) CloseHandle(in_write);
+        CloseHandle(inj_read);
+        CloseHandle(out_read);
+        CloseHandle(err_read);
+        if (pipe_srv != INVALID_HANDLE_VALUE) CloseHandle(pipe_srv);
+        DeleteFileW(spec_path.c_str());
+        if (temp_script) DeleteFileW(script_path.c_str());
+        res.error_message = "could not start injector";
+        return res;
+    }
+
+    job.Assign(pi_inj.hProcess);
+    ResumeThread(pi_inj.hThread);
+
+    if (in_write)
+    {
+        std::string data = req.stdin_data;
+        stdin_writer = std::thread([in_write, data]() {
+            if (!data.empty())
+            {
+                DWORD written = 0;
+                WriteFile(in_write, data.data(), (DWORD)data.size(), &written, nullptr);
+            }
+            CloseHandle(in_write);
+        });
+    }
+
+    std::string inj_output = ReadAllPipeBlocking(inj_read);
+    CloseHandle(inj_read);
+    WaitForSingleObject(pi_inj.hProcess, 15000);
+    CloseHandle(pi_inj.hProcess);
+    CloseHandle(pi_inj.hThread);
+    DeleteFileW(spec_path.c_str());
+
+    json::Value inj_res;
+    if (!json::Parse(inj_output, inj_res) || !inj_res.find("ok") || !inj_res.find("ok")->AsBool(false))
+    {
+        if (stdin_writer.joinable()) stdin_writer.join();
+        job.TerminateAll(1);
+        CloseHandle(out_read);
+        CloseHandle(err_read);
+        if (pipe_srv != INVALID_HANDLE_VALUE) CloseHandle(pipe_srv);
+        if (temp_script) DeleteFileW(script_path.c_str());
+        const json::Value *ev = inj_res.find("error");
+        res.error_message = ev ? ev->AsString() : ("injector failed: " + inj_output);
+        return res;
+    }
+
+    DWORD target_pid = (DWORD)inj_res.find("pid")->AsInt64(0);
+    HANDLE target_proc = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, target_pid);
+
+    HANDLE pipe_cancel = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    std::thread pipe_reader;
+    bool pipe_connected = false;
+    if (pipe_srv != INVALID_HANDLE_VALUE && ipc::AcceptPipeClient(pipe_srv, 5000))
+    {
+        pipe_connected = true;
+        pipe_reader = std::thread([&]() {
+            for (;;)
+            {
+                std::string frame;
+                if (!ipc::ReadPipeFrame(pipe_srv, frame, pipe_cancel))
+                    break;
+                json::Value msg;
+                if (!json::Parse(frame, msg) || !msg.IsObject())
+                    continue;
+                const json::Value *tv = msg.find("type");
+                std::string type = tv ? tv->AsString() : std::string();
+                if (type == "hello")
+                {
+                    if (const json::Value *caps = msg.find("capabilities"))
+                        res.capabilities = *caps;
+                }
+                else if (type == "event")
+                {
+                    const json::Value *ev = msg.find("event");
+                    if (ev && ev->AsString() == "dialog")
+                    {
+                        if (const json::Value *dlg = msg.find("dialog"))
+                            res.dialogs.push_back(*dlg);
+                    }
+                    else if (ev && ev->AsString() == "final_trace")
+                    {
+                        if (const json::Value *tr = msg.find("trace"))
+                            res.trace = *tr;
+                        if (const json::Value *pr = msg.find("profile"))
+                            res.profile = *pr;
+                    }
+                    else if (ev && ev->AsString() == "crash")
+                    {
+                        res.crash_report = msg;
+                    }
+                }
+            }
+        });
+    }
+
+    bool dbgp_check_validated = false;
+    if (aux_dbgp)
+    {
+        bool accepted = aux_dbgp->Accept(req.timeout_ms ? req.timeout_ms : 60000, [&]() {
+            DrainPipe(out_read, res.output);
+            DrainPipe(err_read, res.raw_stderr);
+            return target_proc && WaitForSingleObject(target_proc, 0) == WAIT_OBJECT_0;
+        });
+        if (accepted)
+        {
+            if (use_dbgp_check)
+            {
+                // Full LoadFromFile + PreparseCommands succeeded with 0 lines executed!
+                dbgp_check_validated = true;
+                aux_dbgp->Close();
+                job.TerminateAll(0);
+            }
+            else if (use_dbgp_trace)
+            {
+                bool paused = false;
+                std::string st, rsn, derr;
+                aux_dbgp->Continue("run", 0, paused, st, rsn, derr);
+            }
+        }
+    }
+
+    std::string raw_out = std::move(res.output);
+    std::string raw_err = std::move(res.raw_stderr);
+    res.output.clear();
+    res.raw_stderr.clear();
+    ULONGLONG start = GetTickCount64();
+    DWORD timeout = req.timeout_ms ? req.timeout_ms : 60000;
+
+    if (target_proc)
+    {
+        for (;;)
+        {
+            DWORD w = WaitForSingleObject(target_proc, 1);
+            DrainPipe(out_read, raw_out);
+            DrainPipe(err_read, raw_err);
+            if (w == WAIT_OBJECT_0)
+                break;
+            if (GetTickCount64() - start >= timeout)
+            {
+                res.hung = true;
+                job.TerminateAll(2);
+                WaitForSingleObject(target_proc, 2000);
+                break;
+            }
+        }
+        GetExitCodeProcess(target_proc, &res.exit_code);
+        if (dbgp_check_validated)
+            res.exit_code = 0;
+        CloseHandle(target_proc);
+    }
+    if (aux_dbgp)
+        aux_dbgp->Close();
+
+    if (stdin_writer.joinable())
+        stdin_writer.join();
+
+    for (int i = 0; i < 150; ++i)
+    {
+        size_t before = raw_out.size() + raw_err.size();
+        DrainPipe(out_read, raw_out);
+        DrainPipe(err_read, raw_err);
+        if (raw_out.size() + raw_err.size() == before)
+            break;
+        Sleep(2);
+    }
+    DrainPipe(out_read, raw_out);
+    DrainPipe(err_read, raw_err);
+    CloseHandle(out_read);
+    CloseHandle(err_read);
+
+    if (pipe_connected)
+    {
+        Sleep(10);
+        if (pipe_cancel)
+            SetEvent(pipe_cancel);
+        if (pipe_reader.joinable())
+            pipe_reader.join();
+    }
+    if (pipe_cancel)
+        CloseHandle(pipe_cancel);
+    if (pipe_srv != INVALID_HANDLE_VALUE)
+        CloseHandle(pipe_srv);
+
+    res.desktop_leaks = isolation::CountVisibleWindowsOnInteractiveDesktop(target_pid);
+
+    if (temp_script)
+        DeleteFileW(script_path.c_str());
+
+    res.started = true;
+    res.output = enc::OutputToUtf8(raw_out);
+    res.raw_stderr = enc::OutputToUtf8(raw_err);
+    res.died = errparse::DiedOfAFault(res.exit_code);
+    if (res.died)
+        res.fault_code = errparse::CodeOf(res.exit_code);
+
+    if (req.is_check)
+    {
+        errparse::LoadError le = errparse::ParseStderr(res.raw_stderr);
+        res.warnings = std::move(le.warnings);
+        if (res.hung)
+        {
+            res.ok = false;
+            res.error_message = "the interpreter did not finish in the time of the check";
+        }
+        else if (res.exit_code == 0 && !le.found)
+        {
+            res.ok = true;
+        }
+        else if (le.found)
+        {
+            res.ok = false;
+            res.error_line = le.line;
+            res.error_message = le.message;
+            if (!le.specifically.empty())
+                res.error_message += "\n     Specifically: " + le.specifically;
+            res.error_column = errparse::ColumnOf(source_utf8, le.line, le.specifically);
+        }
+        else
+        {
+            res.ok = false;
+            if (res.died)
+            {
+                res.error_message = "the interpreter died (" + res.fault_code + ") before it wrote an error";
+                res.before_fault = res.raw_stderr.empty() ? res.output : res.raw_stderr;
+            }
+            else
+            {
+                res.error_message = res.raw_stderr.empty() ? res.output : res.raw_stderr;
+            }
+        }
+    }
+    else
+    {
+        res.ok = true;
+        for (const std::string &m : errparse::MessagesOf(res.raw_stderr))
+        {
+            errparse::ParsedMessage pm = errparse::ParseSingle(m);
+            if (pm.is_warning)
+                res.warnings.push_back(m);
+            res.errors.push_back(m);
+        }
+    }
+
+    return res;
+}
+
+bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest &req,
+                                 std::shared_ptr<DebugSession> &out_session, std::string &out_err)
+{
+    if (!oracle.available || oracle.path.empty())
+    {
+        out_err = "oracle binary is not available";
+        return false;
+    }
+
+    LONG seq = InterlockedIncrement(&seq_);
+    LONG dseq = InterlockedIncrement(&dbg_seq_);
+
+    auto sess = std::make_shared<DebugSession>();
+    sess->id = "dbg-" + std::to_string((long)dseq);
+    sess->oracle = oracle;
+    sess->headless = req.headless;
+
+    if (!req.file.empty())
+    {
+        wchar_t full[MAX_PATH * 4];
+        std::wstring w = enc::Utf8ToWide(req.file);
+        DWORD n = GetFullPathNameW(w.c_str(), (DWORD)_countof(full), full, nullptr);
+        sess->script_path = n ? std::wstring(full, (size_t)n) : w;
+    }
+    else
+    {
+        sess->temp_script = true;
+        sess->script_path = TempFilePath(L"ahk-mcp-dbg", seq, L".ahk");
+        std::string bytes = oracle.IsV1() ? enc::EnsureUtf8Bom(req.source) : req.source;
+        if (!WriteBytesFile(sess->script_path, bytes))
+        {
+            out_err = "could not write temporary debug script";
+            return false;
+        }
+    }
+
+    if (req.headless)
+    {
+        if (!sess->desk.Create(L"ahk-mcp-dbg"))
+        {
+            out_err = "could not create isolated desktop for debug session";
+            return false;
+        }
+    }
+    if (!sess->job.Create())
+    {
+        out_err = "could not create Job Object for debug session";
+        return false;
+    }
+
+    sess->dbgp = std::make_unique<DbgpServer>();
+    uint16_t dbg_port = 0;
+    if (!sess->dbgp->Listen(dbg_port))
+    {
+        out_err = "could not bind loopback DBGp port";
+        return false;
+    }
+
+    std::weak_ptr<DebugSession> weak_sess = sess;
+    sess->dbgp->SetCallbacks(
+        [weak_sess](const std::string &stype, const std::string &text) {
+            if (auto s = weak_sess.lock())
+            {
+                std::lock_guard<std::mutex> lock(s->mu);
+                // Launched sessions already capture raw stdout/stderr via OS pipes;
+                // only append DBGp <stream> packets in live-attach mode.
+                if (!s->attached)
+                    return;
+                if (stype == "stderr")
+                    s->stderr_buf += text;
+                else
+                    s->stdout_buf += text;
+            }
+        },
+        [weak_sess](const std::string &st, const std::string &rsn) {
+            if (auto s = weak_sess.lock())
+            {
+                std::lock_guard<std::mutex> lock(s->mu);
+                if (s->state == "exited" || s->state == "crashed")
+                    return;
+                if (st == "break") s->state = "paused";
+                else if (st == "running") s->state = "running";
+                else if (st == "stopping" || st == "stopped") s->state = "exited";
+                if (!rsn.empty())
+                    s->stop_reason = rsn;
+            }
+        });
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE out_read = nullptr, out_write = nullptr;
+    HANDLE err_read = nullptr, err_write = nullptr;
+    HANDLE inj_read = nullptr, inj_write = nullptr;
+    HANDLE nul_in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                &sa, OPEN_EXISTING, 0, nullptr);
+    if (!CreatePipe(&out_read, &out_write, &sa, 0) ||
+        !CreatePipe(&err_read, &err_write, &sa, 0) ||
+        !CreatePipe(&inj_read, &inj_write, &sa, 0))
+    {
+        if (nul_in && nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+        if (out_read) CloseHandle(out_read);
+        if (out_write) CloseHandle(out_write);
+        if (err_read) CloseHandle(err_read);
+        if (err_write) CloseHandle(err_write);
+        if (inj_read) CloseHandle(inj_read);
+        if (inj_write) CloseHandle(inj_write);
+        out_err = "could not create debug session pipes";
+        return false;
+    }
+    SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(inj_read, HANDLE_FLAG_INHERIT, 0);
+    sess->out_read = out_read;
+    sess->err_read = err_read;
+
+    wchar_t pipe_buf[128];
+    swprintf_s(pipe_buf, L"\\\\.\\pipe\\ahk-mcp-%lu-%ld-%lu",
+               (unsigned long)GetCurrentProcessId(), (long)seq, (unsigned long)GetTickCount());
+    std::wstring pipe_name(pipe_buf);
+    sess->pipe_srv = ipc::CreateNamedPipeServer(pipe_name);
+    sess->pipe_cancel = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+
+    // /Debug=127.0.0.1:<port> before script path keeps A_Args and A_ScriptDir untouched.
+    std::wstring cmd = L"\"" + oracle.path + L"\" /Debug=127.0.0.1:" +
+                       std::to_wstring((unsigned)dbg_port) + L" /ErrorStdOut \"" +
+                       sess->script_path + L"\"";
+    for (const std::string &a : req.args)
+    {
+        cmd += L" ";
+        cmd += enc::QuoteWin32Arg(enc::Utf8ToWide(a));
+    }
+
+    json::Value spec = json::Value::Object();
+    spec.Set("mode", json::Value::String("launch"));
+    spec.Set("target", json::Value::String(enc::WideToUtf8(oracle.path)));
+    spec.Set("cmdLine", json::Value::String(enc::WideToUtf8(cmd)));
+    spec.Set("cwd", json::Value::String(req.cwd));
+    spec.Set("desktop", json::Value::String(req.headless ? enc::WideToUtf8(sess->desk.name()) : std::string()));
+    spec.Set("suppressAllDialogs", json::Value::Bool(req.headless));
+    spec.Set("validateOnly", json::Value::Bool(false));
+    spec.Set("traceEnabled", json::Value::Bool(req.trace_enabled));
+    spec.Set("traceCapacity", json::Value::Int((int64_t)req.trace_capacity));
+    spec.Set("debugPort", json::Value::Int((int64_t)dbg_port));
+    spec.Set("installHooks", json::Value::Bool(true));
+    spec.Set("pipeName", json::Value::String(enc::WideToUtf8(pipe_name)));
+    spec.Set("profilesDir", json::Value::String(enc::WideToUtf8(profiles_dir_)));
+    spec.Set("scriptPath", json::Value::String(enc::WideToUtf8(sess->script_path)));
+    spec.Set("stdInHandle", json::Value::Int((int64_t)(uintptr_t)nul_in));
+    spec.Set("stdOutHandle", json::Value::Int((int64_t)(uintptr_t)out_write));
+    spec.Set("stdErrHandle", json::Value::Int((int64_t)(uintptr_t)err_write));
+    if (req.env.IsObject())
+        spec.Set("env", req.env);
+
+    std::wstring spec_path = TempFilePath(L"ahk-mcp-dspec", seq, L".json");
+    if (!WriteBytesFile(spec_path, json::Dump(spec)))
+    {
+        if (nul_in && nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+        CloseHandle(out_write);
+        CloseHandle(err_write);
+        CloseHandle(inj_read);
+        CloseHandle(inj_write);
+        out_err = "could not write debug injector spec";
+        return false;
+    }
+
+    std::wstring injector_exe = hub_dir_ + (oracle.pe.bits == 32 ? L"\\ahk-mcp-inject-x86.exe"
+                                                                  : L"\\ahk-mcp-inject-x64.exe");
+    std::wstring inj_cmd = L"\"" + injector_exe + L"\" --spec \"" + spec_path + L"\"";
+
+    std::vector<HANDLE> extra_inherit;
+    if (nul_in && nul_in != INVALID_HANDLE_VALUE) extra_inherit.push_back(nul_in);
+    extra_inherit.push_back(out_write);
+    extra_inherit.push_back(err_write);
+
+    HANDLE nul_inj = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 &sa, OPEN_EXISTING, 0, nullptr);
+    PROCESS_INFORMATION pi_inj{};
+    bool inj_spawned = isolation::SpawnProcessWithHandles(
+        injector_exe, inj_cmd, L"", L"",
+        CREATE_SUSPENDED | CREATE_NO_WINDOW,
+        nul_inj, inj_write, inj_write, extra_inherit, pi_inj);
+
+    if (nul_inj && nul_inj != INVALID_HANDLE_VALUE) CloseHandle(nul_inj);
+    if (nul_in && nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+    CloseHandle(inj_write);
+    CloseHandle(out_write);
+    CloseHandle(err_write);
+
+    if (!inj_spawned)
+    {
+        CloseHandle(inj_read);
+        DeleteFileW(spec_path.c_str());
+        out_err = "could not start debug injector";
+        return false;
+    }
+
+    sess->job.Assign(pi_inj.hProcess);
+    ResumeThread(pi_inj.hThread);
+
+    std::string inj_output = ReadAllPipeBlocking(inj_read);
+    CloseHandle(inj_read);
+    WaitForSingleObject(pi_inj.hProcess, 15000);
+    CloseHandle(pi_inj.hProcess);
+    CloseHandle(pi_inj.hThread);
+    DeleteFileW(spec_path.c_str());
+
+    json::Value inj_res;
+    if (!json::Parse(inj_output, inj_res) || !inj_res.find("ok") || !inj_res.find("ok")->AsBool(false))
+    {
+        const json::Value *ev = inj_res.find("error");
+        out_err = ev ? ev->AsString() : ("debug injector failed: " + inj_output);
+        return false;
+    }
+
+    sess->pid = (DWORD)inj_res.find("pid")->AsInt64(0);
+    sess->stop_wait_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    sess->target_proc = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                                    FALSE, sess->pid);
+
+    if (sess->pipe_srv != INVALID_HANDLE_VALUE && ipc::AcceptPipeClient(sess->pipe_srv, 5000))
+    {
+        sess->pipe_reader = std::thread([weak_sess]() {
+            auto s = weak_sess.lock();
+            if (!s) return;
+            for (;;)
+            {
+                std::string frame;
+                if (!ipc::ReadPipeFrame(s->pipe_srv, frame, s->pipe_cancel))
+                    break;
+                json::Value msg;
+                if (!json::Parse(frame, msg) || !msg.IsObject())
+                    continue;
+                std::string type = msg.find("type") ? msg.find("type")->AsString() : std::string();
+                if (type == "hello")
+                {
+                    std::lock_guard<std::mutex> lock(s->mu);
+                    if (const json::Value *caps = msg.find("capabilities"))
+                        s->capabilities = *caps;
+                    s->rpc_cv.notify_all();
+                }
+                else if (type == "reply")
+                {
+                    const json::Value *idv = msg.find("id");
+                    if (idv && idv->IsNumber())
+                    {
+                        std::lock_guard<std::mutex> lock(s->mu);
+                        s->rpc_replies[idv->AsInt64()] = std::move(msg);
+                        s->rpc_cv.notify_all();
+                    }
+                }
+                else if (type == "event")
+                {
+                    std::string ev = msg.find("event") ? msg.find("event")->AsString() : std::string();
+                    if (ev == "dialog")
+                    {
+                        if (const json::Value *dlg = msg.find("dialog"))
+                        {
+                            std::lock_guard<std::mutex> lock(s->mu);
+                            s->dialogs.push_back(*dlg);
+                        }
+                    }
+                    else if (ev == "crash")
+                    {
+                        std::lock_guard<std::mutex> lock(s->mu);
+                        s->crash_report = msg;
+                        s->state = "crashed";
+                        s->died = true;
+                        s->rpc_cv.notify_all();
+                    }
+                    else if (ev == "final_trace")
+                    {
+                        std::lock_guard<std::mutex> lock(s->mu);
+                        if (const json::Value *tr = msg.find("trace"))
+                            s->final_trace = *tr;
+                        if (const json::Value *pr = msg.find("profile"))
+                            s->final_profile = *pr;
+                        s->rpc_cv.notify_all();
+                    }
+                }
+            }
+        });
+    }
+
+    // Continuous stdout/stderr pipe readers
+    sess->out_thread = std::thread([weak_sess]() {
+        auto s = weak_sess.lock();
+        if (!s) return;
+        char buf[4096];
+        for (;;)
+        {
+            DWORD got = 0;
+            if (!ReadFile(s->out_read, buf, sizeof(buf), &got, nullptr) || got == 0)
+                break;
+            std::string chunk = enc::OutputToUtf8(std::string(buf, (size_t)got));
+            std::lock_guard<std::mutex> lock(s->mu);
+            s->stdout_buf += chunk;
+        }
+    });
+    sess->err_thread = std::thread([weak_sess]() {
+        auto s = weak_sess.lock();
+        if (!s) return;
+        char buf[4096];
+        for (;;)
+        {
+            DWORD got = 0;
+            if (!ReadFile(s->err_read, buf, sizeof(buf), &got, nullptr) || got == 0)
+                break;
+            std::string chunk = enc::OutputToUtf8(std::string(buf, (size_t)got));
+            std::lock_guard<std::mutex> lock(s->mu);
+            s->stderr_buf += chunk;
+        }
+    });
+
+    if (!sess->dbgp->Accept(10000, [&]() {
+            return sess->target_proc && WaitForSingleObject(sess->target_proc, 0) == WAIT_OBJECT_0;
+        }))
+    {
+        Sleep(30);
+        out_err = "target did not connect to DBGp loopback server";
+        if (!sess->stderr_buf.empty())
+            out_err += ": " + sess->stderr_buf;
+        return false;
+    }
+
+    sess->dbgp->ConfigureDefaults();
+    {
+        std::lock_guard<std::mutex> lock(sess->mu);
+        sess->state = "paused";
+        sess->stop_reason = "entry";
+    }
+
+    // Monitor process termination (cancels cleanly on detach via stop_wait_ev)
+    sess->wait_thread = std::thread([weak_sess]() {
+        auto s = weak_sess.lock();
+        if (!s || !s->target_proc) return;
+        HANDLE waits[2] = {s->target_proc, s->stop_wait_ev};
+        DWORD w = WaitForMultipleObjects(s->stop_wait_ev ? 2 : 1, waits, FALSE, INFINITE);
+        if (w != WAIT_OBJECT_0)
+            return;
+        DWORD code = 0;
+        GetExitCodeProcess(s->target_proc, &code);
+        std::lock_guard<std::mutex> lock(s->mu);
+        s->exit_code = code;
+        s->died = errparse::DiedOfAFault(code);
+        if (s->died)
+            s->fault_code = errparse::CodeOf(code);
+        if (s->state != "crashed" && s->state != "detached")
+            s->state = s->died ? "crashed" : "exited";
+        s->rpc_cv.notify_all();
+    });
+
+    if (!req.stop_on_entry)
+    {
+        bool paused = false;
+        std::string st, rsn, err;
+        sess->dbgp->Continue("run", 0, paused, st, rsn, err);
+        std::lock_guard<std::mutex> lock(sess->mu);
+        sess->state = "running";
+        sess->stop_reason.clear();
+    }
+    else
+    {
+        // On initial entry break, AHK's DbgStack is empty until AutoExec begins.
+        // Step into the first executable line so frame/stepping work immediately.
+        std::vector<DbgpStackFrame> frames;
+        std::string ferr;
+        if (sess->dbgp->GetStack(frames, ferr) && frames.empty())
+        {
+            bool paused = false;
+            std::string st, rsn, err;
+            sess->dbgp->Continue("step_into", 5000, paused, st, rsn, err);
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(sessions_mu_);
+        sessions_[sess->id] = sess;
+    }
+    out_session = std::move(sess);
+    return true;
+}
+
+std::shared_ptr<DebugSession> SessionManager::GetSession(const std::string &id)
+{
+    std::lock_guard<std::mutex> lock(sessions_mu_);
+    auto it = sessions_.find(id);
+    return it == sessions_.end() ? nullptr : it->second;
+}
+
+std::vector<std::shared_ptr<DebugSession>> SessionManager::ListSessions()
+{
+    std::lock_guard<std::mutex> lock(sessions_mu_);
+    std::vector<std::shared_ptr<DebugSession>> out;
+    for (const auto &kv : sessions_)
+        out.push_back(kv.second);
+    return out;
+}
+
+bool SessionManager::TerminateSession(const std::string &id, json::Value &out_summary, std::string &out_err)
+{
+    std::shared_ptr<DebugSession> s;
+    {
+        std::lock_guard<std::mutex> lock(sessions_mu_);
+        auto it = sessions_.find(id);
+        if (it == sessions_.end())
+        {
+            out_err = "unknown debug session: " + id;
+            return false;
+        }
+        s = it->second;
+        sessions_.erase(it);
+    }
+    s->Close(true);
+    out_summary = s->SnapshotSummary();
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        out_summary.Set("output", json::Value::String(s->stdout_buf));
+        out_summary.Set("stderr", json::Value::String(s->stderr_buf));
+        json::Value dlgs = json::Value::Array();
+        dlgs.items = s->dialogs;
+        out_summary.Set("dialogs", std::move(dlgs));
+    }
+    return true;
+}
+
+bool SessionManager::AttachDebug(const DebugAttachRequest &req,
+                                 std::shared_ptr<DebugSession> &out_session,
+                                 std::string &out_err)
+{
+    if (req.pid == 0)
+    {
+        out_err = "pid must be nonzero";
+        return false;
+    }
+
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, req.pid);
+    if (!proc)
+    {
+        out_err = "could not open target process";
+        return false;
+    }
+
+    int bits = pe::ProcessBitness(proc);
+    wchar_t exe_buf[MAX_PATH * 4]{};
+    DWORD exe_len = (DWORD)_countof(exe_buf);
+    std::wstring exe_path;
+    if (QueryFullProcessImageNameW(proc, 0, exe_buf, &exe_len))
+        exe_path.assign(exe_buf, (size_t)exe_len);
+
+    pe::Info pinfo;
+    if (!exe_path.empty())
+        pe::InspectFile(exe_path, pinfo);
+    if (bits == 0)
+        bits = pinfo.bits ? pinfo.bits : 64;
+
+    LONG seq = InterlockedIncrement(&seq_);
+    LONG dseq = InterlockedIncrement(&dbg_seq_);
+
+    auto sess = std::make_shared<DebugSession>();
+    sess->id = "dbg-" + std::to_string((long)dseq);
+    sess->attached = true;
+    sess->headless = false;
+    sess->pid = req.pid;
+    sess->target_proc = proc;
+    sess->stop_wait_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    sess->script_path = exe_path;
+    sess->oracle.path = exe_path;
+    sess->oracle.pe = pinfo;
+    sess->oracle.pe.bits = bits;
+    sess->oracle.name = (bits == 32) ? "attached-x86" : "attached-x64";
+
+    sess->dbgp = std::make_unique<DbgpServer>();
+    uint16_t dbg_port = 0;
+    if (!sess->dbgp->Listen(dbg_port))
+    {
+        sess->Close(false);
+        out_err = "could not bind loopback DBGp port";
+        return false;
+    }
+
+    std::weak_ptr<DebugSession> weak_sess = sess;
+    sess->dbgp->SetCallbacks(
+        [weak_sess](const std::string &stype, const std::string &text) {
+            if (auto s = weak_sess.lock())
+            {
+                std::lock_guard<std::mutex> lock(s->mu);
+                if (stype == "stderr")
+                    s->stderr_buf += text;
+                else
+                    s->stdout_buf += text;
+            }
+        },
+        [weak_sess](const std::string &st, const std::string &rsn) {
+            if (auto s = weak_sess.lock())
+            {
+                std::lock_guard<std::mutex> lock(s->mu);
+                if (s->state == "exited" || s->state == "crashed" || s->state == "detached")
+                    return;
+                if (st == "break") s->state = "paused";
+                else if (st == "running") s->state = "running";
+                else if (st == "stopping" || st == "stopped") s->state = "exited";
+                if (!rsn.empty())
+                    s->stop_reason = rsn;
+            }
+        });
+
+    wchar_t pipe_buf[128];
+    swprintf_s(pipe_buf, L"\\\\.\\pipe\\ahk-mcp-%lu-%ld-%lu",
+               (unsigned long)GetCurrentProcessId(), (long)seq, (unsigned long)GetTickCount());
+    std::wstring pipe_name(pipe_buf);
+    sess->pipe_srv = ipc::CreateNamedPipeServer(pipe_name);
+    sess->pipe_cancel = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+
+    json::Value spec = json::Value::Object();
+    spec.Set("mode", json::Value::String("attach"));
+    spec.Set("pid", json::Value::Int((int64_t)req.pid));
+    spec.Set("suppressAllDialogs", json::Value::Bool(req.suppress_dialogs));
+    spec.Set("validateOnly", json::Value::Bool(false));
+    spec.Set("traceEnabled", json::Value::Bool(req.trace_enabled));
+    spec.Set("traceCapacity", json::Value::Int((int64_t)req.trace_capacity));
+    spec.Set("debugPort", json::Value::Int((int64_t)dbg_port));
+    spec.Set("installHooks", json::Value::Bool(true));
+    spec.Set("pipeName", json::Value::String(enc::WideToUtf8(pipe_name)));
+    spec.Set("profilesDir", json::Value::String(enc::WideToUtf8(profiles_dir_)));
+
+    std::wstring spec_path = TempFilePath(L"ahk-mcp-aspec", seq, L".json");
+    if (!WriteBytesFile(spec_path, json::Dump(spec)))
+    {
+        sess->Close(false);
+        out_err = "could not write attach spec";
+        return false;
+    }
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE inj_read = nullptr, inj_write = nullptr;
+    if (!CreatePipe(&inj_read, &inj_write, &sa, 0))
+    {
+        DeleteFileW(spec_path.c_str());
+        sess->Close(false);
+        out_err = "could not create attach injector pipe";
+        return false;
+    }
+    SetHandleInformation(inj_read, HANDLE_FLAG_INHERIT, 0);
+
+    std::wstring injector_exe = hub_dir_ + (bits == 32 ? L"\\ahk-mcp-inject-x86.exe"
+                                                       : L"\\ahk-mcp-inject-x64.exe");
+    std::wstring inj_cmd = L"\"" + injector_exe + L"\" --spec \"" + spec_path + L"\"";
+    HANDLE nul_inj = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 &sa, OPEN_EXISTING, 0, nullptr);
+    PROCESS_INFORMATION pi_inj{};
+    bool inj_ok = isolation::SpawnProcessWithHandles(
+        injector_exe, inj_cmd, L"", L"",
+        CREATE_NO_WINDOW, nul_inj, inj_write, inj_write, {}, pi_inj);
+    if (nul_inj && nul_inj != INVALID_HANDLE_VALUE) CloseHandle(nul_inj);
+    CloseHandle(inj_write);
+    if (!inj_ok)
+    {
+        CloseHandle(inj_read);
+        DeleteFileW(spec_path.c_str());
+        sess->Close(false);
+        out_err = "could not start arch-matched injector";
+        return false;
+    }
+    std::string inj_output = ReadAllPipeBlocking(inj_read);
+    CloseHandle(inj_read);
+    WaitForSingleObject(pi_inj.hProcess, 15000);
+    CloseHandle(pi_inj.hProcess);
+    CloseHandle(pi_inj.hThread);
+    DeleteFileW(spec_path.c_str());
+
+    json::Value inj_res;
+    if (!json::Parse(inj_output, inj_res) || !inj_res.find("ok") || !inj_res.find("ok")->AsBool(false))
+    {
+        const json::Value *ev = inj_res.find("error");
+        sess->Close(false);
+        out_err = ev ? ev->AsString() : ("attach injector failed: " + inj_output);
+        return false;
+    }
+
+    if (sess->pipe_srv != INVALID_HANDLE_VALUE && ipc::AcceptPipeClient(sess->pipe_srv, 5000))
+    {
+        sess->pipe_reader = std::thread([weak_sess]() {
+            auto s = weak_sess.lock();
+            if (!s) return;
+            for (;;)
+            {
+                std::string frame;
+                if (!ipc::ReadPipeFrame(s->pipe_srv, frame, s->pipe_cancel))
+                    break;
+                json::Value msg;
+                if (!json::Parse(frame, msg) || !msg.IsObject())
+                    continue;
+                std::string type = msg.find("type") ? msg.find("type")->AsString() : std::string();
+                if (type == "hello")
+                {
+                    std::lock_guard<std::mutex> lock(s->mu);
+                    if (const json::Value *caps = msg.find("capabilities"))
+                        s->capabilities = *caps;
+                    s->rpc_cv.notify_all();
+                }
+                else if (type == "reply")
+                {
+                    const json::Value *idv = msg.find("id");
+                    if (idv && idv->IsNumber())
+                    {
+                        std::lock_guard<std::mutex> lock(s->mu);
+                        s->rpc_replies[idv->AsInt64()] = std::move(msg);
+                        s->rpc_cv.notify_all();
+                    }
+                }
+                else if (type == "event")
+                {
+                    std::string ev = msg.find("event") ? msg.find("event")->AsString() : std::string();
+                    if (ev == "dialog")
+                    {
+                        if (const json::Value *dlg = msg.find("dialog"))
+                        {
+                            std::lock_guard<std::mutex> lock(s->mu);
+                            s->dialogs.push_back(*dlg);
+                        }
+                    }
+                    else if (ev == "crash")
+                    {
+                        std::lock_guard<std::mutex> lock(s->mu);
+                        s->crash_report = msg;
+                        s->state = "crashed";
+                        s->died = true;
+                        s->rpc_cv.notify_all();
+                    }
+                    else if (ev == "final_trace")
+                    {
+                        std::lock_guard<std::mutex> lock(s->mu);
+                        if (const json::Value *tr = msg.find("trace")) s->final_trace = *tr;
+                        if (const json::Value *pr = msg.find("profile")) s->final_profile = *pr;
+                        s->rpc_cv.notify_all();
+                    }
+                }
+            }
+        });
+    }
+
+    // Wait briefly for payload hello
+    {
+        std::unique_lock<std::mutex> lock(sess->mu);
+        sess->rpc_cv.wait_for(lock, std::chrono::milliseconds(500), [&] {
+            return !sess->capabilities.IsNull();
+        });
+    }
+
+    sess->wait_thread = std::thread([weak_sess]() {
+        auto s = weak_sess.lock();
+        if (!s || !s->target_proc) return;
+        HANDLE waits[2] = {s->target_proc, s->stop_wait_ev};
+        DWORD w = WaitForMultipleObjects(s->stop_wait_ev ? 2 : 1, waits, FALSE, INFINITE);
+        if (w != WAIT_OBJECT_0)
+            return;
+        DWORD code = 0;
+        GetExitCodeProcess(s->target_proc, &code);
+        std::lock_guard<std::mutex> lock(s->mu);
+        s->exit_code = code;
+        s->died = errparse::DiedOfAFault(code);
+        if (s->died) s->fault_code = errparse::CodeOf(code);
+        if (s->state != "crashed" && s->state != "detached")
+            s->state = s->died ? "crashed" : "exited";
+        s->rpc_cv.notify_all();
+    });
+
+    // Trigger live DBGp connection via AHK_ATTACH_DEBUGGER inside payload
+    json::Value lcmd = json::Value::Object();
+    lcmd.Set("cmd", json::Value::String("live_attach_connect"));
+    lcmd.Set("port", json::Value::Int((int64_t)dbg_port));
+    json::Value lrep;
+    bool dbgp_connected = false;
+    if (sess->PayloadRpc(lcmd, lrep, 3000) && lrep.find("ok") && lrep.find("ok")->AsBool(false))
+    {
+        if (sess->dbgp->Accept(3000, [&]() {
+                return WaitForSingleObject(sess->target_proc, 0) == WAIT_OBJECT_0;
+            }))
+        {
+            dbgp_connected = true;
+            sess->dbgp->ConfigureDefaults();
+            if (!req.pause_on_attach)
+            {
+                bool paused = false;
+                std::string st, rsn, err;
+                sess->dbgp->Continue("run", 0, paused, st, rsn, err);
+                std::lock_guard<std::mutex> lock(sess->mu);
+                sess->state = "running";
+            }
+            else
+            {
+                std::lock_guard<std::mutex> lock(sess->mu);
+                sess->state = "paused";
+                sess->stop_reason = "attach";
+            }
+        }
+    }
+    if (!dbgp_connected)
+    {
+        sess->dbgp->Close();
+        std::lock_guard<std::mutex> lock(sess->mu);
+        sess->state = "running";
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(sessions_mu_);
+        sessions_[sess->id] = sess;
+    }
+    out_session = std::move(sess);
+    return true;
+}
+
+bool SessionManager::DetachSession(const std::string &id, json::Value &out_summary, std::string &out_err)
+{
+    std::shared_ptr<DebugSession> s;
+    {
+        std::lock_guard<std::mutex> lock(sessions_mu_);
+        auto it = sessions_.find(id);
+        if (it == sessions_.end())
+        {
+            out_err = "unknown debug session: " + id;
+            return false;
+        }
+        s = it->second;
+        sessions_.erase(it);
+    }
+
+    if (s->dbgp && s->dbgp->IsConnected())
+        s->dbgp->Detach(2000);
+
+    json::Value dcmd = json::Value::Object();
+    dcmd.Set("cmd", json::Value::String("detach"));
+    json::Value drep;
+    s->PayloadRpc(dcmd, drep, 2000);
+
+    bool still_alive = s->target_proc && WaitForSingleObject(s->target_proc, 0) == WAIT_TIMEOUT;
+    s->Close(false);
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        s->state = "detached";
+    }
+    out_summary = s->SnapshotSummary();
+    out_summary.Set("targetAlive", json::Value::Bool(still_alive));
+    return true;
+}
+
+} // namespace hub

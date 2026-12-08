@@ -1,0 +1,45 @@
+"""Master regression suite runner for ahk-mcp-injector."""
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+SUITES = [
+    ("Gate 1: MCP Protocol & Routing", "test_protocol.py"),
+    ("Gate 1: Desktop Isolation & IAT Shield", "test_desktop_isolation.py"),
+    ("Gate 2/4: Debugger, Inspect, Eval & Attach", "test_debugger.py"),
+    ("Gate 3: Tracer, Profiler & Fast Breakpoints", "test_tracer_profiler.py"),
+    ("Gate 3: Corpus Parity vs ahk-headless", "test_corpus_parity.py"),
+    ("Gate 5: VEH Crash, DR0 Watchpoints, Win32 & Diff", "test_advanced.py"),
+    ("Gate 6: Optional GhydraMCP Integration", "test_ghydra.py"),
+]
+
+
+def main():
+    results = []
+    total_fail = 0
+    t_all = time.time()
+
+    for label, script in SUITES:
+        path = os.path.join(HERE, script)
+        print(f"=== Running {label} ({script}) ===", flush=True)
+        t0 = time.time()
+        proc = subprocess.run([sys.executable, "-I", "-u", path], check=False)
+        dt = time.time() - t0
+        ok = (proc.returncode == 0)
+        if not ok:
+            total_fail += 1
+        results.append((label, script, ok, proc.returncode, dt))
+        print(f"=== Finished {script}: {'PASS' if ok else 'FAIL'} ({dt:.2f}s) ===\n", flush=True)
+
+    print("=== MASTER TEST SUMMARY ===")
+    for label, script, ok, rc, dt in results:
+        print(f"{'PASS' if ok else 'FAIL':4s}  {dt:6.2f}s  {script:26s}  {label}")
+    print(f"Total time: {time.time() - t_all:.2f}s | Failing suites: {total_fail}/{len(SUITES)}")
+    return 1 if total_fail else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,601 @@
+// ahk-mcp-payload-{x64|x86}.dll
+//
+// In-process payload injected into unmodified AutoHotkey binaries.
+// Combines:
+//   - Synchronous IAT dialog shield + ExitProcess trace flusher
+//   - 3-tier memory discovery (SHA-256 profile -> .rdata/.text XRef -> capabilities)
+//   - Clean-room inline hooks on PreExecLine (ring trace, profiler, fast breakpoints)
+//   - Named-pipe IPC command & event loop
+
+#include "../common/encoding.h"
+#include "../common/error_parse.h"
+#include "../common/ipc.h"
+#include "../common/json.h"
+#include "../common/pe_info.h"
+#include "discovery.h"
+#include "eval_bridge.h"
+#include "iat_shield.h"
+#include "inspector.h"
+#include "tracer.h"
+#include "veh_guard.h"
+
+#include <windows.h>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace {
+
+HMODULE g_module = nullptr;
+volatile LONG g_started = 0;
+volatile LONG g_stopping = 0;
+ipc::InjectConfig g_cfg{};
+std::wstring g_exe_path;
+pe::Info g_pe_info;
+discovery::TargetLayout g_layout;
+discovery::Capabilities g_caps;
+
+std::mutex g_pipe_mu;
+HANDLE g_pipe = INVALID_HANDLE_VALUE;
+HANDLE g_cancel_ev = nullptr;
+HANDLE g_ipc_thread = nullptr;
+HANDLE g_watch_thread = nullptr;
+
+std::mutex g_dialogs_mu;
+std::vector<json::Value> g_dialogs;
+
+bool SendPipeEvent(const json::Value &msg)
+{
+    std::string raw = json::Dump(msg);
+    std::lock_guard<std::mutex> lock(g_pipe_mu);
+    if (g_pipe == INVALID_HANDLE_VALUE)
+        return false;
+    return ipc::WritePipeFrame(g_pipe, raw);
+}
+
+void WriteStderrUtf8(const std::string &text)
+{
+    if (text.empty())
+        return;
+    HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
+    if (h && h != INVALID_HANDLE_VALUE)
+    {
+        DWORD written = 0;
+        WriteFile(h, text.data(), (DWORD)text.size(), &written, nullptr);
+    }
+}
+
+void OnDialogEvent(const iat_shield::DialogEvent &ev, void *)
+{
+    std::wstring script = g_cfg.script_path[0] ? std::wstring(g_cfg.script_path) : g_exe_path;
+    std::string formatted = errparse::FormatDialogAsStderr(ev.message, script);
+    if (formatted.empty())
+        formatted = enc::WideToUtf8(ev.message);
+
+    if (ev.is_interpreter && g_cfg.suppress_all_dialogs)
+    {
+        std::string line = formatted;
+        if (!line.empty() && line.back() != '\n')
+            line += '\n';
+        WriteStderrUtf8(line);
+    }
+
+    json::Value item = json::Value::Object();
+    item.Set("title", json::Value::String(enc::WideToUtf8(ev.title)));
+    item.Set("raw", json::Value::String(enc::WideToUtf8(ev.message)));
+    item.Set("formatted", json::Value::String(formatted));
+    item.Set("isInterpreter", json::Value::Bool(ev.is_interpreter));
+    item.Set("button", json::Value::Int(ev.chosen_button));
+
+    {
+        std::lock_guard<std::mutex> lock(g_dialogs_mu);
+        g_dialogs.push_back(item);
+    }
+
+    json::Value pkt = json::Value::Object();
+    pkt.Set("type", json::Value::String("event"));
+    pkt.Set("event", json::Value::String("dialog"));
+    pkt.Set("dialog", std::move(item));
+    SendPipeEvent(pkt);
+}
+
+void OnProcessExit(UINT exit_code, void *)
+{
+    if (g_caps.mem_trace && g_cfg.trace_enabled)
+    {
+        json::Value pkt = json::Value::Object();
+        pkt.Set("type", json::Value::String("event"));
+        pkt.Set("event", json::Value::String("final_trace"));
+        pkt.Set("exitCode", json::Value::Int((int64_t)(int)exit_code));
+        pkt.Set("trace", tracer::ReadTraceJson(0, 2000, std::string(), 0));
+        pkt.Set("profile", tracer::GetProfileJson());
+        SendPipeEvent(pkt);
+    }
+}
+
+void OnCrashEvent(const json::Value &rep, void *)
+{
+    SendPipeEvent(rep);
+}
+
+// Secondary safety net on isolated desktops for any child DLL dialog bypassing IAT.
+std::wstring TextOfWindow(HWND hwnd)
+{
+    wchar_t buf[16384];
+    DWORD_PTR copied = 0;
+    if (SendMessageTimeoutW(hwnd, WM_GETTEXT, (WPARAM)_countof(buf), (LPARAM)buf,
+                            SMTO_ABORTIFHUNG, 500, &copied) && copied > 0)
+        return std::wstring(buf, (size_t)copied);
+    int n = GetWindowTextW(hwnd, buf, (int)_countof(buf));
+    return std::wstring(buf, n > 0 ? (size_t)n : 0);
+}
+
+struct FallbackScan {
+    DWORD pid = 0;
+    HWND go_on = nullptr;
+    int best_rank = 0;
+    std::wstring title;
+    std::wstring message;
+};
+
+BOOL CALLBACK FallbackChildProc(HWND child, LPARAM lp)
+{
+    FallbackScan *s = (FallbackScan *)lp;
+    wchar_t cls[64]{};
+    GetClassNameW(child, cls, 63);
+    std::wstring val = TextOfWindow(child);
+    if (_wcsicmp(cls, L"Button") == 0)
+    {
+        std::wstring plain;
+        for (wchar_t c : val)
+            if (c != L'&')
+                plain += c;
+        int rank = 0;
+        if (_wcsicmp(plain.c_str(), L"Continue") == 0) rank = 4;
+        else if (_wcsicmp(plain.c_str(), L"Yes") == 0) rank = 3;
+        else if (_wcsicmp(plain.c_str(), L"OK") == 0) rank = 2;
+        else if (_wcsicmp(plain.c_str(), L"Abort") == 0) rank = 1;
+        if (rank > s->best_rank)
+        {
+            s->best_rank = rank;
+            s->go_on = child;
+        }
+        return TRUE;
+    }
+    if (val.size() > s->message.size())
+        s->message = val;
+    return TRUE;
+}
+
+BOOL CALLBACK FallbackDeskProc(HWND hwnd, LPARAM lp)
+{
+    FallbackScan *s = (FallbackScan *)lp;
+    DWORD wpid = 0;
+    GetWindowThreadProcessId(hwnd, &wpid);
+    if (wpid != s->pid || !IsWindowVisible(hwnd))
+        return TRUE;
+    wchar_t cls[64]{};
+    GetClassNameW(hwnd, cls, 63);
+    if (_wcsicmp(cls, L"#32770") != 0)
+        return TRUE;
+
+    FallbackScan local;
+    local.pid = s->pid;
+    local.title = TextOfWindow(hwnd);
+    local.message = local.title;
+    EnumChildWindows(hwnd, FallbackChildProc, (LPARAM)&local);
+    if (!local.go_on)
+        return TRUE;
+    bool is_interp = iat_shield::LooksLikeInterpreterMessage(local.message);
+    if (!is_interp && !g_cfg.suppress_all_dialogs)
+        return TRUE;
+
+    iat_shield::DialogEvent ev;
+    ev.title = local.title;
+    ev.message = local.message;
+    ev.is_interpreter = is_interp;
+    ev.chosen_button = GetDlgCtrlID(local.go_on);
+    OnDialogEvent(ev, nullptr);
+    SendMessageTimeoutW(local.go_on, BM_CLICK, 0, 0, SMTO_ABORTIFHUNG, 1000, nullptr);
+    return TRUE;
+}
+
+DWORD WINAPI WatchThreadProc(LPVOID)
+{
+    HDESK desk = GetThreadDesktop(GetCurrentThreadId());
+    DWORD pid = GetCurrentProcessId();
+    while (!InterlockedCompareExchange(&g_stopping, 0, 0))
+    {
+        if (g_cfg.suppress_all_dialogs)
+        {
+            FallbackScan scan;
+            scan.pid = pid;
+            EnumDesktopWindows(desk, FallbackDeskProc, (LPARAM)&scan);
+        }
+        Sleep(40);
+    }
+    return 0;
+}
+
+json::Value HandleCommand(const json::Value &req)
+{
+    const json::Value *cmd_v = req.find("cmd");
+    std::string cmd = cmd_v ? cmd_v->AsString() : std::string();
+
+    json::Value resp = json::Value::Object();
+    resp.Set("type", json::Value::String("reply"));
+    if (const json::Value *id_v = req.find("id"))
+        resp.Set("id", *id_v);
+
+    if (cmd == "ping")
+    {
+        resp.Set("ok", json::Value::Bool(true));
+        resp.Set("pid", json::Value::Int((int64_t)GetCurrentProcessId()));
+        return resp;
+    }
+    if (cmd == "get_dialogs")
+    {
+        json::Value arr = json::Value::Array();
+        {
+            std::lock_guard<std::mutex> lock(g_dialogs_mu);
+            arr.items = g_dialogs;
+        }
+        resp.Set("ok", json::Value::Bool(true));
+        resp.Set("dialogs", std::move(arr));
+        return resp;
+    }
+    if (cmd == "set_suppress")
+    {
+        bool sup = req.find("suppress") ? req.find("suppress")->AsBool(true) : true;
+        g_cfg.suppress_all_dialogs = sup ? 1u : 0u;
+        iat_shield::SetSuppressAll(sup);
+        resp.Set("ok", json::Value::Bool(true));
+        return resp;
+    }
+    if (cmd == "trace_control")
+    {
+        bool enabled = req.find("enabled") ? req.find("enabled")->AsBool(true) : true;
+        bool clear = req.find("clear") ? req.find("clear")->AsBool(false) : false;
+        uint32_t cap = req.find("capacity") ? (uint32_t)req.find("capacity")->AsInt64(0) : 0;
+        tracer::Control(enabled, clear, cap);
+        if (const json::Value *wc = req.find("win32Categories"))
+        {
+            if (wc->IsArray())
+            {
+                std::vector<std::string> cats;
+                for (const auto &it : wc->items)
+                    if (it.IsString()) cats.push_back(it.AsString());
+                tracer::SetWin32Categories(cats);
+            }
+        }
+        resp.Set("ok", json::Value::Bool(true));
+        resp.Set("enabled", json::Value::Bool(enabled));
+        return resp;
+    }
+    if (cmd == "trace_read")
+    {
+        uint64_t since = req.find("sinceSeq") ? (uint64_t)req.find("sinceSeq")->AsInt64(0) : 0;
+        size_t max_ev = req.find("maxEvents") ? (size_t)req.find("maxEvents")->AsInt64(200) : 200;
+        std::string ffilter = req.find("fileFilter") ? req.find("fileFilter")->AsString() : std::string();
+        int kfilter = req.find("kindFilter") ? (int)req.find("kindFilter")->AsInt64(0) : 0;
+        json::Value data = tracer::ReadTraceJson(since, max_ev, ffilter, kfilter);
+        data.Set("type", json::Value::String("reply"));
+        if (const json::Value *id_v = req.find("id"))
+            data.Set("id", *id_v);
+        return data;
+    }
+    if (cmd == "profile_get")
+    {
+        json::Value data = tracer::GetProfileJson();
+        data.Set("type", json::Value::String("reply"));
+        if (const json::Value *id_v = req.find("id"))
+            data.Set("id", *id_v);
+        return data;
+    }
+    if (cmd == "bp_rule_set")
+    {
+        tracer::BreakpointRule r;
+        r.bp_id = req.find("id_bp") ? (int)req.find("id_bp")->AsInt64(0) : 0;
+        r.file_lower = req.find("file") ? req.find("file")->AsString() : std::string();
+        r.line_number = req.find("line") ? (uint32_t)req.find("line")->AsInt64(0) : 0;
+        r.log_message = req.find("logMessage") ? req.find("logMessage")->AsString() : std::string();
+        r.is_logpoint = !r.log_message.empty();
+        r.hit_condition = req.find("hitCondition") ? req.find("hitCondition")->AsString() : std::string();
+        r.hit_value = req.find("hitValue") ? req.find("hitValue")->AsInt64(0) : 0;
+        r.condition = req.find("condition") ? req.find("condition")->AsString() : std::string();
+        tracer::SetBreakpointRule(r);
+        resp.Set("ok", json::Value::Bool(true));
+        return resp;
+    }
+    if (cmd == "bp_rule_remove")
+    {
+        int bp_id = req.find("id_bp") ? (int)req.find("id_bp")->AsInt64(0) : 0;
+        tracer::RemoveBreakpointRule(bp_id);
+        resp.Set("ok", json::Value::Bool(true));
+        return resp;
+    }
+    if (cmd == "live_attach_connect")
+    {
+        uint16_t port = req.find("port") ? (uint16_t)req.find("port")->AsInt64(0) : 0;
+        json::Value data = inspector::LiveAttachConnect(port);
+        data.Set("type", json::Value::String("reply"));
+        if (const json::Value *id_v = req.find("id"))
+            data.Set("id", *id_v);
+        return data;
+    }
+    if (cmd == "symbols_list")
+    {
+        json::Value data = inspector::EnumerateSymbols(g_layout);
+        data.Set("type", json::Value::String("reply"));
+        if (const json::Value *id_v = req.find("id"))
+            data.Set("id", *id_v);
+        return data;
+    }
+    if (cmd == "runtime_inspect")
+    {
+        std::string aspect = req.find("aspect") ? req.find("aspect")->AsString() : "all";
+        std::vector<json::Value> dlgs;
+        {
+            std::lock_guard<std::mutex> lock(g_dialogs_mu);
+            dlgs = g_dialogs;
+        }
+        json::Value data = inspector::InspectRuntime(g_layout, aspect, dlgs);
+        data.Set("type", json::Value::String("reply"));
+        if (const json::Value *id_v = req.find("id"))
+            data.Set("id", *id_v);
+        return data;
+    }
+    if (cmd == "eval")
+    {
+        std::string expr = req.find("expr") ? req.find("expr")->AsString() : std::string();
+        bool defer = req.find("defer") ? req.find("defer")->AsBool(false) : false;
+        json::Value data = eval_bridge::EvalOnMainThread(g_layout, expr, defer);
+        data.Set("type", json::Value::String("reply"));
+        if (const json::Value *id_v = req.find("id"))
+            data.Set("id", *id_v);
+        return data;
+    }
+    if (cmd == "call")
+    {
+        std::string fn = req.find("func") ? req.find("func")->AsString() : std::string();
+        bool defer = req.find("defer") ? req.find("defer")->AsBool(false) : false;
+        std::vector<json::Value> args_vec;
+        if (const json::Value *av = req.find("args"))
+        {
+            if (av->IsArray())
+                args_vec = av->items;
+        }
+        json::Value data = eval_bridge::CallOnMainThread(g_layout, fn, args_vec, defer);
+        data.Set("type", json::Value::String("reply"));
+        if (const json::Value *id_v = req.find("id"))
+            data.Set("id", *id_v);
+        return data;
+    }
+    if (cmd == "safepoint_collect")
+    {
+        int64_t ticket = req.find("ticket") ? req.find("ticket")->AsInt64(0) : 0;
+        json::Value data = json::Value::Object();
+        json::Value res;
+        if (eval_bridge::CollectDeferred(ticket, res))
+            data = std::move(res);
+        else
+        {
+            data.Set("ok", json::Value::Bool(false));
+            data.Set("error", json::Value::String("deferred safepoint not yet completed"));
+        }
+        data.Set("type", json::Value::String("reply"));
+        if (const json::Value *id_v = req.find("id"))
+            data.Set("id", *id_v);
+        return data;
+    }
+    if (cmd == "watchpoint_set")
+    {
+        uint64_t addr = 0;
+        if (const json::Value *av = req.find("address"))
+        {
+            if (av->IsNumber()) addr = (uint64_t)av->AsInt64(0);
+            else if (av->IsString()) addr = (uint64_t)strtoull(av->AsString().c_str(), nullptr, 0);
+        }
+        std::string var_name = req.find("var") ? req.find("var")->AsString() : std::string();
+        int sz = req.find("size") ? (int)req.find("size")->AsInt64(0) : 0;
+        std::string mode = req.find("mode") ? req.find("mode")->AsString() : "write";
+        json::Value data = veh_guard::SetWatchpoint(g_layout, addr, var_name, sz, mode);
+        data.Set("type", json::Value::String("reply"));
+        if (const json::Value *id_v = req.find("id"))
+            data.Set("id", *id_v);
+        return data;
+    }
+    if (cmd == "watchpoint_remove")
+    {
+        int slot = req.find("slot") ? (int)req.find("slot")->AsInt64(-1) : -1;
+        json::Value data = veh_guard::RemoveWatchpoint(slot);
+        data.Set("type", json::Value::String("reply"));
+        if (const json::Value *id_v = req.find("id"))
+            data.Set("id", *id_v);
+        return data;
+    }
+    if (cmd == "detach")
+    {
+        InterlockedExchange(&g_stopping, 1);
+        veh_guard::Shutdown();
+        inspector::Shutdown();
+        tracer::Shutdown();
+        iat_shield::Uninstall();
+        resp.Set("ok", json::Value::Bool(true));
+        return resp;
+    }
+
+    resp.Set("ok", json::Value::Bool(false));
+    resp.Set("error", json::Value::String("unknown payload command: " + cmd));
+    return resp;
+}
+
+DWORD WINAPI IpcThreadProc(LPVOID)
+{
+    for (;;)
+    {
+        if (InterlockedCompareExchange(&g_stopping, 0, 0))
+            break;
+        std::string raw;
+        if (!ipc::ReadPipeFrame(g_pipe, raw, g_cancel_ev))
+            break;
+        json::Value req;
+        if (!json::Parse(raw, req) || !req.IsObject())
+            continue;
+        json::Value resp = HandleCommand(req);
+        SendPipeEvent(resp);
+        if (req.find("cmd") && req.find("cmd")->AsString() == "detach")
+        {
+            if (g_cancel_ev)
+                SetEvent(g_cancel_ev);
+            if (g_watch_thread)
+            {
+                WaitForSingleObject(g_watch_thread, 1500);
+                CloseHandle(g_watch_thread);
+                g_watch_thread = nullptr;
+            }
+            {
+                std::lock_guard<std::mutex> lock(g_pipe_mu);
+                if (g_pipe != INVALID_HANDLE_VALUE)
+                {
+                    CloseHandle(g_pipe);
+                    g_pipe = INVALID_HANDLE_VALUE;
+                }
+            }
+            InterlockedExchange(&g_stopping, 0);
+            InterlockedExchange(&g_started, 0);
+            break;
+        }
+    }
+    return 0;
+}
+
+} // namespace
+
+extern "C" {
+
+#ifndef _WIN64
+#pragma comment(linker, "/EXPORT:Start=_Start@4")
+#pragma comment(linker, "/EXPORT:Stop=_Stop@0")
+#endif
+
+__declspec(dllexport) int __stdcall Start(const ipc::InjectConfig *cfg)
+{
+    if (InterlockedCompareExchange(&g_started, 1, 0) != 0)
+        return 1;
+    if (!cfg || cfg->magic != ipc::kInjectMagic)
+        return 0;
+    g_cfg = *cfg;
+
+    wchar_t buf[MAX_PATH * 4];
+    DWORD n = GetModuleFileNameW(nullptr, buf, (DWORD)_countof(buf));
+    g_exe_path.assign(buf, (size_t)n);
+    pe::InspectFile(g_exe_path, g_pe_info);
+
+    if (g_cfg.suppress_all_dialogs)
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+
+    g_caps = discovery::Capabilities{};
+    g_caps.dbgp = (g_cfg.debug_port != 0);
+    g_caps.iat_dialogs = (g_cfg.install_hooks != 0);
+
+    if (g_cfg.install_hooks)
+    {
+        iat_shield::Install(g_cfg.suppress_all_dialogs != 0,
+                            OnDialogEvent, nullptr,
+                            OnProcessExit, nullptr);
+        discovery::Initialize(g_cfg.profiles_dir, g_pe_info, g_layout, g_caps);
+        if (g_caps.mem_trace)
+        {
+            if (!tracer::Initialize(g_layout, g_cfg.trace_enabled != 0,
+                                    g_cfg.trace_capacity, g_cfg.fast_trace_bypass != 0))
+            {
+                g_caps.mem_trace = false;
+            }
+        }
+        inspector::Initialize(g_layout);
+        if (veh_guard::Initialize(g_layout, OnCrashEvent, nullptr))
+        {
+            g_caps.veh_crash = true;
+            g_caps.hw_watchpoints = true;
+        }
+    }
+
+    g_cancel_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+
+    if (g_cfg.pipe_name[0])
+    {
+        HANDLE h = ipc::ConnectNamedPipeClient(g_cfg.pipe_name, 5000);
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            {
+                std::lock_guard<std::mutex> lock(g_pipe_mu);
+                g_pipe = h;
+            }
+            json::Value hello = json::Value::Object();
+            hello.Set("type", json::Value::String("hello"));
+            hello.Set("pid", json::Value::Int((int64_t)GetCurrentProcessId()));
+            hello.Set("bits", json::Value::Int(g_pe_info.bits ? g_pe_info.bits : (int)(sizeof(void *) * 8)));
+            hello.Set("version", json::Value::String(g_pe_info.file_version));
+            hello.Set("sha256", json::Value::String(g_pe_info.sha256));
+            hello.Set("imageBase", json::Value::Int((int64_t)(uintptr_t)GetModuleHandleW(nullptr)));
+            hello.Set("profileMatched", json::Value::Bool(g_layout.profile_matched));
+            hello.Set("profileName", json::Value::String(g_layout.profile_name));
+            hello.Set("capabilities", discovery::CapabilitiesToJson(g_caps));
+            SendPipeEvent(hello);
+
+            g_ipc_thread = CreateThread(nullptr, 0, IpcThreadProc, nullptr, 0, nullptr);
+        }
+    }
+
+    g_watch_thread = CreateThread(nullptr, 0, WatchThreadProc, nullptr, 0, nullptr);
+    return 1;
+}
+
+__declspec(dllexport) void __stdcall Stop()
+{
+    InterlockedExchange(&g_stopping, 1);
+    if (g_cancel_ev)
+        SetEvent(g_cancel_ev);
+    veh_guard::Shutdown();
+    inspector::Shutdown();
+    tracer::Shutdown();
+    iat_shield::Uninstall();
+    if (g_ipc_thread)
+    {
+        WaitForSingleObject(g_ipc_thread, 2000);
+        CloseHandle(g_ipc_thread);
+        g_ipc_thread = nullptr;
+    }
+    if (g_watch_thread)
+    {
+        WaitForSingleObject(g_watch_thread, 2000);
+        CloseHandle(g_watch_thread);
+        g_watch_thread = nullptr;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_pipe_mu);
+        if (g_pipe != INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(g_pipe);
+            g_pipe = INVALID_HANDLE_VALUE;
+        }
+    }
+    if (g_cancel_ev)
+    {
+        CloseHandle(g_cancel_ev);
+        g_cancel_ev = nullptr;
+    }
+}
+
+} // extern "C"
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
+{
+    if (reason == DLL_PROCESS_ATTACH)
+    {
+        g_module = module;
+        DisableThreadLibraryCalls(module);
+    }
+    return TRUE;
+}

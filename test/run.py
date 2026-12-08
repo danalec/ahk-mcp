@@ -14,6 +14,7 @@ SUITES = [
     ("Gate 3: Corpus Parity vs ahk-headless", "test_corpus_parity.py"),
     ("Gate 5: VEH Crash, DR0 Watchpoints, Win32 & Diff", "test_advanced.py"),
     ("Gate 6: Optional GhydraMCP Integration", "test_ghydra.py"),
+    ("Gate 7: Win32 Enter+Exit, Call Graph, Memory & Rust Bridge", "test_insights.py"),
 ]
 
 

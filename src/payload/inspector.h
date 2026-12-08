@@ -43,6 +43,10 @@ IDispatch *FindCallableByName(const discovery::TargetLayout &layout, const std::
 bool ReadVariableValue(const discovery::TargetLayout &layout, const std::string &name,
                        json::Value &out_val);
 
+// Safe read-only memory dump and loaded module/layout inspection.
+json::Value ReadMemory(uint64_t address, size_t size, const std::string &format);
+json::Value ListModules(const discovery::TargetLayout &layout);
+
 // Queued safepoint tickets for non-blocking paused DBGp execution.
 struct SafepointTicketResult {
     bool completed = false;

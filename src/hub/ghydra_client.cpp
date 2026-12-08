@@ -131,13 +131,36 @@ bool HttpRequestRaw(const std::string &base_url, const std::string &method,
         return false;
     }
 
-    const wchar_t *hdrs = body.empty() ? L"Accept: application/json\r\n"
-                                       : L"Accept: application/json\r\nContent-Type: application/json\r\n";
-    BOOL sent = WinHttpSendRequest(hReq, hdrs, (DWORD)-1L,
-                                   body.empty() ? WINHTTP_NO_REQUEST_DATA : (LPVOID)body.data(),
-                                   (DWORD)body.size(), (DWORD)body.size(), 0);
+    const wchar_t *hdrs = body.empty()
+                              ? L"Accept: application/json\r\nConnection: close\r\n"
+                              : L"Accept: application/json\r\nContent-Type: application/json\r\nConnection: close\r\n";
+    BOOL sent = FALSE;
+    BOOL recvd = FALSE;
+    DWORD last_err = 0;
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        sent = WinHttpSendRequest(hReq, hdrs, (DWORD)-1L,
+                                  body.empty() ? WINHTTP_NO_REQUEST_DATA : (LPVOID)body.data(),
+                                  (DWORD)body.size(), (DWORD)body.size(), 0);
+        if (sent && WinHttpReceiveResponse(hReq, nullptr))
+        {
+            recvd = TRUE;
+            break;
+        }
+        last_err = GetLastError();
+        if (last_err != ERROR_WINHTTP_CONNECTION_ERROR && last_err != ERROR_WINHTTP_INVALID_SERVER_RESPONSE)
+            break;
+        WinHttpCloseHandle(hReq);
+        WinHttpCloseHandle(hConn);
+        hConn = WinHttpConnect(hSess, host.c_str(), port, 0);
+        hReq = hConn ? WinHttpOpenRequest(hConn, wmethod.c_str(), wpath.c_str(),
+                                          nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags)
+                     : nullptr;
+        if (!hReq)
+            break;
+    }
     bool ok = false;
-    if (sent && WinHttpReceiveResponse(hReq, nullptr))
+    if (recvd)
     {
         DWORD status_code = 0;
         DWORD sz = sizeof(status_code);
@@ -160,11 +183,11 @@ bool HttpRequestRaw(const std::string &base_url, const std::string &method,
     }
     else
     {
-        out_err = "WinHTTP request failed (err=" + std::to_string((unsigned long)GetLastError()) + ")";
+        out_err = "WinHTTP request failed (err=" + std::to_string((unsigned long)(last_err ? last_err : GetLastError())) + ")";
     }
 
-    WinHttpCloseHandle(hReq);
-    WinHttpCloseHandle(hConn);
+    if (hReq) WinHttpCloseHandle(hReq);
+    if (hConn) WinHttpCloseHandle(hConn);
     WinHttpCloseHandle(hSess);
     return ok;
 }

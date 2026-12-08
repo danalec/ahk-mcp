@@ -360,6 +360,7 @@ OneShotResult SessionManager::RunOneShot(const Oracle &oracle, const OneShotRequ
     spec.Set("debugPort", json::Value::Int((int64_t)aux_port));
     spec.Set("installHooks", json::Value::Bool(true));
     spec.Set("fastTraceBypass", json::Value::Bool(use_dbgp_trace));
+    spec.Set("win32CategoriesMask", json::Value::Int((int64_t)req.win32_categories_mask));
     spec.Set("pipeName", json::Value::String(enc::WideToUtf8(pipe_name)));
     spec.Set("profilesDir", json::Value::String(enc::WideToUtf8(profiles_dir_)));
     spec.Set("scriptPath", json::Value::String(enc::WideToUtf8(script_path)));

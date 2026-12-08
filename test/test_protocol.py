@@ -158,12 +158,32 @@ def main():
         unk = c.call("nonexistent/method")
         check("unknown method -32601", unk.get("error", {}).get("code") == -32601, repr(unk))
 
-        # 4. Version discovers multiple oracles (x64 & x86)
+        # 4. Version discovers multiple oracles (x64 & x86) and exposes latest SHA-256 registry
         ver = c.tool("version")
         oracles = ver.get("oracles", {})
         check("version discovers oracles",
               ver.get("ok") is True and len(oracles) >= 4,
               repr(list(oracles.keys())))
+        latest_map = ver.get("latestChecksums", {})
+        expected_latest_keys = {"v1", "v1-x86", "v2", "v2-x86", "v2.1", "v2.1-x86", "h-v1", "h-v1-x86", "h-v2", "h-v2-x86"}
+        check("latestChecksums covers all 10 targets",
+              expected_latest_keys.issubset(set(latest_map.keys()))
+              and all(len(latest_map[k].get("sha256", "")) == 64 for k in expected_latest_keys),
+              repr(list(latest_map.keys())))
+        check("discovered oracles report checksum metadata",
+              all("checksumMatched" in info and "isLatestChecksum" in info for info in oracles.values()),
+              repr(oracles))
+
+        # 4b. Non-redistribution check: zero vanilla binaries or installers tracked in git
+        try:
+            ls_out = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True)
+            tracked_bins = [
+                line for line in ls_out.splitlines()
+                if line.lower().endswith((".exe", ".dll", ".zip", ".7z", ".msi", ".cab"))
+            ]
+            check("no binaries tracked in git", len(tracked_bins) == 0, repr(tracked_bins))
+        except Exception as exc:
+            check("no binaries tracked in git", False, str(exc))
 
         # 5. Check & Run on x64 and x86 oracles
         for o_name in ["v2.1", "v2.1-x86", "v1", "v1-x86", "h-v1", "h-v2"]:

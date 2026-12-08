@@ -1,5 +1,11 @@
 {
   "name": "ahk-v2.1-alpha.39-x64",
+  "oracle": "v2.1",
+  "dialect": "v2.1",
+  "version": "2.1-alpha.39",
+  "isLatest": false,
+  "upstreamUrl": "https://github.com/AutoHotkey/AutoHotkey/releases/tag/v2.1-alpha.39",
+  "license": "GPL-2.0-only (not redistributed; user-supplied binary)",
   "sha256": "140be806112087534cf8229929e6a43c4679de7e3374cb30619c04c1a8a4cfda",
   "bits": 64,
   "timestamp": 1794611531,

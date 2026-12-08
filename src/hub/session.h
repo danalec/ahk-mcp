@@ -30,6 +30,7 @@ struct OneShotRequest {
     DWORD timeout_ms = 60000;
     bool trace = false;
     uint32_t trace_capacity = 0;
+    uint32_t win32_categories_mask = 0;
 };
 
 struct OneShotResult {

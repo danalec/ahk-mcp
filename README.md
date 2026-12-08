@@ -1,18 +1,61 @@
-# ahk-mcp-injector
+# ahk-mcp-injector Blueprint
 
+## System Overview
 In-memory MCP debugger, flight recorder, profiler, hardware watchpoint, crash telemetry, and optional GhydraMCP reverse-engineering supervisor for **unmodified vanilla AutoHotkey** (`v1.1`, `v2.0`, `v2.1-alpha`, `AutoHotkey_H v1/v2`, x64 and x86).
 
-## Architecture
-
-- **`bin/ahk-mcp-hub.exe` (x64)**: MCP JSON-RPC 2.0 stdio server, multi-oracle router (`auto`, `v1`, `v1-x86`, `v2`, `v2.1`, `v2.1-x86`, `h-v1`, `h-v2`, plus `--oracle` / `AHK_MCP_ORACLE_*`), isolated Win32 Desktop + Job Object supervisor, embedded loopback `127.0.0.1:0` DBGp server, diff-trace comparator, and optional WinHTTP GhydraMCP REST client (`--ghydra-url` / `GHYDRA_MCP_URL` / auto-discovery `127.0.0.1:8192..8207`).
+- **`bin/ahk-mcp-hub.exe` (x64)**: MCP JSON-RPC 2.0 stdio server, multi-oracle router (`auto`, `v1`, `v1-x86`, `v2`, `v2.1`, `v2.1-x86`, `h-v1`, `h-v2`, `rust-v1`, `rust-v2`, `rust-v2.1`, plus `--oracle` / `AHK_MCP_ORACLE_*`), isolated Win32 Desktop + Job Object supervisor, embedded loopback `127.0.0.1:0` DBGp server, diff-trace & matrix comparator (`diff_trace`, `probe_matrix`), optional WinHTTP GhydraMCP REST client (`--ghydra-url` / `GHYDRA_MCP_URL` / auto-discovery `127.0.0.1:8192..8207`), and built-in `RustAhkClient` MCP bridge (`--rust-ahk` / `--rust-ahk-tcp` / `rust_ahk_surface`).
 - **`bin/ahk-mcp-inject-x64.exe` & `bin/ahk-mcp-inject-x86.exe`**: Architecture-matched launchers & live-process attachers spawning suspended targets or opening running AutoHotkey PIDs and injecting the matching payload DLL.
 - **`bin/ahk-mcp-payload-x64.dll` & `bin/ahk-mcp-payload-x86.dll`**: Clean-room in-process payload providing:
   - Synchronous IAT dialog suppression & CRT/kernel exit trace flush (`MessageBox*`, `DialogBox*`, `TaskDialogIndirect`, `ExitProcess`, `exit`, `_exit`)
   - 3-tier memory discovery (SHA-256 JSON profile in `profiles/` -> `.rdata`/`.text` XRef scanner -> capability bitmap)
-  - Clean-room x64 & x86 instruction-length decoder & inline prologue hooks on `Debugger::PreExecLine` (SPSC ring flight recorder, QPC line profiler, conditional/hit-count/logpoint rules)
-  - Opt-in Win32/DllCall boundary IAT tracing (`file`, `window`, `registry`, `dll`)
-  - Main-thread safepoint dispatcher (`WndProc` subclass + `PreExecLine` + DBGp `status` hook), COM `IDispatch::Invoke` function caller (`call`), live expression evaluator (`eval`), and `AHK_ATTACH_DEBUGGER` live DBGp attach/detach
+  - Clean-room x64 & x86 instruction-length decoder & inline prologue hooks on `Debugger::PreExecLine` and x64 `PreThrow` (SPSC ring flight recorder, `call_enter`/`call_leave` edges, exclusive + inclusive `callHotspots` QPC profiler, conditional/hit-count/logpoint rules)
+  - Opt-in Enter+Exit Win32/COM/`DllCall` boundary IAT tracing (`file`, `window`, `registry`, `dll`, `process`, `com`) capturing `ret`, `lastError` (`A_LastError`-preserving), and `durationUs`
+  - Main-thread safepoint dispatcher (`WndProc` subclass + `PreExecLine` + DBGp `status` hook), COM `IDispatch::Invoke` function caller (`call`), live expression evaluator (`eval`), target PE/memory inspection (`modules_list`, `memory_read`), and `AHK_ATTACH_DEBUGGER` live DBGp attach/detach
   - Vectored Exception Handler (`veh_guard`) for `DR0`–`DR3` hardware watchpoints and native fault crash telemetry (registers, module+RVA backtrace, current AHK line, recent ring trace)
+
+## Local Interface & Invariants
+- **Interface**:
+  - `.\build.ps1 [-Vcvars64 <path>] [-Vcvars32 <path>]` — locates Visual Studio via `Find-VsRoot` (`vswhere.exe` or hardcoded VS paths) and builds 5 MSVC static-CRT (`/MT`, `/std:c++17`, `/O2`, `/W3`, `/EHsc`, `UNICODE`, `WIN32_LEAN_AND_MEAN`, `NOMINMAX`) targets: `ahk-mcp-hub.exe`, `ahk-mcp-inject-x64.exe`, `ahk-mcp-payload-x64.dll`, `ahk-mcp-inject-x86.exe`, and `ahk-mcp-payload-x86.dll` `[build.ps1:$Vcvars64]`, `[build.ps1:$Vcvars32]`, `[build.ps1:Find-VsRoot]`, `[build.ps1:$cflags]`, `[build.ps1:$commonSrc]`.
+- **Invariants**:
+  - Halts immediately on errors (`$ErrorActionPreference = 'Stop'`), verifies both `vcvars64.bat` and `vcvars32.bat` exist (`Test-Path`), resets `$env:PATH` to `"$env:SystemRoot\System32;$env:SystemRoot"` to stay within `cmd.exe` environment limits, checks `$LASTEXITCODE` for both x64 and x86 batches, and always restores directory state and removes temporary batch files in `finally` `[build.ps1:$ErrorActionPreference]`, `[build.ps1:Test-Path]`, `[build.ps1:$env:PATH]`, `[build.ps1:$LASTEXITCODE]`, `[build.ps1:finally]`.
+- **Side Effects**:
+  - Creates `bin`, `bin\obj64`, and `bin\obj86`, overwrites `$env:PATH` in the active PowerShell session, writes/removes temporary ASCII `.cmd` build scripts in `$env:TEMP`, emits compiled `.obj`/`.exe`/`.dll`/`.lib`/`.exp` artifacts into `bin\`, and prints built binary sizes to stdout `[build.ps1:New-Item]`, `[build.ps1:Set-Content]`, `[build.ps1:cmd]`, `[build.ps1:Write-Host]`.
+
+## Subdirectories & System Boundaries
+- `src`: [./src/README.md](./src/README.md) - Native C++17 hub, injectors, in-process payloads, and shared Win32/IPC/JSON/PE foundation.
+- `tools`: [./tools/README.md](./tools/README.md) - Offline PE RVA/offset profiler generator (`tools/probe_profile.py`) outputting Tier-1 JSON profiles to `profiles/`.
+- `docs`: [./docs/rust-ahk-mcp-integration.md](./docs/rust-ahk-mcp-integration.md) - MCP interoperability guide, schema matrix, and dual-server differential workflow with the sibling Rust `ahk` (`--mcp` / `--serve`) project.
+
+## Global Invariants
+- **Cross-Process Architecture Match & Config Contract**: `injector.cpp` stamps `ipc::InjectConfig` (`magic = 0x41484B4Du`, `version = 1`), enforces strict 32-bit/64-bit parity between injector, target binary (`pe::InspectFile` / `pe::ProcessBitness`), and payload DLL, and `payload!Start` rejects mismatched configs and starts at most once `[ipc.h:InjectConfig]`, `[injector.cpp:wmain]`, `[dllmain.cpp:Start]`.
+- **Framed Wire & Socket Contracts**: Named-pipe RPC messages use 4-byte `uint32_t` length prefixes bounded by `kMaxFrameBytes` (32 MiB) over overlapped I/O (`CancelIoEx` on cancel), while `DbgpServer` binds strictly to `127.0.0.1:0` with `<decimal_length>\0<xml>\0` framing `[ipc.cpp:WritePipeFrame]`, `[ipc.cpp:ReadPipeFrame]`, `[dbgp_server.cpp:DbgpServer::Listen]`, `[dbgp_server.cpp:DbgpServer::ReaderLoop]`.
+- **Terminal State & Thread-Safety**: `SessionManager`/`DebugSession` never let DBGp/wait callbacks overwrite `"exited"`, `"crashed"`, or `"detached"`, and `Close(!attached)` drains I/O before joining threads `[session.cpp:SessionManager::LaunchDebug]`, `[session.cpp:DebugSession::Close]`; `veh_guard` suppresses handling inside `tracer::IsInsideSafeProbe()` and reports fatal crashes at most once `[veh_guard.cpp:VehHandler]`.
+- **Lock-Free Hot Path & Coordinator Handoff**: `HandlePreExecLine` writes `TraceEvent` records via `PushLineEventFast` (coordinated against `ReconfigureRingLocked` via `g_ring_writers`/`g_ring_reconfiguring`), profiles `file_idx == 0 && line_num < 16384` in flat `g_fast_prof`, and dispatches cross-thread safepoints at most once via `MainDispatchTask::claimed` `[tracer.cpp:PushLineEventFast]`, `[tracer.cpp:HandlePreExecLine]`, `[inspector.cpp:RunTaskIfUnclaimed]`.
+
+## Global Side Effects
+- **OS Isolation & Process Lifecycle**: Hub one-shot/debug launches create temporary `.ahk`/`.json` files in `%TEMP%`, isolated Win32 desktops (`ahk-mcp-os`, `ahk-mcp-dbg`), `KILL_ON_JOB_CLOSE` Job Objects, named pipes, loopback sockets, and child/attached AutoHotkey processes (`SuspendThread`/`CreateRemoteThread` injection) `[desktop.cpp:ScopedDesktop::Create]`, `[desktop.cpp:ScopedJob::Create]`, `[session.cpp:SessionManager::RunOneShot]`, `[injector.cpp:InjectAndStart]`.
+- **Target Process Memory & Hook Mutations**: Payload DLL patches host IAT entries (`MessageBox*`, `DialogBox*`, `TaskDialogIndirect`, `ExitProcess`, `exit`, `_exit`, plus opt-in Win32 I/O APIs), allocates near RWX trampolines (`PreExecLine`, DBGp `status`), subclasses the main `"AutoHotkey"` window `GWLP_WNDPROC`, registers a first-chance VEH handler, and programs `DR0`–`DR3` thread debug registers `[iat_shield.cpp:Install]`, `[trampoline.cpp:Install]`, `[inspector.cpp:EnsureMainWindowSubclass]`, `[veh_guard.cpp:ApplyDebugRegistersToThread]`.
+- **External Network Side Effects**: When configured or discovered on `127.0.0.1:8192..8207`, `GhydraClient` issues WinHTTP requests to GhydraMCP and `SyncCrash` writes EOL comments (`POST /comments`) into the active Ghidra program `[ghydra_client.cpp:HttpRequestRaw]`, `[ghydra_client.cpp:GhydraClient::SyncCrash]`.
+
+## License & Non-Redistribution
+- **`ahk-mcp-injector` is licensed under the Apache License, Version 2.0** ([LICENSE](./LICENSE), [NOTICE](./NOTICE)) and contains **zero AutoHotkey source code or binaries**.
+- **Vanilla AutoHotkey and AutoHotkey_H are licensed under GNU GPL v2** (`GPL-2.0-only`) and are **never redistributed** in this repository or its releases. Users obtain official interpreters directly from upstream; `ahk-mcp-hub.exe` inspects and instruments user-supplied binaries at runtime and verifies their SHA-256 checksums against `profiles/*.json`.
+
+## Verified Latest Binary Checksums
+`OracleRouter::LoadProfiles` loads `profiles/*.json` and matches user-supplied `AutoHotkey*.exe` binaries by SHA-256 (`checksumMatched`, `isLatestChecksum`, `latestChecksums` returned by MCP tool `version`):
+
+| Oracle | Latest Version | Bits | SHA-256 | Upstream Release |
+|---|---|---|---|---|
+| `v1` | `1.1.37.02` | `64` | `effdea83c6b7a1dc2ce9e9d40e91dfd59bed9fcbd580903423648b7ca97d9696` | https://github.com/AutoHotkey/AutoHotkey/releases/tag/v1.1.37.02 |
+| `v1-x86` | `1.1.37.02` | `32` | `ba35b8b4346b79b8bb4f97360025cb6befaf501b03149a3b5fef8f07bdf265c7` | https://github.com/AutoHotkey/AutoHotkey/releases/tag/v1.1.37.02 |
+| `v2` | `2.0.33` | `64` | `b16d6e9ae90ac154a0940139cfeb0874ebab7eec4e4972fb181be42282ab57e9` | https://github.com/AutoHotkey/AutoHotkey/releases/tag/v2.0.33 |
+| `v2-x86` | `2.0.33` | `32` | `bc7a4787bdad2cf0ac078463ae333b215b460ba5e446e785205640a876a3b952` | https://github.com/AutoHotkey/AutoHotkey/releases/tag/v2.0.33 |
+| `v2.1` | `2.1-alpha.40` | `64` | `f4ff64aa9c31406a41737602ece5620f22802b31522337996b4a18981d4489e8` | https://github.com/AutoHotkey/AutoHotkey/releases/tag/v2.1-alpha.40 |
+| `v2.1-x86` | `2.1-alpha.40` | `32` | `b4f8d5e4e9111287703729cdf113b9950a33115f22189afdb1fe207d1a25451d` | https://github.com/AutoHotkey/AutoHotkey/releases/tag/v2.1-alpha.40 |
+| `h-v1` | `1.1.37.02-H` | `64` | `0041408abe8d4f48141c954d1ce9f64746907541329bee681197cf90c3db9edb` | https://github.com/HotKeyIt/ahkdll-v1-release |
+| `h-v1-x86` | `1.1.37.02-H` | `32` | `9c3d655b5ce6a137ba2748c1ffb51bf0638c494b5d43b2c414fcc3c23b6e1127` | https://github.com/HotKeyIt/ahkdll-v1-release |
+| `h-v2` | `2.0-H` | `64` | `0ae1e8d420ef24237bfe05a90003c55215587004d528b7e2fe88b3c1270f214b` | https://github.com/HotKeyIt/ahkdll-v2-release |
+| `h-v2-x86` | `2.0-H` | `32` | `798263fb593108af050e7195215f08730676e0fb0eedc9cf832235fa8dbd7126` | https://github.com/HotKeyIt/ahkdll-v2-release |
 
 ## Build & Profiles
 
@@ -22,16 +65,18 @@ Requires Visual Studio Build Tools / MSVC (x64 & x86):
 .\build.ps1
 ```
 
-To regenerate verified Tier-1 PE offset profiles in `profiles/` from local vanilla binaries:
+To regenerate or verify Tier-1 PE offset profiles in `profiles/` from local unmodified binaries:
 
 ```powershell
 python tools\probe_profile.py
+python tools\probe_profile.py --verify "C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe"
 ```
 
 Included verified profiles in `profiles/`:
 - `ahk-v1.1.37.02-x64.json`, `ahk-v1.1.37.02-x86.json`
-- `ahk-v2.1-alpha.39-x64.json`, `ahk-v2.1-alpha.39-x86.json`, `ahk-v2.1-alpha.40-x64.json`
-- `ahk-h-v1-x64.json`, `ahk-h-v2-x64.json`
+- `ahk-v2.0.33-x64.json`, `ahk-v2.0.33-x86.json`
+- `ahk-v2.1-alpha.40-x64.json`, `ahk-v2.1-alpha.40-x86.json` (latest), plus `ahk-v2.1-alpha.39-x64.json`, `ahk-v2.1-alpha.39-x86.json`
+- `ahk-h-v1-x64.json`, `ahk-h-v1-x86.json`, `ahk-h-v2-x64.json`, `ahk-h-v2-x86.json`
 
 ## MCP Usage
 
@@ -43,32 +88,29 @@ Optional CLI flags & environment variables:
 - `--oracle <name>=<path>` (repeatable) or `AHK_MCP_ORACLE_<NAME>=<path>`
 - `--profiles-dir <dir>`
 - `--ghydra-url http://127.0.0.1:8192` or `GHYDRA_MCP_URL` (auto-probes `127.0.0.1:8192..8207` when unset)
+- `--rust-ahk <exe>` or `AHK_MCP_RUST_AHK` (auto-discovers `..\ahk\target\release\ahk.exe`), plus `--rust-ahk-tcp <host:port>` / `--rust-ahk-token <tok>` (`AHK_MCP_RUST_TCP` / `AHK_MCP_TOKEN`)
 
-### Exposed MCP Tools (33)
+### Exposed MCP Tools (37)
 
 | Category | Tools |
 |---|---|
-| Routing & Validation | `version`, `check`, `run` |
+| Routing & Validation | `version`, `check`, `run`, `probe_matrix` |
 | DBGp Debug Control | `debug_launch`, `debug_attach`, `debug_detach`, `debug_terminate`, `debug_sessions`, `debug_continue`, `debug_pause`, `debug_step` |
 | Breakpoints & Stack | `breakpoint_set` (line, exception, `condition`, `hit_condition`/`hit_value`, `log_message`), `breakpoint_list`, `breakpoint_remove`, `breakpoint_update`, `stack_get`, `vars_get`, `var_set` |
-| Flight Recorder & Profiler | `trace_control` (including `win32_categories`), `trace_read`, `profile_get` |
-| Runtime Inspection & Eval | `symbols_list`, `runtime_inspect`, `eval`, `call` |
-| Hardware Watchpoints & Diff | `watchpoint_set`, `watchpoint_remove`, `diff_trace` |
+| Flight Recorder & Profiler | `trace_control` (`win32_categories`: `file|window|registry|dll|process|com`, `trace_calls`), `trace_read`, `profile_get` (`hotspots` + `callHotspots`) |
+| Runtime Inspection, Memory & Eval | `symbols_list`, `runtime_inspect`, `modules_list`, `memory_read`, `eval`, `call` |
+| Hardware Watchpoints & Diff | `watchpoint_set`, `watchpoint_remove`, `diff_trace`, `rust_ahk_surface` |
 | Optional GhydraMCP Bridge | `ghydra_status`, `ghydra_decompile`, `ghydra_xrefs`, `ghydra_sync_crash`, `ghydra_discover_profile` |
 
-## Testing
-
-Run all 7 verification gates:
-
-```powershell
-python -I test\run.py
-```
+## System Verification
+- Run: `python -I test\run.py`
 
 Test suites:
-- `test/test_protocol.py` — MCP JSON-RPC 2.0 protocol, oracle routing, large payloads, `A_Args`, ambiguity detection
+- `test/test_protocol.py` — MCP JSON-RPC 2.0 protocol, oracle routing, checksum verification, non-redistribution check, large payloads, `A_Args`, ambiguity detection
 - `test/test_desktop_isolation.py` — Isolated desktop suppression, warnings/errors/throws, Job Object hang kill, fault codes, zero desktop leaks
 - `test/test_debugger.py` — Interactive DBGp launch/step/breakpoints/vars/stack/pause across x64/x86 dialects, `symbols_list`, `runtime_inspect`, `eval`, `call`, live `debug_attach`/`debug_detach`, safepoint concurrency
 - `test/test_tracer_profiler.py` — 100k-loop tracing & QPC profiler hotspots, live session trace, conditional/logpoint/hit-count breakpoints, full `v1` preparse validation
 - `test/test_corpus_parity.py` — Side-by-side verdict + error line parity against `ahk-headless` across stratified corpus scripts
 - `test/test_advanced.py` — Real native `0xC0000005` VEH crash telemetry, `h-v2` safe check telemetry, `DR0` hardware watchpoints, Win32 IAT boundary tracing, `diff_trace`
 - `test/test_ghydra.py` — Offline GhydraMCP degradation and mock HATEOAS REST verification (rebasing, decompile, xrefs, crash comment sync, profile discovery)
+- `test/test_insights.py` — Enter+Exit Win32/COM/`DllCall` tracing, `call_enter`/`call_leave` & inclusive `callHotspots`, `memory_read`/`modules_list`, Rust `ahk` MCP bridge (`rust_ahk_surface`, `diff_trace`), and batch `probe_matrix`

@@ -1,20 +1,112 @@
+# SPDX-License-Identifier: Apache-2.0
 """Clean-room PE & XRef profiler for unmodified AutoHotkey binaries.
 
 Generates verified Tier-1 JSON profiles in `profiles/` using static PE/.rdata/.text
-XRef discovery (no AutoHotkey source code copied).
+XRef discovery (no AutoHotkey source code or binaries copied/redistributed).
 
 Usage:
   python tools/probe_profile.py
+  python tools/probe_profile.py --binary ahk-v2.0.33-x64=C:\\path\\AutoHotkey64.exe
+  python tools/probe_profile.py --verify C:\\path\\AutoHotkey64.exe
 """
+import argparse
 import hashlib
 import json
 import os
 import struct
-import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 PROFILES_DIR = os.path.join(ROOT, "profiles")
+
+GPL_RUNTIME_NOTE = "GPL-2.0-only (not redistributed; user-supplied binary)"
+
+KNOWN_META = {
+    "ahk-v1.1.37.02-x64": {
+        "oracle": "v1",
+        "dialect": "v1",
+        "version": "1.1.37.02",
+        "isLatest": True,
+        "upstreamUrl": "https://github.com/AutoHotkey/AutoHotkey/releases/tag/v1.1.37.02",
+    },
+    "ahk-v1.1.37.02-x86": {
+        "oracle": "v1-x86",
+        "dialect": "v1",
+        "version": "1.1.37.02",
+        "isLatest": True,
+        "upstreamUrl": "https://github.com/AutoHotkey/AutoHotkey/releases/tag/v1.1.37.02",
+    },
+    "ahk-v2.0.33-x64": {
+        "oracle": "v2",
+        "dialect": "v2",
+        "version": "2.0.33",
+        "isLatest": True,
+        "upstreamUrl": "https://github.com/AutoHotkey/AutoHotkey/releases/tag/v2.0.33",
+    },
+    "ahk-v2.0.33-x86": {
+        "oracle": "v2-x86",
+        "dialect": "v2",
+        "version": "2.0.33",
+        "isLatest": True,
+        "upstreamUrl": "https://github.com/AutoHotkey/AutoHotkey/releases/tag/v2.0.33",
+    },
+    "ahk-v2.1-alpha.40-x64": {
+        "oracle": "v2.1",
+        "dialect": "v2.1",
+        "version": "2.1-alpha.40",
+        "isLatest": True,
+        "upstreamUrl": "https://github.com/AutoHotkey/AutoHotkey/releases/tag/v2.1-alpha.40",
+    },
+    "ahk-v2.1-alpha.40-x86": {
+        "oracle": "v2.1-x86",
+        "dialect": "v2.1",
+        "version": "2.1-alpha.40",
+        "isLatest": True,
+        "upstreamUrl": "https://github.com/AutoHotkey/AutoHotkey/releases/tag/v2.1-alpha.40",
+    },
+    "ahk-v2.1-alpha.39-x64": {
+        "oracle": "v2.1",
+        "dialect": "v2.1",
+        "version": "2.1-alpha.39",
+        "isLatest": False,
+        "upstreamUrl": "https://github.com/AutoHotkey/AutoHotkey/releases/tag/v2.1-alpha.39",
+    },
+    "ahk-v2.1-alpha.39-x86": {
+        "oracle": "v2.1-x86",
+        "dialect": "v2.1",
+        "version": "2.1-alpha.39",
+        "isLatest": False,
+        "upstreamUrl": "https://github.com/AutoHotkey/AutoHotkey/releases/tag/v2.1-alpha.39",
+    },
+    "ahk-h-v1-x64": {
+        "oracle": "h-v1",
+        "dialect": "h-v1",
+        "version": "1.1.37.02-H",
+        "isLatest": True,
+        "upstreamUrl": "https://github.com/HotKeyIt/ahkdll-v1-release",
+    },
+    "ahk-h-v1-x86": {
+        "oracle": "h-v1-x86",
+        "dialect": "h-v1",
+        "version": "1.1.37.02-H",
+        "isLatest": True,
+        "upstreamUrl": "https://github.com/HotKeyIt/ahkdll-v1-release",
+    },
+    "ahk-h-v2-x64": {
+        "oracle": "h-v2",
+        "dialect": "h-v2",
+        "version": "2.0-H",
+        "isLatest": True,
+        "upstreamUrl": "https://github.com/HotKeyIt/ahkdll-v2-release",
+    },
+    "ahk-h-v2-x86": {
+        "oracle": "h-v2-x86",
+        "dialect": "h-v2",
+        "version": "2.0-H",
+        "isLatest": True,
+        "upstreamUrl": "https://github.com/HotKeyIt/ahkdll-v2-release",
+    },
+}
 
 
 def read_pe(path):
@@ -60,7 +152,7 @@ def read_pe(path):
     }
 
 
-def analyze_binary(label, path):
+def analyze_binary(label, path, meta=None):
     pe = read_pe(path)
     data = pe["data"]
     is64 = pe["is64"]
@@ -222,7 +314,6 @@ def analyze_binary(label, path):
         for off in range(lo_off, hi_off):
             if (data[off:off + 5] == b"\xB8\x01\x00\x00\x00" and
                     data[off + 5:off + 8] == b"\xF0\x0F\xC1"):
-                # Walk back up to 32 bytes to function start (after CC/C3)
                 fn_off = off
                 while fn_off > lo_off and data[fn_off - 1] not in (0xCC, 0xC3):
                     fn_off -= 1
@@ -240,7 +331,6 @@ def analyze_binary(label, path):
         sg_rva = cmds["stack_get"]
         sg_off = rva_to_off(sg_rva)
         for j in range(0, 512):
-            # Look for `4C 8B 0D disp32` or `48 8B ...` right before `lea rdx, "<stack ..."`
             if data[sg_off + j:sg_off + j + 3] == b"\x4C\x8B\x0D":
                 disp = struct.unpack_from("<i", data, sg_off + j + 3)[0]
                 rvas["sSourceFile"] = sg_rva + j + 7 + disp
@@ -258,8 +348,18 @@ def analyze_binary(label, path):
                     rvas["enterBreakState"] = cand
                     break
 
-    return {
+    merged_meta = dict(KNOWN_META.get(label, {}))
+    if meta:
+        merged_meta.update(meta)
+
+    prof = {
         "name": label,
+        "oracle": merged_meta.get("oracle", ""),
+        "dialect": merged_meta.get("dialect", ""),
+        "version": merged_meta.get("version", ""),
+        "isLatest": bool(merged_meta.get("isLatest", False)),
+        "upstreamUrl": merged_meta.get("upstreamUrl", ""),
+        "license": GPL_RUNTIME_NOTE,
         "sha256": pe["sha256"],
         "bits": pe["bits"],
         "timestamp": pe["timestamp"],
@@ -272,19 +372,86 @@ def analyze_binary(label, path):
             "lineBreakpoint": 0x38 if is64 else 0x20,
         },
     }
+    return prof
+
+
+def verify_paths(paths):
+    profiles = []
+    if os.path.isdir(PROFILES_DIR):
+        for fn in sorted(os.listdir(PROFILES_DIR)):
+            if not fn.endswith(".json"):
+                continue
+            p = os.path.join(PROFILES_DIR, fn)
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    profiles.append((fn, json.load(f)))
+            except Exception:
+                pass
+    rc = 0
+    for path in paths:
+        if not os.path.isfile(path):
+            print(f"MISSING {path}")
+            rc = 1
+            continue
+        pe = read_pe(path)
+        sha = pe["sha256"].lower()
+        match = next(((fn, d) for fn, d in profiles if d.get("sha256", "").lower() == sha), None)
+        if match:
+            fn, d = match
+            print(
+                f"MATCH {path} -> {fn} (oracle={d.get('oracle')} version={d.get('version')} "
+                f"isLatest={d.get('isLatest')} sha256={sha})"
+            )
+        else:
+            print(f"NOMATCH {path} (bits={pe['bits']} ts={pe['timestamp']} sha256={sha})")
+            rc = 1
+    return rc
 
 
 def main():
+    ap = argparse.ArgumentParser(description="Clean-room AutoHotkey PE checksum & RVA profiler")
+    ap.add_argument(
+        "--binary",
+        action="append",
+        default=[],
+        metavar="LABEL=PATH",
+        help="Profile a specific LABEL=PATH binary into profiles/<LABEL>.json",
+    )
+    ap.add_argument(
+        "--verify",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Verify whether PATH matches an existing SHA-256 profile in profiles/",
+    )
+    args = ap.parse_args()
+
+    if args.verify:
+        raise SystemExit(verify_paths(args.verify))
+
     os.makedirs(PROFILES_DIR, exist_ok=True)
-    targets = [
-        ("ahk-v2.1-alpha.39-x64", os.path.join(ROOT, "..", "refs", "ahk-v2.1-alpha.39", "extracted", "AutoHotkey64.exe")),
-        ("ahk-v2.1-alpha.39-x86", os.path.join(ROOT, "..", "refs", "ahk-v2.1-alpha.39", "extracted", "AutoHotkey32.exe")),
-        ("ahk-v2.1-alpha.40-x64", os.path.join(ROOT, "..", "ahk-v2.1-headless", "temp", "vanilla", "AutoHotkey64.exe")),
-        ("ahk-v1.1.37.02-x64", os.path.join(ROOT, "..", "refs", "ahk-v1.1.37.02", "AutoHotkeyU64.exe")),
-        ("ahk-v1.1.37.02-x86", os.path.join(ROOT, "..", "refs", "ahk-v1.1.37.02", "AutoHotkeyU32.exe")),
-        ("ahk-h-v1-x64", os.path.join(ROOT, "..", "ahkdll-v1-release", "x64w", "AutoHotkey.exe")),
-        ("ahk-h-v2-x64", os.path.join(ROOT, "..", "ahkdll-v2-release", "x64w", "AutoHotkey.exe")),
-    ]
+    if args.binary:
+        targets = []
+        for spec in args.binary:
+            if "=" not in spec:
+                raise SystemExit(f"Invalid --binary spec (expected LABEL=PATH): {spec}")
+            label, path = spec.split("=", 1)
+            targets.append((label, path))
+    else:
+        targets = [
+            ("ahk-v2.0.33-x64", r"C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe"),
+            ("ahk-v2.0.33-x86", r"C:\Program Files\AutoHotkey\v2\AutoHotkey32.exe"),
+            ("ahk-v2.1-alpha.40-x64", os.path.join(ROOT, "..", "ahk-v2.1-headless", "temp", "vanilla", "AutoHotkey64.exe")),
+            ("ahk-v2.1-alpha.39-x64", os.path.join(ROOT, "..", "refs", "ahk-v2.1-alpha.39", "extracted", "AutoHotkey64.exe")),
+            ("ahk-v2.1-alpha.39-x86", os.path.join(ROOT, "..", "refs", "ahk-v2.1-alpha.39", "extracted", "AutoHotkey32.exe")),
+            ("ahk-v1.1.37.02-x64", os.path.join(ROOT, "..", "refs", "ahk-v1.1.37.02", "AutoHotkeyU64.exe")),
+            ("ahk-v1.1.37.02-x86", os.path.join(ROOT, "..", "refs", "ahk-v1.1.37.02", "AutoHotkeyU32.exe")),
+            ("ahk-h-v1-x64", os.path.join(ROOT, "..", "ahkdll-v1-release", "x64w", "AutoHotkey.exe")),
+            ("ahk-h-v1-x86", os.path.join(ROOT, "..", "ahkdll-v1-release", "Win32w", "AutoHotkey.exe")),
+            ("ahk-h-v2-x64", os.path.join(ROOT, "..", "ahkdll-v2-release", "x64w", "AutoHotkey.exe")),
+            ("ahk-h-v2-x86", os.path.join(ROOT, "..", "ahkdll-v2-release", "Win32w", "AutoHotkey.exe")),
+        ]
+
     for label, path in targets:
         if not os.path.isfile(path):
             print(f"SKIP  {label} (missing {path})")
@@ -294,7 +461,12 @@ def main():
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump(prof, f, indent=2)
         r = prof["rvas"]
-        print(f"OK    {label}: sha={prof['sha256'][:12]} preExec={hex(r['preExecLine']) if 'preExecLine' in r else None} abi={r.get('preExecLineAbi')} mSock={hex(r['mSocket']) if 'mSocket' in r else None} g_script={hex(r['g_script']) if 'g_script' in r else None} ptr={r.get('g_script_is_ptr')}")
+        print(
+            f"OK    {label}: oracle={prof['oracle']} ver={prof['version']} latest={prof['isLatest']} "
+            f"sha={prof['sha256'][:12]} preExec={hex(r['preExecLine']) if 'preExecLine' in r else None} "
+            f"abi={r.get('preExecLineAbi')} mSock={hex(r['mSocket']) if 'mSocket' in r else None} "
+            f"g_script={hex(r['g_script']) if 'g_script' in r else None}"
+        )
 
 
 if __name__ == "__main__":

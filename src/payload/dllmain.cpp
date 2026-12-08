@@ -258,6 +258,8 @@ json::Value HandleCommand(const json::Value &req)
         bool clear = req.find("clear") ? req.find("clear")->AsBool(false) : false;
         uint32_t cap = req.find("capacity") ? (uint32_t)req.find("capacity")->AsInt64(0) : 0;
         tracer::Control(enabled, clear, cap);
+        if (const json::Value *tc = req.find("traceCalls"))
+            tracer::SetTraceCalls(tc->AsBool(false));
         if (const json::Value *wc = req.find("win32Categories"))
         {
             if (wc->IsArray())
@@ -414,6 +416,30 @@ json::Value HandleCommand(const json::Value &req)
             data.Set("id", *id_v);
         return data;
     }
+    if (cmd == "memory_read")
+    {
+        uint64_t addr = 0;
+        if (const json::Value *av = req.find("address"))
+        {
+            if (av->IsNumber()) addr = (uint64_t)av->AsInt64(0);
+            else if (av->IsString()) addr = (uint64_t)strtoull(av->AsString().c_str(), nullptr, 0);
+        }
+        size_t sz = req.find("size") ? (size_t)req.find("size")->AsInt64(64) : 64;
+        std::string fmt = req.find("format") ? req.find("format")->AsString() : "hex";
+        json::Value data = inspector::ReadMemory(addr, sz, fmt);
+        data.Set("type", json::Value::String("reply"));
+        if (const json::Value *id_v = req.find("id"))
+            data.Set("id", *id_v);
+        return data;
+    }
+    if (cmd == "modules_list")
+    {
+        json::Value data = inspector::ListModules(g_layout);
+        data.Set("type", json::Value::String("reply"));
+        if (const json::Value *id_v = req.find("id"))
+            data.Set("id", *id_v);
+        return data;
+    }
     if (cmd == "detach")
     {
         InterlockedExchange(&g_stopping, 1);
@@ -511,6 +537,10 @@ __declspec(dllexport) int __stdcall Start(const ipc::InjectConfig *cfg)
                                     g_cfg.trace_capacity, g_cfg.fast_trace_bypass != 0))
             {
                 g_caps.mem_trace = false;
+            }
+            else if (g_cfg.win32_categories_mask != 0)
+            {
+                tracer::SetWin32CategoriesMask(g_cfg.win32_categories_mask);
             }
         }
         inspector::Initialize(g_layout);

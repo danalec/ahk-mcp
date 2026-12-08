@@ -1,5 +1,11 @@
 {
   "name": "ahk-v1.1.37.02-x86",
+  "oracle": "v1-x86",
+  "dialect": "v1",
+  "version": "1.1.37.02",
+  "isLatest": true,
+  "upstreamUrl": "https://github.com/AutoHotkey/AutoHotkey/releases/tag/v1.1.37.02",
+  "license": "GPL-2.0-only (not redistributed; user-supplied binary)",
   "sha256": "ba35b8b4346b79b8bb4f97360025cb6befaf501b03149a3b5fef8f07bdf265c7",
   "bits": 32,
   "timestamp": 1710568939,

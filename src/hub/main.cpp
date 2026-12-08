@@ -8,6 +8,7 @@
 #include "../common/json.h"
 #include "ghydra_client.h"
 #include "router.h"
+#include "rust_ahk_client.h"
 #include "session.h"
 #include "tools.h"
 
@@ -100,11 +101,21 @@ int wmain(int argc, wchar_t **argv)
 
     std::wstring hub_dir = DirOf(SelfExe());
     std::wstring profiles_dir = hub_dir + L"\\..\\profiles";
+    for (int i = 1; i + 1 < argc; ++i)
+    {
+        if (std::wstring(argv[i]) == L"--profiles-dir")
+            profiles_dir = argv[++i];
+    }
 
     hub::OracleRouter router;
+    router.LoadProfiles(profiles_dir);
     router.DiscoverDefaults(hub_dir);
     hub::GhydraClient ghydra;
+    hub::RustAhkClient rust_ahk;
+    rust_ahk.AutoDiscover(hub_dir);
 
+    std::string rust_tcp;
+    std::string rust_token;
     for (int i = 1; i < argc; ++i)
     {
         std::wstring a = argv[i];
@@ -121,16 +132,30 @@ int wmain(int argc, wchar_t **argv)
         }
         else if (a == L"--profiles-dir" && i + 1 < argc)
         {
-            profiles_dir = argv[++i];
+            ++i;
         }
         else if (a == L"--ghydra-url" && i + 1 < argc)
         {
             ghydra.SetConfiguredUrl(enc::WideToUtf8(argv[++i]));
         }
+        else if (a == L"--rust-ahk" && i + 1 < argc)
+        {
+            rust_ahk.ConfigureStdio(argv[++i]);
+        }
+        else if (a == L"--rust-ahk-tcp" && i + 1 < argc)
+        {
+            rust_tcp = enc::WideToUtf8(argv[++i]);
+        }
+        else if (a == L"--rust-ahk-token" && i + 1 < argc)
+        {
+            rust_token = enc::WideToUtf8(argv[++i]);
+        }
     }
+    if (!rust_tcp.empty())
+        rust_ahk.ConfigureTcp(rust_tcp, rust_token);
 
     hub::SessionManager sessions(hub_dir, profiles_dir);
-    hub::ToolRegistry registry(router, sessions, &ghydra);
+    hub::ToolRegistry registry(router, sessions, &ghydra, &rust_ahk);
 
     BufferedStdinReader stdin_reader;
     for (;;)

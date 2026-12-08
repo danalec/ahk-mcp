@@ -43,6 +43,50 @@ json::Value ErrJson(const std::string &msg)
     return out;
 }
 
+uint32_t ParseWin32MaskArg(const json::Value *v)
+{
+    if (!v || !v->IsArray())
+        return 0;
+    uint32_t mask = 0;
+    for (const auto &it : v->items)
+    {
+        if (!it.IsString()) continue;
+        std::string low = enc::ToLowerAscii(it.AsString());
+        if (low == "all") mask |= 0x3Fu;
+        else if (low == "file") mask |= 1u;
+        else if (low == "window") mask |= 2u;
+        else if (low == "registry") mask |= 4u;
+        else if (low == "dll") mask |= 8u;
+        else if (low == "process") mask |= 16u;
+        else if (low == "com") mask |= 32u;
+    }
+    return mask;
+}
+
+bool ReadFileUtf8ForInline(const std::string &file_path, std::string &out_src)
+{
+    if (file_path.empty())
+        return false;
+    std::wstring wp = enc::Utf8ToWide(file_path);
+    HANDLE h = CreateFileW(wp.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || sz.QuadPart > 8 * 1024 * 1024)
+    {
+        CloseHandle(h);
+        return false;
+    }
+    out_src.resize((size_t)sz.QuadPart);
+    DWORD rd = 0;
+    bool ok = ReadFile(h, &out_src[0], (DWORD)out_src.size(), &rd, nullptr) != FALSE;
+    CloseHandle(h);
+    if (ok)
+        out_src.resize((size_t)rd);
+    return ok;
+}
+
 json::Value FrameToJson(const DbgpStackFrame &f)
 {
     json::Value o = json::Value::Object();
@@ -111,8 +155,9 @@ json::Value FormatCheckJson(const OneShotResult &r, const std::string &interp_na
 
 } // namespace
 
-ToolRegistry::ToolRegistry(OracleRouter &router, SessionManager &sessions, GhydraClient *ghydra)
-    : router_(router), sessions_(sessions), ghydra_(ghydra)
+ToolRegistry::ToolRegistry(OracleRouter &router, SessionManager &sessions,
+                           GhydraClient *ghydra, RustAhkClient *rust_ahk)
+    : router_(router), sessions_(sessions), ghydra_(ghydra), rust_ahk_(rust_ahk)
 {
 }
 
@@ -145,6 +190,9 @@ json::Value ToolRegistry::ToolsList() const
         props.Set("env", Prop("object", "Optional environment variable overrides"));
         props.Set("timeout_ms", Prop("integer", "Timeout in milliseconds (default 60000)"));
         props.Set("trace", Prop("boolean", "Enable in-memory execution tracing and profiling"));
+        json::Value wc = Prop("array", "Opt-in Win32/COM/DllCall categories to capture with trace: file | window | registry | dll | process | com | all | none");
+        wc.Set("items", Prop("string", "Category name"));
+        props.Set("win32_categories", std::move(wc));
         list.Push(MakeTool("run", "Execute an AutoHotkey script in an isolated desktop with synchronous dialog capture.", std::move(props), {}));
     }
     {
@@ -251,10 +299,11 @@ json::Value ToolRegistry::ToolsList() const
         props.Set("enabled", Prop("boolean", "Enable or disable tracing (default true)"));
         props.Set("clear", Prop("boolean", "Clear existing ring buffer and profiler counters (default false)"));
         props.Set("capacity", Prop("integer", "Optional new ring buffer capacity (power of 2, up to 4194304)"));
-        json::Value wc = Prop("array", "Opt-in Win32/DllCall boundary trace categories: file | window | registry | dll | all | none");
+        props.Set("trace_calls", Prop("boolean", "Record function CallEnter/CallLeave transition events in ring trace"));
+        json::Value wc = Prop("array", "Opt-in Win32/COM/DllCall boundary trace categories: file | window | registry | dll | process | com | all | none");
         wc.Set("items", Prop("string", "Category name"));
         props.Set("win32_categories", std::move(wc));
-        list.Push(MakeTool("trace_control", "Start, stop, clear, resize, or toggle Win32 boundary tracing on the in-memory flight recorder.", std::move(props), {"session_id"}));
+        list.Push(MakeTool("trace_control", "Start, stop, clear, resize, or toggle Win32/call boundary tracing on the in-memory flight recorder.", std::move(props), {"session_id"}));
     }
     {
         json::Value props = json::Value::Object();
@@ -262,7 +311,7 @@ json::Value ToolRegistry::ToolsList() const
         props.Set("since_seq", Prop("integer", "Only return events with seq >= since_seq"));
         props.Set("max_events", Prop("integer", "Maximum events to return from tail (default 200)"));
         props.Set("file_filter", Prop("string", "Optional substring filter on source filename"));
-        props.Set("kind_filter", Prop("integer", "Optional EventKind filter (1=line, 2=logpoint, 3=breakpoint, 5=watchpoint, 6=win32)"));
+        props.Set("kind_filter", Prop("integer", "Optional EventKind filter (1=line, 2=logpoint, 3=breakpoint, 4=throw, 5=watchpoint, 6=win32, 7=call_enter, 8=call_leave)"));
         list.Push(MakeTool("trace_read", "Query events from the in-memory execution ring buffer.", std::move(props), {"session_id"}));
     }
     {
@@ -370,6 +419,41 @@ json::Value ToolRegistry::ToolsList() const
         props.Set("oracle", Prop("string", "Oracle name to label the synthesized Tier-1 profile"));
         list.Push(MakeTool("ghydra_discover_profile", "Query GhydraMCP functions/data endpoints to synthesize a Tier-1 JSON offset profile skeleton.", std::move(props), {}));
     }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("session_id", Prop("string", "Debug session ID"));
+        props.Set("address", Prop("string", "Target virtual address (hex string e.g. 0x7FF600001000 or integer)"));
+        props.Set("size", Prop("integer", "Byte count to read (1..65536, default 64)"));
+        props.Set("format", Prop("string", "Optional decoded view: hex (default) | ascii | utf16 | u32 | u64"));
+        list.Push(MakeTool("memory_read", "Safely inspect raw virtual memory bytes and region protection inside the target process.", std::move(props), {"session_id", "address"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("session_id", Prop("string", "Debug session ID"));
+        list.Push(MakeTool("modules_list", "List loaded DLL/EXE base addresses and discovered runtime symbol/RVA layout for Ghidra correlation.", std::move(props), {"session_id"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("dialect", Prop("string", "Rust ahk dialect: v1 | v2 (default) | v2.1 | ks | ks20"));
+        props.Set("name", Prop("string", "Optional symbol/built-in name (e.g. StrLen, Array.Push) to inspect state and behavior"));
+        list.Push(MakeTool("rust_ahk_surface", "Query the sibling Rust ahk MCP `surface` tool for language surface coverage and probes.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        json::Value cases_prop = Prop("array", "List of probe cases ({name?, source, args?})");
+        cases_prop.Set("items", json::Value::Object());
+        props.Set("cases", std::move(cases_prop));
+        json::Value interps_prop = Prop("array", "Interpreters to compare (e.g. v1, v2, v2.1, h-v2, rust-v2, rust-v2.1); defaults to primary oracles + rust-v2.1");
+        interps_prop.Set("items", Prop("string", "Interpreter name"));
+        props.Set("interpreters", std::move(interps_prop));
+        props.Set("mode", Prop("string", "Probe mode: check (default) | run"));
+        json::Value wc = Prop("array", "Optional Win32 categories when mode == run");
+        wc.Set("items", Prop("string", "Category name"));
+        props.Set("win32_categories", std::move(wc));
+        props.Set("trace", Prop("boolean", "Enable execution tracing when mode == run"));
+        props.Set("timeout_ms", Prop("integer", "Per-run timeout in milliseconds (default 15000)"));
+        list.Push(MakeTool("probe_matrix", "Run a batch of scripts across multiple vanilla and Rust AHK interpreters and report parity or behavioral divergences.", std::move(props), {"cases"}));
+    }
 
     json::Value out = json::Value::Object();
     out.Set("tools", std::move(list));
@@ -390,16 +474,41 @@ json::Value ToolRegistry::ToolVersion(const json::Value &args)
             versions.Set(o.name, json::Value::String(o.pe.file_version));
             json::Value d = json::Value::Object();
             d.Set("version", json::Value::String(o.pe.file_version));
+            if (!o.profile_version.empty())
+                d.Set("profileVersion", json::Value::String(o.profile_version));
+            if (!o.profile_name.empty())
+                d.Set("profile", json::Value::String(o.profile_name));
             d.Set("bits", json::Value::Int(o.pe.bits));
             d.Set("sha256", json::Value::String(o.pe.sha256));
+            d.Set("checksumMatched", json::Value::Bool(o.checksum_matched));
+            d.Set("isLatestChecksum", json::Value::Bool(o.is_latest_checksum));
+            if (const hub::ProfileEntry *lp = router_.FindLatestProfileForOracle(o.name))
+                d.Set("expectedLatestSha256", json::Value::String(lp->sha256));
             d.Set("path", json::Value::String(enc::WideToUtf8(o.path)));
             details.Set(o.name, std::move(d));
+        }
+        json::Value latest_map = json::Value::Object();
+        for (const auto &p : router_.Profiles())
+        {
+            if (!p.is_latest || p.oracle.empty())
+                continue;
+            json::Value le = json::Value::Object();
+            le.Set("profile", json::Value::String(p.name));
+            le.Set("version", json::Value::String(p.version));
+            le.Set("bits", json::Value::Int(p.bits));
+            le.Set("sha256", json::Value::String(p.sha256));
+            if (!p.upstream_url.empty())
+                le.Set("upstreamUrl", json::Value::String(p.upstream_url));
+            latest_map.Set(p.oracle, std::move(le));
         }
         json::Value out = json::Value::Object();
         out.Set("ok", json::Value::Bool(true));
         out.Set("interpreter", json::Value::String("all"));
         out.Set("versions", std::move(versions));
         out.Set("oracles", std::move(details));
+        out.Set("latestChecksums", std::move(latest_map));
+        if (rust_ahk_)
+            out.Set("rustAhk", rust_ahk_->Status());
         return out;
     }
 
@@ -413,8 +522,16 @@ json::Value ToolRegistry::ToolVersion(const json::Value &args)
     out.Set("interpreter", json::Value::String(o.name));
     out.Set("version", json::Value::String(o.pe.file_version));
     out.Set("versionNumber", json::Value::String(o.pe.file_version));
+    if (!o.profile_version.empty())
+        out.Set("profileVersion", json::Value::String(o.profile_version));
+    if (!o.profile_name.empty())
+        out.Set("profile", json::Value::String(o.profile_name));
     out.Set("bits", json::Value::Int(o.pe.bits));
     out.Set("sha256", json::Value::String(o.pe.sha256));
+    out.Set("checksumMatched", json::Value::Bool(o.checksum_matched));
+    out.Set("isLatestChecksum", json::Value::Bool(o.is_latest_checksum));
+    if (const hub::ProfileEntry *lp = router_.FindLatestProfileForOracle(o.name))
+        out.Set("expectedLatestSha256", json::Value::String(lp->sha256));
     out.Set("path", json::Value::String(enc::WideToUtf8(o.path)));
     return out;
 }
@@ -436,6 +553,18 @@ json::Value ToolRegistry::ToolCheck(const json::Value &args)
 
     if (interp != "auto")
     {
+        std::string rust_dialect;
+        if (RustAhkClient::ParseRustOracleName(interp, rust_dialect))
+        {
+            if (!rust_ahk_) return ErrJson("RustAhkClient not initialized");
+            std::string inline_src = source;
+            if (inline_src.empty() && !file.empty() && !ReadFileUtf8ForInline(file, inline_src))
+                return ErrJson("could not read file for Rust ahk check: " + file);
+            json::Value r = rust_ahk_->Check(inline_src, rust_dialect);
+            if (r.IsObject())
+                r.Set("interpreter", json::Value::String(interp));
+            return r;
+        }
         Oracle o;
         std::string err;
         if (!router_.Resolve(interp, o, err))
@@ -544,8 +673,25 @@ json::Value ToolRegistry::ToolRun(const json::Value &args)
     if (envv && envv->IsObject()) req.env = *envv;
     if (tov && tov->IsNumber() && tov->AsInt64(0) > 0) req.timeout_ms = (DWORD)tov->AsInt64(60000);
     if (trv && trv->IsBool()) req.trace = trv->AsBool(false);
+    req.win32_categories_mask = ParseWin32MaskArg(args.find("win32_categories"));
+    if (req.win32_categories_mask != 0)
+        req.trace = true;
 
     std::string interp = (iv && iv->IsString() && !iv->AsString().empty()) ? iv->AsString() : "auto";
+    {
+        std::string rust_dialect;
+        if (RustAhkClient::ParseRustOracleName(interp, rust_dialect))
+        {
+            if (!rust_ahk_) return ErrJson("RustAhkClient not initialized");
+            std::string inline_src = req.source;
+            if (inline_src.empty() && !req.file.empty() && !ReadFileUtf8ForInline(req.file, inline_src))
+                return ErrJson("could not read file for Rust ahk run: " + req.file);
+            json::Value r = rust_ahk_->Run(inline_src, rust_dialect, req.args);
+            if (r.IsObject())
+                r.Set("interpreter", json::Value::String(interp));
+            return r;
+        }
+    }
     Oracle chosen;
     if (interp == "auto")
     {
@@ -1075,6 +1221,7 @@ json::Value ToolRegistry::ToolTraceControl(const json::Value &args)
     if (const json::Value *v = args.find("enabled")) cmd.Set("enabled", *v);
     if (const json::Value *v = args.find("clear")) cmd.Set("clear", *v);
     if (const json::Value *v = args.find("capacity")) cmd.Set("capacity", *v);
+    if (const json::Value *v = args.find("trace_calls")) cmd.Set("traceCalls", *v);
     if (const json::Value *v = args.find("win32_categories")) cmd.Set("win32Categories", *v);
     json::Value reply;
     if (!s->PayloadRpc(cmd, reply, 5000))
@@ -1387,10 +1534,17 @@ json::Value ToolRegistry::ToolDiffTrace(const json::Value &args)
 {
     std::string ia = args.find("interp_a") ? args.find("interp_a")->AsString() : std::string();
     std::string ib = args.find("interp_b") ? args.find("interp_b")->AsString() : std::string();
+
+    std::string rust_da, rust_db;
+    bool a_is_rust = RustAhkClient::ParseRustOracleName(ia, rust_da);
+    bool b_is_rust = RustAhkClient::ParseRustOracleName(ib, rust_db);
+
     Oracle oa, ob;
     std::string err;
-    if (!router_.Resolve(ia, oa, err)) return ErrJson(err);
-    if (!router_.Resolve(ib, ob, err)) return ErrJson(err);
+    if (!a_is_rust && !router_.Resolve(ia, oa, err)) return ErrJson(err);
+    if (!b_is_rust && !router_.Resolve(ib, ob, err)) return ErrJson(err);
+    if ((a_is_rust || b_is_rust) && !rust_ahk_)
+        return ErrJson("RustAhkClient not initialized");
 
     OneShotRequest req;
     req.is_check = false;
@@ -1409,11 +1563,36 @@ json::Value ToolRegistry::ToolDiffTrace(const json::Value &args)
         req.timeout_ms = 15000;
     if (const json::Value *v = args.find("trace_capacity"))
         req.trace_capacity = (uint32_t)v->AsInt64(0);
+    req.win32_categories_mask = ParseWin32MaskArg(args.find("win32_categories"));
 
-    OneShotResult ra = sessions_.RunOneShot(oa, req);
-    OneShotResult rb = sessions_.RunOneShot(ob, req);
+    std::string inline_src = req.source;
+    if ((a_is_rust || b_is_rust) && inline_src.empty() && !req.file.empty() &&
+        !ReadFileUtf8ForInline(req.file, inline_src))
+    {
+        return ErrJson("could not read file for Rust ahk diff: " + req.file);
+    }
 
-    auto summarize_side = [](const Oracle &o, const OneShotResult &r) {
+    auto run_rust_side = [&](const std::string &name, const std::string &dialect) {
+        json::Value r = rust_ahk_->Run(inline_src, dialect, req.args);
+        json::Value s = json::Value::Object();
+        s.Set("interpreter", json::Value::String(name));
+        bool ok = r.find("ok") ? r.find("ok")->AsBool(false) : false;
+        s.Set("started", json::Value::Bool(true));
+        s.Set("ok", json::Value::Bool(ok));
+        s.Set("output", json::Value::String(r.find("output") ? r.find("output")->AsString() : std::string()));
+        s.Set("died", json::Value::Bool(false));
+        s.Set("hung", json::Value::Bool(false));
+        if (const json::Value *ev = r.find("error"))
+        {
+            if (ev->IsString() && !ev->AsString().empty())
+                s.Set("error", *ev);
+        }
+        if (const json::Value *st = r.find("steps"))
+            s.Set("steps", *st);
+        return s;
+    };
+
+    auto summarize_vanilla = [](const Oracle &o, const OneShotResult &r) {
         json::Value s = json::Value::Object();
         s.Set("interpreter", json::Value::String(o.name));
         s.Set("started", json::Value::Bool(r.started));
@@ -1429,6 +1608,31 @@ json::Value ToolRegistry::ToolDiffTrace(const json::Value &args)
             s.Set("totalLineExecutions", *te);
         return s;
     };
+
+    if (a_is_rust || b_is_rust)
+    {
+        json::Value sa = a_is_rust ? run_rust_side(ia, rust_da) : summarize_vanilla(oa, sessions_.RunOneShot(oa, req));
+        json::Value sb = b_is_rust ? run_rust_side(ib, rust_db) : summarize_vanilla(ob, sessions_.RunOneShot(ob, req));
+        bool eq_out = (sa.find("output")->AsString() == sb.find("output")->AsString());
+        std::string ea = sa.find("error") ? sa.find("error")->AsString() : std::string();
+        std::string eb = sb.find("error") ? sb.find("error")->AsString() : std::string();
+        bool eq_exit = ((sa.find("ok")->AsBool(false) == sb.find("ok")->AsBool(false)) &&
+                        (ea.empty() == eb.empty()));
+        json::Value div = json::Value::Object();
+        div.Set("diverged", json::Value::Bool(!eq_out || !eq_exit));
+        div.Set("traceDiverged", json::Value::Bool(false));
+        json::Value out = json::Value::Object();
+        out.Set("ok", json::Value::Bool(true));
+        out.Set("equivalentOutput", json::Value::Bool(eq_out));
+        out.Set("equivalentOutcome", json::Value::Bool(eq_exit));
+        out.Set("divergence", std::move(div));
+        out.Set("sideA", std::move(sa));
+        out.Set("sideB", std::move(sb));
+        return out;
+    }
+
+    OneShotResult ra = sessions_.RunOneShot(oa, req);
+    OneShotResult rb = sessions_.RunOneShot(ob, req);
 
     const json::Value *evs_a = ra.trace.find("events");
     const json::Value *evs_b = rb.trace.find("events");
@@ -1480,8 +1684,215 @@ json::Value ToolRegistry::ToolDiffTrace(const json::Value &args)
     out.Set("equivalentOutput", json::Value::Bool(eq_out));
     out.Set("equivalentOutcome", json::Value::Bool(eq_exit));
     out.Set("divergence", std::move(div));
-    out.Set("sideA", summarize_side(oa, ra));
-    out.Set("sideB", summarize_side(ob, rb));
+    out.Set("sideA", summarize_vanilla(oa, ra));
+    out.Set("sideB", summarize_vanilla(ob, rb));
+    return out;
+}
+
+json::Value ToolRegistry::ToolMemoryRead(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("memory_read"));
+    if (const json::Value *v = args.find("address")) cmd.Set("address", *v);
+    if (const json::Value *v = args.find("size")) cmd.Set("size", *v);
+    if (const json::Value *v = args.find("format")) cmd.Set("format", *v);
+    json::Value reply;
+    if (!s->PayloadRpc(cmd, reply, 5000))
+        return ErrJson("payload did not answer memory_read");
+    return reply;
+}
+
+json::Value ToolRegistry::ToolModulesList(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("modules_list"));
+    json::Value reply;
+    if (!s->PayloadRpc(cmd, reply, 5000))
+        return ErrJson("payload did not answer modules_list");
+    return reply;
+}
+
+json::Value ToolRegistry::ToolRustAhkSurface(const json::Value &args)
+{
+    if (!rust_ahk_) return ErrJson("RustAhkClient not initialized");
+    std::string dialect = args.find("dialect") ? args.find("dialect")->AsString() : "v2";
+    std::string name = args.find("name") ? args.find("name")->AsString() : std::string();
+    return rust_ahk_->Surface(dialect, name);
+}
+
+json::Value ToolRegistry::ToolProbeMatrix(const json::Value &args)
+{
+    const json::Value *cv = args.find("cases");
+    if (!cv || !cv->IsArray() || cv->items.empty())
+        return ErrJson("cases must be a non-empty array");
+
+    std::string mode = args.find("mode") ? args.find("mode")->AsString() : "check";
+    if (mode != "check" && mode != "run")
+        return ErrJson("mode must be 'check' or 'run'");
+
+    std::vector<std::string> interps;
+    if (const json::Value *iv = args.find("interpreters"))
+    {
+        if (iv->IsArray())
+        {
+            for (const auto &it : iv->items)
+                if (it.IsString() && !it.AsString().empty())
+                    interps.push_back(it.AsString());
+        }
+    }
+    if (interps.empty())
+    {
+        for (const auto &o : router_.PrimaryAutoOrder())
+            interps.push_back(o.name);
+        if (rust_ahk_ && rust_ahk_->IsConfigured())
+            interps.push_back("rust-v2.1");
+    }
+    if (interps.empty())
+        return ErrJson("no interpreters configured for probe_matrix");
+
+    uint32_t w32_mask = ParseWin32MaskArg(args.find("win32_categories"));
+    bool trace = (args.find("trace") && args.find("trace")->AsBool(false)) || (w32_mask != 0);
+    DWORD timeout_ms = (args.find("timeout_ms") && args.find("timeout_ms")->IsNumber() &&
+                        args.find("timeout_ms")->AsInt64(0) > 0)
+                           ? (DWORD)args.find("timeout_ms")->AsInt64(15000)
+                           : 15000;
+
+    json::Value results = json::Value::Array();
+    int64_t diverged_count = 0;
+
+    for (size_t ci = 0; ci < cv->items.size(); ++ci)
+    {
+        const json::Value &cobj = cv->items[ci];
+        std::string cname = cobj.find("name") ? cobj.find("name")->AsString() : ("case-" + std::to_string(ci + 1));
+        std::string csrc = cobj.find("source") ? cobj.find("source")->AsString() : std::string();
+        std::vector<std::string> cargs;
+        if (const json::Value *av = cobj.find("args"))
+        {
+            if (av->IsArray())
+                for (const auto &it : av->items)
+                    if (it.IsString()) cargs.push_back(it.AsString());
+        }
+
+        json::Value outcomes = json::Value::Object();
+        bool have_baseline = false;
+        bool base_ok = false;
+        std::string base_out;
+        bool case_diverged = false;
+
+        for (const std::string &interp : interps)
+        {
+            json::Value item;
+            std::string rust_dialect;
+            if (RustAhkClient::ParseRustOracleName(interp, rust_dialect))
+            {
+                if (!rust_ahk_)
+                    item = ErrJson("RustAhkClient not initialized");
+                else if (mode == "check")
+                    item = rust_ahk_->Check(csrc, rust_dialect);
+                else
+                    item = rust_ahk_->Run(csrc, rust_dialect, cargs);
+            }
+            else
+            {
+                Oracle o;
+                std::string rerr;
+                if (!router_.Resolve(interp, o, rerr))
+                {
+                    item = ErrJson(rerr);
+                }
+                else
+                {
+                    OneShotRequest req;
+                    req.is_check = (mode == "check");
+                    req.source = csrc;
+                    req.args = cargs;
+                    req.timeout_ms = timeout_ms;
+                    req.trace = (!req.is_check && trace);
+                    req.win32_categories_mask = (!req.is_check) ? w32_mask : 0;
+                    OneShotResult r = sessions_.RunOneShot(o, req);
+                    if (req.is_check)
+                    {
+                        item = FormatCheckJson(r, interp);
+                    }
+                    else
+                    {
+                        item = json::Value::Object();
+                        bool ok = r.started && !r.died && !r.hung && r.errors.empty();
+                        item.Set("ok", json::Value::Bool(ok));
+                        item.Set("output", json::Value::String(r.output));
+                        item.Set("code", json::Value::Int((int64_t)(int)r.exit_code));
+                        item.Set("died", json::Value::Bool(r.died));
+                        item.Set("hung", json::Value::Bool(r.hung));
+                        if (!r.errors.empty())
+                            item.Set("error", json::Value::String(r.errors[0]));
+                        if (!r.dialogs.empty())
+                        {
+                            json::Value dlgs = json::Value::Array();
+                            dlgs.items = r.dialogs;
+                            item.Set("dialogs", std::move(dlgs));
+                        }
+                        if (!r.trace.IsNull())
+                        {
+                            json::Value w32_arr = json::Value::Array();
+                            if (const json::Value *evs = r.trace.find("events"))
+                            {
+                                for (const auto &ev : evs->items)
+                                {
+                                    const json::Value *kd = ev.find("kind");
+                                    if (kd && kd->AsString() == "win32")
+                                        w32_arr.Push(ev);
+                                }
+                            }
+                            if (!w32_arr.items.empty())
+                                item.Set("win32Calls", std::move(w32_arr));
+                        }
+                    }
+                }
+            }
+
+            bool this_ok = item.find("ok") ? item.find("ok")->AsBool(false) : false;
+            std::string this_out = item.find("output") ? item.find("output")->AsString() : std::string();
+            if (!have_baseline)
+            {
+                have_baseline = true;
+                base_ok = this_ok;
+                base_out = this_out;
+            }
+            else if (this_ok != base_ok || (mode == "run" && this_out != base_out))
+            {
+                case_diverged = true;
+            }
+            outcomes.Set(interp, std::move(item));
+        }
+
+        if (case_diverged)
+            diverged_count++;
+        json::Value row = json::Value::Object();
+        row.Set("name", json::Value::String(cname));
+        row.Set("diverged", json::Value::Bool(case_diverged));
+        row.Set("outcomes", std::move(outcomes));
+        results.Push(std::move(row));
+    }
+
+    json::Value interps_arr = json::Value::Array();
+    for (const auto &n : interps)
+        interps_arr.Push(json::Value::String(n));
+
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("mode", json::Value::String(mode));
+    out.Set("interpreters", std::move(interps_arr));
+    out.Set("totalCases", json::Value::Int((int64_t)cv->items.size()));
+    out.Set("divergedCases", json::Value::Int(diverged_count));
+    out.Set("results", std::move(results));
     return out;
 }
 
@@ -1582,6 +1993,10 @@ json::Value ToolRegistry::CallTool(const std::string &name, const json::Value &a
     if (name == "watchpoint_set") return ToolWatchpointSet(args);
     if (name == "watchpoint_remove") return ToolWatchpointRemove(args);
     if (name == "diff_trace") return ToolDiffTrace(args);
+    if (name == "memory_read") return ToolMemoryRead(args);
+    if (name == "modules_list") return ToolModulesList(args);
+    if (name == "rust_ahk_surface") return ToolRustAhkSurface(args);
+    if (name == "probe_matrix") return ToolProbeMatrix(args);
     if (name == "ghydra_status") return ToolGhydraStatus(args);
     if (name == "ghydra_decompile") return ToolGhydraDecompile(args);
     if (name == "ghydra_xrefs") return ToolGhydraXrefs(args);

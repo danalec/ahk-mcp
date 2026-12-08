@@ -1,5 +1,11 @@
 {
   "name": "ahk-h-v1-x64",
+  "oracle": "h-v1",
+  "dialect": "h-v1",
+  "version": "1.1.37.02-H",
+  "isLatest": true,
+  "upstreamUrl": "https://github.com/HotKeyIt/ahkdll-v1-release",
+  "license": "GPL-2.0-only (not redistributed; user-supplied binary)",
   "sha256": "0041408abe8d4f48141c954d1ce9f64746907541329bee681197cf90c3db9edb",
   "bits": 64,
   "timestamp": 1790510227,

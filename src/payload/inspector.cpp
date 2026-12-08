@@ -884,4 +884,176 @@ bool ReadVariableValue(const discovery::TargetLayout &layout, const std::string 
     return false;
 }
 
+json::Value ReadMemory(uint64_t address, size_t size, const std::string &format)
+{
+    json::Value out = json::Value::Object();
+    if (address < 0x10000ULL)
+    {
+        out.Set("ok", json::Value::Bool(false));
+        out.Set("error", json::Value::String("address must be >= 0x10000"));
+        return out;
+    }
+    if (size == 0)
+        size = 64;
+    if (size > 65536)
+        size = 65536;
+
+    const void *ptr = (const void *)(uintptr_t)address;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(ptr, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+        (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+    {
+        out.Set("ok", json::Value::Bool(false));
+        out.Set("error", json::Value::String("memory region is not committed/readable"));
+        return out;
+    }
+
+    std::vector<uint8_t> buf(size, 0);
+    if (!tracer::SafeReadBytes(ptr, buf.data(), size))
+    {
+        out.Set("ok", json::Value::Bool(false));
+        out.Set("error", json::Value::String("memory read faulted at requested address"));
+        return out;
+    }
+
+    static const char kHex[] = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(size * 2);
+    for (uint8_t b : buf)
+    {
+        hex.push_back(kHex[(b >> 4) & 0xF]);
+        hex.push_back(kHex[b & 0xF]);
+    }
+
+    auto fmt_hex = [](uint64_t v) -> std::string {
+        char b[32];
+        snprintf(b, sizeof(b), "0x%llX", (unsigned long long)v);
+        return b;
+    };
+
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("address", json::Value::String(fmt_hex(address)));
+    out.Set("size", json::Value::Int((int64_t)size));
+    out.Set("hex", json::Value::String(hex));
+    out.Set("regionBase", json::Value::String(fmt_hex((uint64_t)(uintptr_t)mbi.BaseAddress)));
+    out.Set("regionSize", json::Value::Int((int64_t)mbi.RegionSize));
+    out.Set("protect", json::Value::String(fmt_hex((uint64_t)mbi.Protect)));
+
+    std::string fl = enc::ToLowerAscii(format);
+    if (fl == "ascii")
+    {
+        std::string asc;
+        asc.reserve(size);
+        for (uint8_t b : buf)
+            asc.push_back((b >= 0x20 && b < 0x7F) ? (char)b : '.');
+        out.Set("ascii", json::Value::String(asc));
+    }
+    else if (fl == "utf16" && size >= 2)
+    {
+        std::wstring ws;
+        size_t wcnt = size / 2;
+        ws.reserve(wcnt);
+        for (size_t i = 0; i < wcnt; ++i)
+        {
+            wchar_t wc = (wchar_t)(buf[i * 2] | ((uint16_t)buf[i * 2 + 1] << 8));
+            if (wc == 0)
+                break;
+            ws.push_back(wc);
+        }
+        out.Set("utf16", json::Value::String(enc::WideToUtf8(ws)));
+    }
+    else if (fl == "u32" && size >= 4)
+    {
+        json::Value arr = json::Value::Array();
+        for (size_t i = 0; i + 4 <= size; i += 4)
+        {
+            uint32_t v = 0;
+            memcpy(&v, buf.data() + i, 4);
+            arr.Push(json::Value::Int((int64_t)v));
+        }
+        out.Set("u32", std::move(arr));
+    }
+    else if (fl == "u64" && size >= 8)
+    {
+        json::Value arr = json::Value::Array();
+        for (size_t i = 0; i + 8 <= size; i += 8)
+        {
+            uint64_t v = 0;
+            memcpy(&v, buf.data() + i, 8);
+            arr.Push(json::Value::String(fmt_hex(v)));
+        }
+        out.Set("u64", std::move(arr));
+    }
+    return out;
+}
+
+json::Value ListModules(const discovery::TargetLayout &layout)
+{
+    auto fmt_hex = [](uint64_t v) -> std::string {
+        char b[32];
+        snprintf(b, sizeof(b), "0x%llX", (unsigned long long)v);
+        return b;
+    };
+
+    json::Value mods = json::Value::Array();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+    if (snap != INVALID_HANDLE_VALUE)
+    {
+        MODULEENTRY32W me{};
+        me.dwSize = sizeof(me);
+        if (Module32FirstW(snap, &me))
+        {
+            do
+            {
+                json::Value m = json::Value::Object();
+                m.Set("name", json::Value::String(enc::WideToUtf8(me.szModule)));
+                m.Set("path", json::Value::String(enc::WideToUtf8(me.szExePath)));
+                m.Set("base", json::Value::String(fmt_hex((uint64_t)(uintptr_t)me.modBaseAddr)));
+                m.Set("size", json::Value::Int((int64_t)me.modBaseSize));
+                mods.Push(std::move(m));
+            } while (Module32NextW(snap, &me));
+        }
+        CloseHandle(snap);
+    }
+
+    uintptr_t base = (uintptr_t)layout.module_base;
+    auto add_sym = [&](json::Value &obj, const char *k, const void *ptr) {
+        if (!ptr) return;
+        uintptr_t va = (uintptr_t)ptr;
+        json::Value s = json::Value::Object();
+        s.Set("address", json::Value::String(fmt_hex((uint64_t)va)));
+        if (base && va >= base)
+            s.Set("rva", json::Value::String(fmt_hex((uint64_t)(va - base))));
+        obj.Set(k, std::move(s));
+    };
+
+    json::Value lay = json::Value::Object();
+    lay.Set("moduleBase", json::Value::String(fmt_hex((uint64_t)base)));
+    lay.Set("bits", json::Value::Int(layout.bits));
+    lay.Set("profileMatched", json::Value::Bool(layout.profile_matched));
+    if (!layout.profile_name.empty())
+        lay.Set("profileName", json::Value::String(layout.profile_name));
+    add_sym(lay, "preExecLine", layout.fn_pre_exec_line);
+    add_sym(lay, "enterBreakState", layout.fn_enter_break_state);
+    add_sym(lay, "leaveFunction", layout.fn_leave_function);
+    add_sym(lay, "preThrow", layout.fn_pre_throw);
+    add_sym(lay, "connect", layout.fn_connect);
+    add_sym(lay, "g_script", layout.addr_g_script);
+    add_sym(lay, "mSocket", layout.addr_m_socket);
+    add_sym(lay, "mCurrLine", layout.addr_m_curr_line);
+    add_sym(lay, "sSourceFile", layout.addr_s_source_file);
+
+    json::Value cmds = json::Value::Object();
+    for (const auto &kv : layout.dbgp_commands)
+        add_sym(cmds, kv.first.c_str(), kv.second);
+    if (!cmds.members.empty())
+        lay.Set("dbgpCommands", std::move(cmds));
+
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("modules", std::move(mods));
+    out.Set("discoveredLayout", std::move(lay));
+    return out;
+}
+
 } // namespace inspector

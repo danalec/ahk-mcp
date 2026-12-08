@@ -5,6 +5,7 @@
 #include "../common/json.h"
 #include "ghydra_client.h"
 #include "router.h"
+#include "rust_ahk_client.h"
 #include "session.h"
 #include <string>
 
@@ -12,7 +13,8 @@ namespace hub {
 
 class ToolRegistry {
 public:
-    ToolRegistry(OracleRouter &router, SessionManager &sessions, GhydraClient *ghydra = nullptr);
+    ToolRegistry(OracleRouter &router, SessionManager &sessions,
+                 GhydraClient *ghydra = nullptr, RustAhkClient *rust_ahk = nullptr);
 
     json::Value ToolsList() const;
     json::Value CallTool(const std::string &name, const json::Value &args);
@@ -49,6 +51,10 @@ private:
     json::Value ToolWatchpointSet(const json::Value &args);
     json::Value ToolWatchpointRemove(const json::Value &args);
     json::Value ToolDiffTrace(const json::Value &args);
+    json::Value ToolMemoryRead(const json::Value &args);
+    json::Value ToolModulesList(const json::Value &args);
+    json::Value ToolRustAhkSurface(const json::Value &args);
+    json::Value ToolProbeMatrix(const json::Value &args);
 
     json::Value ToolGhydraStatus(const json::Value &args);
     json::Value ToolGhydraDecompile(const json::Value &args);
@@ -59,6 +65,7 @@ private:
     OracleRouter &router_;
     SessionManager &sessions_;
     GhydraClient *ghydra_ = nullptr;
+    RustAhkClient *rust_ahk_ = nullptr;
 };
 
 } // namespace hub

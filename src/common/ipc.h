@@ -25,6 +25,7 @@ struct InjectConfig {
     uint32_t debug_port;           // loopback DBGp port (0 = none)
     uint32_t install_hooks;        // 1 = install IAT shield + VEH + discovery/tracer hooks
     uint32_t fast_trace_bypass;    // 1 = fast-bypass PreExecLine Winsock polling (one-shot trace)
+    uint32_t win32_categories_mask; // bitmask: 1=file, 2=window, 4=registry, 8=dll, 16=process, 32=com
     wchar_t pipe_name[128];        // \\.\pipe\ahk-mcp-...
     wchar_t profiles_dir[512];     // directory containing *.json Tier-1 profiles
     wchar_t script_path[512];      // primary script path for reporting

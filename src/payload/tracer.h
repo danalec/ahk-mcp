@@ -20,7 +20,9 @@ enum class EventKind : uint16_t {
     BreakpointHit = 3,
     Throw = 4,
     Watchpoint = 5,
-    Win32Call = 6
+    Win32Call = 6,
+    CallEnter = 7,
+    CallLeave = 8
 };
 
 #pragma pack(push, 8)
@@ -85,8 +87,10 @@ void QueueAsyncSafepoint(SafepointFn fn, void *ctx);
 bool PollAndRunSafepoint();
 void SetSafepointBypass(bool enable);
 
-// Opt-in Win32 / DllCall boundary IAT tracing ("file", "window", "registry", "dll", "all", "none")
+// Opt-in Win32 / COM / DllCall boundary IAT tracing ("file", "window", "registry", "dll", "process", "com", "all", "none")
 void SetWin32Categories(const std::vector<std::string> &categories);
+void SetWin32CategoriesMask(uint32_t mask);
+void SetTraceCalls(bool enable);
 
 // SEH-safe variable read / write helpers shared with inspector & eval_bridge
 bool SafeReadBytes(const void *addr, void *out, size_t sz);

@@ -661,6 +661,9 @@ bool OracleRouter::LoadConfigFile(const std::wstring &config_path, ConfigExtras 
             extras->upstreams = *up;
         else if (const json::Value *ms = doc.find("mcpServers"))
             extras->upstreams = *ms;
+
+        if (const json::Value *sec = doc.find("security"))
+            extras->security = *sec;
     }
 
     return true;

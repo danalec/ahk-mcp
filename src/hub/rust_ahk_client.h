@@ -6,6 +6,7 @@
 
 #include "../common/desktop.h"
 #include "../common/json.h"
+#include "router.h"
 
 #include <winsock2.h>
 #include <windows.h>
@@ -27,6 +28,8 @@ public:
     void ConfigureStdio(const std::wstring &exe_path);
     void ConfigureTcp(const std::string &host_port, const std::string &token);
     void AutoDiscover(const std::wstring &hub_dir);
+    void SetSecurityPolicy(const SecurityPolicy &policy);
+    SecurityPolicy GetSecurityPolicy() const;
 
     bool IsConfigured() const;
     std::wstring ExePath() const;
@@ -65,7 +68,9 @@ private:
     std::string recv_buf_;
 
     // Stdio transport handles
+    isolation::ScopedDesktop desk_;
     isolation::ScopedJob job_;
+    SecurityPolicy policy_;
     HANDLE child_proc_ = nullptr;
     HANDLE pipe_stdin_w_ = nullptr;
     HANDLE pipe_stdout_r_ = nullptr;

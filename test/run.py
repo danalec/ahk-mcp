@@ -17,6 +17,7 @@ SUITES = [
     ("Gate 7: Win32 Enter+Exit, Call Graph, Memory & Rust Bridge", "test_insights.py"),
     ("Gate 8: User Oracle Paths, Config JSON & SHA-256 Overrides", "test_oracle_config.py"),
     ("Gate 9: Upstream MCP Aggregation (stdio, TCP, Streamable HTTP)", "test_upstream.py"),
+    ("Gate 10: Security 3-Lite (Elastic RAM, Env Sanitize, Low Integrity, Lock Config)", "test_security_3lite.py"),
 ]
 
 

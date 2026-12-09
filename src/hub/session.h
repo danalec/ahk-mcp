@@ -54,6 +54,7 @@ struct OneShotResult {
     int error_column = 0;
     std::string fault_code;
     std::string before_fault;
+    uint64_t peak_memory_bytes = 0;
 };
 
 struct DebugLaunchRequest {
@@ -144,12 +145,16 @@ public:
     bool TerminateSession(const std::string &id, json::Value &out_summary, std::string &out_err);
     bool DetachSession(const std::string &id, json::Value &out_summary, std::string &out_err);
 
+    void SetSecurityPolicy(const SecurityPolicy &policy) { security_ = policy; }
+    const SecurityPolicy &GetSecurityPolicy() const { return security_; }
+
     const std::wstring &hub_dir() const { return hub_dir_; }
     const std::wstring &profiles_dir() const { return profiles_dir_; }
 
 private:
     std::wstring hub_dir_;
     std::wstring profiles_dir_;
+    SecurityPolicy security_;
     volatile LONG seq_ = 0;
     volatile LONG dbg_seq_ = 0;
     std::mutex sessions_mu_;

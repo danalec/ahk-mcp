@@ -92,7 +92,14 @@ Copy [`oracles.example.json`](./oracles.example.json) to `oracles.json` (gitigno
 - `--hash <name>=<sha256>` (repeatable) or `AHK_MCP_HASH_<NAME>=<sha256>`
 - `--profiles-dir <dir>`
 - `--ghydra-url http://127.0.0.1:8192` or `GHYDRA_MCP_URL` (auto-probes `127.0.0.1:8192..8207` when unset)
-- `--rust-ahk <exe>` or `AHK_MCP_RUST_AHK` (auto-discovers `..\ahk\target\release\ahk.exe`), plus `--rust-ahk-tcp <host:port>` / `--rust-ahk-token <tok>` (`AHK_MCP_RUST_TCP` / `AHK_MCP_TOKEN`)
+- `--rust-ahk <exe>` or `AHK_MCP_RUST_AHK` (auto-discovers `..\ahk\target\release\ahk.exe`), plus `--rust-ahk-tcp <host:port>` / `--rust-ahk-token <tok>` / `--token-file <path>` (`AHK_MCP_RUST_TCP` / `AHK_MCP_TOKEN` / `AHK_MCP_TOKEN_FILE`)
+- **Security 3-Lite flags / env / `"security"` config block**:
+  - `--mem-limit <spec>` / `AHK_MCP_MEM_LIMIT` / `security.memoryLimit` (default `"auto"`: 70% available physical RAM capped at avail − 4 GiB OS headroom and clamped between 2 GiB floor and 80% total RAM; also `<N>%`, `<N>[K|M|G]`, `"unlimited"`)
+  - `--max-procs <N>` / `AHK_MCP_MAX_PROCS` / `security.activeProcessLimit` (default `32`), `--no-ui-restrictions` / `AHK_MCP_UI_RESTRICTIONS`
+  - `--lock-config` / `AHK_MCP_LOCK_CONFIG` / `security.lockConfig` (blocks `oracle_config` mutations and `upstream_config` add/remove/save, allowing only `get`/`list`)
+  - `--low-integrity` / `AHK_MCP_LOW_INTEGRITY` / `security.lowIntegrity` (spawns target workers with Low Mandatory Integrity `S-1-16-4096` on `S:(ML;;;;;LW)` desktops)
+  - `--no-sanitize-env` / `AHK_MCP_SANITIZE_ENV` / `security.sanitizeEnv` (default `true`: strips `*TOKEN*`, `*SECRET*`, `*API_KEY*`, credentials from spawned targets)
+  - `--rust-ahk-sha256 <hex>` / `AHK_MCP_RUST_AHK_SHA256` / `security.rustAhkSha256` and `--no-rust-desktop-isolation` / `security.isolateRustDesktop`
 - **Live runtime updates (`oracle_config`)**: inspect, set, swap hashes (`sha256` or `adopt_current_hash: true`), clear back to defaults, reload `profiles/*.json`, or persist changes to `oracles.json` without restarting `ahk-mcp.exe`.
 - `--upstream <name>=<command line | http(s)://url | tcp://host:port | {json spec}>` (repeatable) — aggregate a third-party MCP server (see below).
 
@@ -142,3 +149,4 @@ Test suites:
 - `test/test_insights.py` — Enter+Exit Win32/COM/`DllCall` tracing, `call_enter`/`call_leave` & inclusive `callHotspots`, `memory_read`/`modules_list`, Rust `ahk` MCP bridge (`rust_ahk_surface`, `trace: true` + `profile`, line-by-line `diff_trace`, native DBGp `debug_launch`), `AHK_REFERENCE_MCP` peer delegation, and batch `probe_matrix`
 - `test/test_oracle_config.py` — User oracle path & SHA-256 hash override precedence (`--config`, `AHK_MCP_CONFIG`, `--oracle`, `--hash`, `AHK_MCP_ORACLE_*`, `AHK_MCP_HASH_*`), live `oracle_config` (`set`, `adopt_current_hash`, `save`, `clear`, `reload`), and `tools/probe_profile.py --set-hash`
 - `test/test_upstream.py` — Upstream MCP aggregation against `test/mock_mcp_server.py` over stdio, TCP, and Streamable HTTP (JSON + SSE, session id, auth header): verbatim passthrough, sanitized names, timeouts + cancellation, `tools/list_changed`, crash auto-restart with stderr tail, include/exclude, config persistence + `mcpServers` alias, hub-in-hub, and recursion guard
+- `test/test_security_3lite.py` — Gate 10: Security 3-Lite elastic RAM policy (`auto`, `50%`, `4G`, `unlimited`), `--lock-config` mutation blocking, secret environment variable sanitization (`v2.1` + `rust-v2.1`), `--rust-ahk-sha256` pinning, `--low-integrity` desktop containment, and `--token-file` + Rust `--serve` token scrubbing

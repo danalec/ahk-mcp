@@ -639,6 +639,23 @@ json::Value ToolRegistry::ToolVersion(const json::Value &args)
         }
         if (rust_ahk_)
             out.Set("rustAhk", rust_ahk_->Status());
+        {
+            uint64_t avail_b = 0, total_b = 0;
+            uint64_t mem_b = isolation::ResolveElasticMemoryLimitBytes(security_.job, &avail_b, &total_b);
+            json::Value sec = json::Value::Object();
+            sec.Set("memoryLimit", json::Value::String(security_.job.memory_spec));
+            sec.Set("resolvedMemoryLimitMB", json::Value::Int((int64_t)(mem_b / (1024ULL * 1024ULL))));
+            sec.Set("availableHostRAMMB", json::Value::Int((int64_t)(avail_b / (1024ULL * 1024ULL))));
+            sec.Set("totalHostRAMMB", json::Value::Int((int64_t)(total_b / (1024ULL * 1024ULL))));
+            sec.Set("activeProcessLimit", json::Value::Int((int64_t)security_.job.active_process_limit));
+            sec.Set("uiRestrictions", json::Value::Bool(security_.job.ui_restrictions));
+            sec.Set("lockConfig", json::Value::Bool(security_.lock_config));
+            sec.Set("sanitizeEnv", json::Value::Bool(security_.sanitize_env));
+            sec.Set("lowIntegrity", json::Value::Bool(security_.low_integrity));
+            sec.Set("isolateRustDesktop", json::Value::Bool(security_.isolate_rust_desktop));
+            sec.Set("rustAhkSha256Pinned", json::Value::Bool(!security_.rust_ahk_sha256.empty()));
+            out.Set("security", std::move(sec));
+        }
         return out;
     }
 
@@ -661,6 +678,8 @@ json::Value ToolRegistry::ToolUpstreamConfig(const json::Value &args)
     std::string action = args.find("action") ? enc::ToLowerAscii(args.find("action")->AsString()) : std::string("list");
     if (action.empty())
         action = "list";
+    if (security_.lock_config && action != "list")
+        return ErrJson("upstream_config mutations disabled by --lock-config");
     std::string name = args.find("name") ? args.find("name")->AsString() : std::string();
     bool include_tools = args.find("include_tools") ? args.find("include_tools")->AsBool(false) : false;
     bool want_save = args.find("save") ? args.find("save")->AsBool(false) : false;
@@ -843,6 +862,8 @@ json::Value ToolRegistry::ToolOracleConfig(const json::Value &args)
 
     if (action != "get" && action != "set" && action != "clear" && action != "reload" && action != "save")
         return ErrJson("invalid action '" + action + "': expected get | set | clear | reload | save");
+    if (security_.lock_config && action != "get")
+        return ErrJson("oracle_config mutations disabled by --lock-config");
 
     if (action == "reload")
     {
@@ -1292,6 +1313,8 @@ json::Value ToolRegistry::ToolRun(const json::Value &args)
             out.Set("crashReport", r.crash_report);
     }
     out.Set("desktopLeaks", json::Value::Int(r.desktop_leaks));
+    if (r.peak_memory_bytes > 0)
+        out.Set("peakMemoryMB", json::Value::Double((double)r.peak_memory_bytes / (1024.0 * 1024.0)));
 
     json::Value errs = json::Value::Array();
     for (const auto &e : r.errors) errs.Push(json::Value::String(e));

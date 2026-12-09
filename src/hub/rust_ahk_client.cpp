@@ -4,6 +4,7 @@
 
 #include "rust_ahk_client.h"
 #include "../common/encoding.h"
+#include "../common/pe_info.h"
 
 #include <ws2tcpip.h>
 #include <cstdlib>
@@ -111,6 +112,19 @@ void RustAhkClient::AutoDiscover(const std::wstring &hub_dir)
         ConfigureStdio(sibling);
 }
 
+void RustAhkClient::SetSecurityPolicy(const SecurityPolicy &policy)
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    DisconnectLocked();
+    policy_ = policy;
+}
+
+SecurityPolicy RustAhkClient::GetSecurityPolicy() const
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    return policy_;
+}
+
 bool RustAhkClient::IsConfigured() const
 {
     std::lock_guard<std::mutex> lock(mu_);
@@ -191,6 +205,7 @@ void RustAhkClient::DisconnectLocked()
         child_proc_ = nullptr;
     }
     job_.Close();
+    desk_.Close();
     if (sock_ != INVALID_SOCKET)
     {
         shutdown(sock_, SD_BOTH);
@@ -277,6 +292,11 @@ bool RustAhkClient::ReadLineLocked(std::string &out_line, std::string &out_err)
                 return false;
             }
             recv_buf_.append(tmp, (size_t)rd);
+            if (policy_.max_frame_bytes > 0 && recv_buf_.size() > policy_.max_frame_bytes)
+            {
+                out_err = "Rust ahk MCP reply exceeded max frame size";
+                return false;
+            }
         }
         else if (mode_ == Mode::Tcp)
         {
@@ -292,6 +312,11 @@ bool RustAhkClient::ReadLineLocked(std::string &out_line, std::string &out_err)
                 return false;
             }
             recv_buf_.append(tmp, (size_t)rd);
+            if (policy_.max_frame_bytes > 0 && recv_buf_.size() > policy_.max_frame_bytes)
+            {
+                out_err = "Rust ahk MCP reply exceeded max frame size";
+                return false;
+            }
         }
         else
         {
@@ -367,8 +392,34 @@ bool RustAhkClient::EnsureConnectedLocked(std::string &out_err)
             out_err = "Rust ahk executable not found: " + enc::WideToUtf8(exe_path_);
             return false;
         }
-        if (!job_.Create())
+        if (!policy_.rust_ahk_sha256.empty())
         {
+            pe::Info info;
+            if (!pe::InspectFile(exe_path_, info))
+            {
+                out_err = "failed inspecting Rust ahk binary for SHA-256 verification";
+                return false;
+            }
+            std::string norm_expected;
+            if (!OracleRouter::NormalizeSha256(policy_.rust_ahk_sha256, norm_expected) ||
+                enc::ToLowerAscii(info.sha256) != norm_expected)
+            {
+                out_err = "Rust ahk SHA-256 mismatch (expected " + policy_.rust_ahk_sha256 +
+                          ", actual " + info.sha256 + ")";
+                return false;
+            }
+        }
+        if (policy_.isolate_rust_desktop)
+        {
+            if (!desk_.Create(L"ahk-mcp-rust", policy_.low_integrity))
+            {
+                out_err = "could not create isolated desktop for Rust ahk";
+                return false;
+            }
+        }
+        if (!job_.Create(policy_.job))
+        {
+            desk_.Close();
             out_err = "could not create Job Object for Rust ahk";
             return false;
         }
@@ -386,6 +437,7 @@ bool RustAhkClient::EnsureConnectedLocked(std::string &out_err)
             if (out_r) CloseHandle(out_r);
             if (out_w) CloseHandle(out_w);
             job_.Close();
+            desk_.Close();
             out_err = "CreatePipe failed for Rust ahk";
             return false;
         }
@@ -395,10 +447,16 @@ bool RustAhkClient::EnsureConnectedLocked(std::string &out_err)
         HANDLE nul_err = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                      &sa, OPEN_EXISTING, 0, nullptr);
         std::wstring cmd = L"\"" + exe_path_ + L"\" --mcp";
+        std::vector<std::pair<std::wstring, std::wstring>> env_ov = {
+            {L"AHK_MCP_DIALOGS", L"auto"},
+            {L"AHK_MCP_MEM_LIMIT", enc::Utf8ToWide(policy_.job.memory_spec)},
+        };
+        std::wstring env_block = isolation::BuildSanitizedEnvBlock(policy_.sanitize_env, env_ov);
+
         PROCESS_INFORMATION pi{};
         bool ok = isolation::SpawnProcessWithHandles(
-            exe_path_, cmd, L"", L"", CREATE_SUSPENDED | CREATE_NO_WINDOW,
-            in_r, out_w, nul_err, {}, pi);
+            exe_path_, cmd, L"", desk_.name(), CREATE_SUSPENDED | CREATE_NO_WINDOW,
+            in_r, out_w, nul_err, {}, &env_block, policy_.low_integrity, pi);
 
         if (nul_err && nul_err != INVALID_HANDLE_VALUE) CloseHandle(nul_err);
         CloseHandle(in_r);
@@ -409,6 +467,7 @@ bool RustAhkClient::EnsureConnectedLocked(std::string &out_err)
             CloseHandle(in_w);
             CloseHandle(out_r);
             job_.Close();
+            desk_.Close();
             out_err = "failed to spawn Rust ahk --mcp";
             return false;
         }
@@ -572,6 +631,9 @@ json::Value RustAhkClient::Status()
         out.Set("available", json::Value::Bool(!tcp_host_.empty() && !tcp_token_.empty()));
     }
     out.Set("connected", json::Value::Bool(connected_));
+    out.Set("isolatedDesktop", json::Value::Bool(policy_.isolate_rust_desktop));
+    out.Set("lowIntegrity", json::Value::Bool(policy_.low_integrity));
+    out.Set("sha256Pinned", json::Value::Bool(!policy_.rust_ahk_sha256.empty()));
     if (!protocol_version_.empty())
         out.Set("protocolVersion", json::Value::String(protocol_version_));
     return out;

@@ -20,6 +20,7 @@ public:
 
     json::Value ToolsList() const;
     json::Value CallTool(const std::string &name, const json::Value &args);
+    void SetSecurityPolicy(const SecurityPolicy &policy) { security_ = policy; }
 
 private:
     json::Value ToolVersion(const json::Value &args);
@@ -77,6 +78,7 @@ private:
     GhydraClient *ghydra_ = nullptr;
     RustAhkClient *rust_ahk_ = nullptr;
     UpstreamManager *upstreams_ = nullptr;
+    SecurityPolicy security_;
 };
 
 } // namespace hub

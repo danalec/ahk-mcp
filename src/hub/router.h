@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "../common/desktop.h"
 #include "../common/pe_info.h"
 #include "../common/json.h"
 #include <map>
@@ -42,11 +43,22 @@ struct HashOverride {
     std::string upstream_url; // optional URL/note
 };
 
+struct SecurityPolicy {
+    isolation::JobPolicy job;
+    bool lock_config = false;
+    bool sanitize_env = true;
+    bool low_integrity = false;
+    bool isolate_rust_desktop = true;
+    std::string rust_ahk_sha256;
+    size_t max_frame_bytes = 16ULL * 1024 * 1024;
+};
+
 struct ConfigExtras {
     std::string rust_ahk;
     std::string rust_ahk_tcp;
     std::string rust_ahk_token;
     json::Value upstreams; // `upstreams` (or `mcpServers` alias) object: {name: spec}
+    json::Value security;  // optional `security` policy object
 };
 
 struct ProfileEntry {
@@ -100,6 +112,7 @@ public:
     const std::wstring &ConfigPath() const { return config_path_; }
     void SetConfigPath(const std::wstring &p) { config_path_ = p; }
     const std::vector<std::string> &ConfigWarnings() const { return config_warnings_; }
+    void AddWarning(const std::string &w) { config_warnings_.push_back(w); }
 
     bool Resolve(const std::string &name_or_path, Oracle &out, std::string &err) const;
     std::vector<Oracle> All() const { return oracles_; }

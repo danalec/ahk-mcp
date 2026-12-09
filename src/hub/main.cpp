@@ -4,6 +4,7 @@
 // Owns stdio framing, multi-oracle routing, isolated desktops, Job Objects,
 // DBGp loopback debugging, memory trace/profile aggregation, and optional GhydraMCP.
 
+#include "../common/desktop.h"
 #include "../common/encoding.h"
 #include "../common/json.h"
 #include "ghydra_client.h"
@@ -118,6 +119,47 @@ void WriteLineStdout(const std::string &line)
     FlushFileBuffers(h);
 }
 
+std::string TrimAscii(const std::string &s)
+{
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
+    return s.substr(a, b - a);
+}
+
+bool ParseBoolStr(const std::string &s, bool def)
+{
+    std::string low = enc::ToLowerAscii(TrimAscii(s));
+    if (low == "1" || low == "true" || low == "yes" || low == "on")
+        return true;
+    if (low == "0" || low == "false" || low == "no" || low == "off")
+        return false;
+    return def;
+}
+
+bool ReadTrimmedFileW(const std::wstring &path, std::string &out)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 64 * 1024)
+    {
+        CloseHandle(h);
+        return false;
+    }
+    out.resize((size_t)sz.QuadPart);
+    DWORD rd = 0;
+    bool ok = ReadFile(h, &out[0], (DWORD)out.size(), &rd, nullptr) != FALSE;
+    CloseHandle(h);
+    if (!ok)
+        return false;
+    out.resize((size_t)rd);
+    out = TrimAscii(out);
+    return !out.empty();
+}
+
 // Converts a `--upstream name=<value>` value into an upstream spec object.
 json::Value UpstreamSpecFromCli(const std::string &value)
 {
@@ -223,8 +265,70 @@ int wmain(int argc, wchar_t **argv)
     else if (!cfg_extras.rust_ahk.empty())
         rust_ahk.ConfigureStdio(enc::Utf8ToWide(cfg_extras.rust_ahk));
 
+    hub::SecurityPolicy sec_policy;
     std::string rust_tcp;
     std::string rust_token;
+    std::wstring token_file;
+    if (!cfg_extras.security.IsNull() && cfg_extras.security.IsObject())
+    {
+        const json::Value &s = cfg_extras.security;
+        if (const json::Value *v = s.find("memoryLimit"))
+        {
+            if (v->IsString())
+            {
+                std::string canon, merr;
+                if (isolation::ParseMemoryLimitSpec(v->AsString(), canon, merr))
+                    sec_policy.job.memory_spec = canon;
+                else
+                    router.AddWarning("security.memoryLimit: " + merr);
+            }
+        }
+        if (const json::Value *v = s.find("activeProcessLimit"))
+            if (v->IsNumber() && v->AsInt64(32) >= 0)
+                sec_policy.job.active_process_limit = (uint32_t)v->AsInt64(32);
+        if (const json::Value *v = s.find("uiRestrictions"))
+            if (v->IsBool()) sec_policy.job.ui_restrictions = v->AsBool(true);
+        if (const json::Value *v = s.find("lockConfig"))
+            if (v->IsBool()) sec_policy.lock_config = v->AsBool(false);
+        if (const json::Value *v = s.find("sanitizeEnv"))
+            if (v->IsBool()) sec_policy.sanitize_env = v->AsBool(true);
+        if (const json::Value *v = s.find("lowIntegrity"))
+            if (v->IsBool()) sec_policy.low_integrity = v->AsBool(false);
+        if (const json::Value *v = s.find("isolateRustDesktop"))
+            if (v->IsBool()) sec_policy.isolate_rust_desktop = v->AsBool(true);
+        if (const json::Value *v = s.find("rustAhkSha256"))
+            if (v->IsString()) sec_policy.rust_ahk_sha256 = TrimAscii(v->AsString());
+        if (const json::Value *v = s.find("maxFrameBytes"))
+            if (v->IsNumber() && v->AsInt64(0) >= 65536)
+                sec_policy.max_frame_bytes = (size_t)v->AsInt64(16777216);
+        if (const json::Value *v = s.find("tokenFile"))
+            if (v->IsString()) token_file = enc::Utf8ToWide(v->AsString());
+    }
+
+    {
+        std::wstring v;
+        if (!(v = EnvW(L"AHK_MCP_MEM_LIMIT")).empty())
+        {
+            std::string canon, merr;
+            if (isolation::ParseMemoryLimitSpec(enc::WideToUtf8(v), canon, merr))
+                sec_policy.job.memory_spec = canon;
+        }
+        if (!(v = EnvW(L"AHK_MCP_MAX_PROCS")).empty())
+            sec_policy.job.active_process_limit = (uint32_t)_wtoi(v.c_str());
+        if (!(v = EnvW(L"AHK_MCP_LOCK_CONFIG")).empty())
+            sec_policy.lock_config = ParseBoolStr(enc::WideToUtf8(v), sec_policy.lock_config);
+        if (!(v = EnvW(L"AHK_MCP_LOW_INTEGRITY")).empty())
+            sec_policy.low_integrity = ParseBoolStr(enc::WideToUtf8(v), sec_policy.low_integrity);
+        if (!(v = EnvW(L"AHK_MCP_SANITIZE_ENV")).empty())
+            sec_policy.sanitize_env = ParseBoolStr(enc::WideToUtf8(v), sec_policy.sanitize_env);
+        if (!(v = EnvW(L"AHK_MCP_UI_RESTRICTIONS")).empty())
+            sec_policy.job.ui_restrictions = ParseBoolStr(enc::WideToUtf8(v), sec_policy.job.ui_restrictions);
+        if (!(v = EnvW(L"AHK_MCP_RUST_AHK_SHA256")).empty())
+            sec_policy.rust_ahk_sha256 = TrimAscii(enc::WideToUtf8(v));
+        if (!(v = EnvW(L"AHK_MCP_TOKEN_FILE")).empty())
+            token_file = v;
+    }
+
     for (int i = 1; i < argc; ++i)
     {
         std::wstring a = argv[i];
@@ -259,11 +363,55 @@ int wmain(int argc, wchar_t **argv)
         {
             rust_token = enc::WideToUtf8(argv[++i]);
         }
+        else if (a == L"--token-file" && i + 1 < argc)
+        {
+            token_file = argv[++i];
+        }
+        else if (a == L"--mem-limit" && i + 1 < argc)
+        {
+            std::string raw_mem = enc::WideToUtf8(argv[++i]);
+            std::string canon, merr;
+            if (isolation::ParseMemoryLimitSpec(raw_mem, canon, merr))
+                sec_policy.job.memory_spec = canon;
+        }
+        else if (a == L"--max-procs" && i + 1 < argc)
+        {
+            sec_policy.job.active_process_limit = (uint32_t)_wtoi(argv[++i]);
+        }
+        else if (a == L"--rust-ahk-sha256" && i + 1 < argc)
+        {
+            sec_policy.rust_ahk_sha256 = TrimAscii(enc::WideToUtf8(argv[++i]));
+        }
+        else if (a == L"--lock-config")
+        {
+            sec_policy.lock_config = true;
+        }
+        else if (a == L"--low-integrity")
+        {
+            sec_policy.low_integrity = true;
+        }
+        else if (a == L"--no-sanitize-env")
+        {
+            sec_policy.sanitize_env = false;
+        }
+        else if (a == L"--no-ui-restrictions")
+        {
+            sec_policy.job.ui_restrictions = false;
+        }
+        else if (a == L"--no-rust-desktop-isolation")
+        {
+            sec_policy.isolate_rust_desktop = false;
+        }
     }
+    if (rust_token.empty() && !token_file.empty())
+        ReadTrimmedFileW(token_file, rust_token);
     if (!rust_tcp.empty())
         rust_ahk.ConfigureTcp(rust_tcp, rust_token);
 
+    rust_ahk.SetSecurityPolicy(sec_policy);
+
     hub::SessionManager sessions(hub_dir, profiles_dir);
+    sessions.SetSecurityPolicy(sec_policy);
 
     // Upstream MCP servers (aggregated as `<prefix>__<tool>`). AHK_MCP_HUB_DEPTH guards
     // against recursive hub -> hub -> hub spawning.
@@ -273,6 +421,7 @@ int wmain(int argc, wchar_t **argv)
     upstreams.SetHubDepth(hub_depth);
 
     hub::ToolRegistry registry(router, sessions, &ghydra, &rust_ahk, &upstreams);
+    registry.SetSecurityPolicy(sec_policy);
     {
         std::vector<std::string> reserved;
         json::Value tl = registry.ToolsList();

@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "../common/desktop.h"
 #include "../common/pe_info.h"
 #include "../common/json.h"
 #include <map>
@@ -43,6 +44,16 @@ struct HashOverride {
     std::string upstream_url; // optional URL/note
 };
 
+struct SecurityPolicy {
+    isolation::JobPolicy job;
+    bool lock_config = false;
+    bool sanitize_env = true;
+    bool low_integrity = false;
+    bool isolate_rust_desktop = true;
+    std::string rust_ahk_sha256;
+    size_t max_frame_bytes = 16ULL * 1024 * 1024;
+};
+
 struct ConfigExtras {
     std::string rust_ahk;
     std::string rust_ahk_tcp;
@@ -52,6 +63,7 @@ struct ConfigExtras {
     json::Value rag;
     json::Value artifacts;
     json::Value pipelines;
+    json::Value security;  // optional `security` policy object
 };
 
 struct ProfileEntry {
@@ -105,6 +117,7 @@ public:
     std::wstring ConfigPath() const;
     void SetConfigPath(const std::wstring &p);
     std::vector<std::string> ConfigWarnings() const;
+    void AddWarning(const std::string &w);
 
     bool Resolve(const std::string &name_or_path, Oracle &out, std::string &err) const;
     std::vector<Oracle> All() const;

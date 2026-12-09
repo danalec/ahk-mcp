@@ -20,6 +20,7 @@ SUITES = [
     ("Gate 10: Progressive Tool Discovery & Tool RAG", "test_tool_rag.py"),
     ("Gate 11: Ephemeral Artifact Store & Session RAG", "test_artifacts.py"),
     ("Gate 12: Declarative DAG Executor & Presets", "test_dag.py"),
+    ("Gate 13: Security 3-Lite (Elastic RAM, Env Sanitize, Low Integrity, Lock Config)", "test_security_3lite.py"),
 ]
 
 

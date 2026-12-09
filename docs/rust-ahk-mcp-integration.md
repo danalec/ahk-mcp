@@ -221,3 +221,13 @@ finally:
 
 - **Hub -> Rust (`RustAhkClient` & `LaunchRustDebug`)**: `ahk-mcp.exe` calls Rust `ahk` over MCP for `check`, `run` (`trace: true` + `profile`), `surface` (`rust_ahk_surface`), line-by-line `diff_trace`, and batch `probe_matrix`, and launches `ahk.exe --debug=127.0.0.1:<port>` directly for interactive DBGp debugging (`debug_launch`, `breakpoint_*`, `debug_continue`, `debug_step`, `stack_get`, `vars_get`, `var_set`).
 - **Rust -> Hub (`AHK_REFERENCE_MCP`)**: Setting `AHK_REFERENCE_MCP=<path-to-ahk-mcp.exe>` lets Rust `ahk`'s own `v1` and `diff` MCP tools execute external GPL-2.0 reference binaries (`v1`, `v2`, `v2.1`, `h-v1`, `h-v2`) inside `ahk-mcp.exe`'s isolated desktop without modal dialogs.
+
+---
+
+## Security 3-Lite & Authentication
+
+See [./security-3-lite.md](./security-3-lite.md) and [`../ahk/docs/mcp.md`](../../ahk/docs/mcp.md) for the complete hardening reference across both servers:
+
+- **Stdio (`ahk --mcp` / `ahk-mcp.exe`)**: Authenticated by private OS process/pipe ownership (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`). In `ahk-mcp.exe`, spawn the Rust binary inside an isolated Win32 desktop + elastic Job Object (`--mem-limit auto`), strip secret env vars (`--no-sanitize-env` to opt out), and optionally pin `--rust-ahk-sha256 <hex>` or add `--low-integrity` (`S-1-16-4096`).
+- **TCP (`ahk --serve` <-> `--rust-ahk-tcp`)**: Requires a shared secret loaded via `AHK_MCP_TOKEN_FILE` / `--token-file` (preferred) or `AHK_MCP_TOKEN` / `--rust-ahk-token`. The server scrubs `AHK_MCP_TOKEN` at startup (`remove_var`), rejects non-loopback binds without `AHK_MCP_ALLOW_REMOTE=1`, and validates the first-line `{"token":"<secret>"}` handshake (5 s timeout, 64 KiB cap, constant-time XOR comparison, 250 ms failure backoff).
+- **`#Include` confinement in Rust `ahk`**: `mcp.rs` locks `IncludePolicy` once per process (default `ConfineTo(cwd)`, overridable with `AHK_MCP_NO_INCLUDE=1`, `AHK_MCP_INCLUDE_ROOT=<dir>`, or `AHK_MCP_ALLOW_ANY_INCLUDE=1`).

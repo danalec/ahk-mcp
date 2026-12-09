@@ -346,6 +346,12 @@ std::vector<std::string> OracleRouter::ConfigWarnings() const
     return config_warnings_;
 }
 
+void OracleRouter::AddWarning(const std::string &w)
+{
+    std::unique_lock<std::shared_mutex> lock(mu_);
+    config_warnings_.push_back(w);
+}
+
 std::vector<Oracle> OracleRouter::All() const
 {
     std::shared_lock<std::shared_mutex> lock(mu_);
@@ -785,6 +791,8 @@ bool OracleRouter::LoadConfigFile(const std::wstring &config_path, ConfigExtras 
             extras->artifacts = *ar;
         if (const json::Value *pl = doc.find("pipelines"))
             extras->pipelines = *pl;
+        if (const json::Value *sec = doc.find("security"))
+            extras->security = *sec;
     }
 
     return true;

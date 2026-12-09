@@ -279,7 +279,7 @@ OneShotResult SessionManager::RunOneShot(const Oracle &oracle, const OneShotRequ
     }
 
     isolation::ScopedJob job;
-    if (!job.Create())
+    if (!job.Create(security_.job))
     {
         if (temp_script) DeleteFileW(script_path.c_str());
         res.error_message = "could not create Job Object";
@@ -417,11 +417,13 @@ OneShotResult SessionManager::RunOneShot(const Oracle &oracle, const OneShotRequ
     HANDLE nul_inj = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                  &sa, OPEN_EXISTING, 0, nullptr);
 
+    std::wstring inj_env = isolation::BuildSanitizedEnvBlock(security_.sanitize_env);
     PROCESS_INFORMATION pi_inj{};
     bool inj_spawned = isolation::SpawnProcessWithHandles(
         injector_exe, inj_cmd, L"", L"",
         CREATE_SUSPENDED | CREATE_NO_WINDOW,
-        nul_inj, inj_write, inj_write, extra_inherit, pi_inj);
+        nul_inj, inj_write, inj_write, extra_inherit,
+        &inj_env, false, pi_inj);
 
     if (nul_inj && nul_inj != INVALID_HANDLE_VALUE) CloseHandle(nul_inj);
     CloseHandle(inj_write);
@@ -617,6 +619,7 @@ OneShotResult SessionManager::RunOneShot(const Oracle &oracle, const OneShotRequ
         CloseHandle(pipe_srv);
 
     res.desktop_leaks = isolation::CountVisibleWindowsOnInteractiveDesktop(target_pid);
+    job.QueryPeakMemory(res.peak_memory_bytes);
 
     if (temp_script)
         DeleteFileW(script_path.c_str());
@@ -723,7 +726,7 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
             return false;
         }
     }
-    if (!sess->job.Create())
+    if (!sess->job.Create(security_.job))
     {
         out_err = "could not create Job Object for debug session";
         return false;
@@ -857,11 +860,13 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
 
     HANDLE nul_inj = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                  &sa, OPEN_EXISTING, 0, nullptr);
+    std::wstring inj_env = isolation::BuildSanitizedEnvBlock(security_.sanitize_env);
     PROCESS_INFORMATION pi_inj{};
     bool inj_spawned = isolation::SpawnProcessWithHandles(
         injector_exe, inj_cmd, L"", L"",
         CREATE_SUSPENDED | CREATE_NO_WINDOW,
-        nul_inj, inj_write, inj_write, extra_inherit, pi_inj);
+        nul_inj, inj_write, inj_write, extra_inherit,
+        &inj_env, false, pi_inj);
 
     if (nul_inj && nul_inj != INVALID_HANDLE_VALUE) CloseHandle(nul_inj);
     if (nul_in && nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
@@ -1104,13 +1109,13 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
 
     if (req.headless)
     {
-        if (!sess->desk.Create(L"ahk-mcp-dbg"))
+        if (!sess->desk.Create(L"ahk-mcp-dbg", security_.low_integrity))
         {
             out_err = "could not create isolated desktop for Rust debug session";
             return false;
         }
     }
-    if (!sess->job.Create())
+    if (!sess->job.Create(security_.job))
     {
         out_err = "could not create Job Object for Rust debug session";
         return false;
@@ -1176,13 +1181,23 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
         cmd += enc::QuoteWin32Arg(enc::Utf8ToWide(a));
     }
 
+    std::vector<std::pair<std::wstring, std::wstring>> env_ov;
+    if (req.env.IsObject())
+    {
+        for (const auto &m : req.env.members)
+            if (m.second.IsString())
+                env_ov.emplace_back(enc::Utf8ToWide(m.first), enc::Utf8ToWide(m.second.AsString()));
+    }
+    std::wstring rust_env = isolation::BuildSanitizedEnvBlock(security_.sanitize_env, env_ov);
+
     std::wstring cwd_w = enc::Utf8ToWide(req.cwd);
     std::wstring desk_w = req.headless ? sess->desk.name() : std::wstring();
     PROCESS_INFORMATION pi{};
     bool spawned = isolation::SpawnProcessWithHandles(
         rust_exe, cmd, cwd_w, desk_w,
         CREATE_SUSPENDED | CREATE_NO_WINDOW,
-        nul_in, out_write, err_write, {}, pi);
+        nul_in, out_write, err_write, {},
+        &rust_env, security_.low_integrity, pi);
 
     if (nul_in && nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
     CloseHandle(out_write);

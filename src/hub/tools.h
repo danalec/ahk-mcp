@@ -36,6 +36,7 @@ public:
     json::Value ToolsList() const;
     json::Value CallTool(const std::string &name, const json::Value &args);
     json::Value DispatchAnyTool(const std::string &name, const json::Value &args, DWORD timeout_ms = 0);
+    void SetSecurityPolicy(const SecurityPolicy &policy) { security_ = policy; }
 
     static bool IsCompactCoreTool(const std::string &name);
 
@@ -104,6 +105,7 @@ private:
     ToolIndex *tool_index_ = nullptr;
     ArtifactStore *artifacts_ = nullptr;
     DagExecutor *dag_ = nullptr;
+    SecurityPolicy security_;
 };
 
 } // namespace hub

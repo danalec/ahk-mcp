@@ -6,6 +6,7 @@
 
 #include <windows.h>
 #include <algorithm>
+#include <mutex>
 #include <set>
 
 namespace hub {
@@ -175,11 +176,17 @@ Dialect OracleRouter::InferDialectFromVersion(const std::string &ver, bool is_h_
 
 void OracleRouter::LoadProfiles(const std::wstring &profiles_dir)
 {
+    std::unique_lock<std::shared_mutex> lock(mu_);
+    LoadProfilesLocked(profiles_dir);
+}
+
+void OracleRouter::LoadProfilesLocked(const std::wstring &profiles_dir)
+{
     profiles_dir_ = profiles_dir;
     profiles_.clear();
     if (profiles_dir.empty())
     {
-        ReevaluateAll();
+        ReevaluateAllLocked();
         return;
     }
 
@@ -192,7 +199,7 @@ void OracleRouter::LoadProfiles(const std::wstring &profiles_dir)
     HANDLE hFind = FindFirstFileW(pat.c_str(), &fd);
     if (hFind == INVALID_HANDLE_VALUE)
     {
-        ReevaluateAll();
+        ReevaluateAllLocked();
         return;
     }
 
@@ -223,16 +230,17 @@ void OracleRouter::LoadProfiles(const std::wstring &profiles_dir)
     } while (FindNextFileW(hFind, &fd));
     FindClose(hFind);
 
-    ReevaluateAll();
+    ReevaluateAllLocked();
 }
 
 void OracleRouter::ReloadProfiles()
 {
-    LoadProfiles(profiles_dir_);
-    RediscoverDefaults();
+    std::unique_lock<std::shared_mutex> lock(mu_);
+    LoadProfilesLocked(profiles_dir_);
+    RediscoverDefaultsLocked();
 }
 
-const ProfileEntry *OracleRouter::FindProfileBySha256(const std::string &sha256) const
+const ProfileEntry *OracleRouter::FindProfileBySha256Locked(const std::string &sha256) const
 {
     if (sha256.empty())
         return nullptr;
@@ -245,7 +253,7 @@ const ProfileEntry *OracleRouter::FindProfileBySha256(const std::string &sha256)
     return nullptr;
 }
 
-const ProfileEntry *OracleRouter::FindLatestProfileForOracle(const std::string &oracle_name) const
+const ProfileEntry *OracleRouter::FindLatestProfileForOracleLocked(const std::string &oracle_name) const
 {
     if (oracle_name.empty())
         return nullptr;
@@ -257,7 +265,29 @@ const ProfileEntry *OracleRouter::FindLatestProfileForOracle(const std::string &
     return nullptr;
 }
 
-std::string OracleRouter::ExpectedLatestSha256(const std::string &oracle_name, bool *out_overridden) const
+bool OracleRouter::FindProfileBySha256(const std::string &sha256, ProfileEntry &out) const
+{
+    std::shared_lock<std::shared_mutex> lock(mu_);
+    if (const ProfileEntry *p = FindProfileBySha256Locked(sha256))
+    {
+        out = *p;
+        return true;
+    }
+    return false;
+}
+
+bool OracleRouter::FindLatestProfileForOracle(const std::string &oracle_name, ProfileEntry &out) const
+{
+    std::shared_lock<std::shared_mutex> lock(mu_);
+    if (const ProfileEntry *p = FindLatestProfileForOracleLocked(oracle_name))
+    {
+        out = *p;
+        return true;
+    }
+    return false;
+}
+
+std::string OracleRouter::ExpectedLatestSha256Locked(const std::string &oracle_name, bool *out_overridden) const
 {
     std::string cname = CanonicalOracleName(oracle_name);
     auto it = hash_overrides_.find(cname);
@@ -269,12 +299,66 @@ std::string OracleRouter::ExpectedLatestSha256(const std::string &oracle_name, b
     }
     if (out_overridden)
         *out_overridden = false;
-    if (const ProfileEntry *lp = FindLatestProfileForOracle(cname))
+    if (const ProfileEntry *lp = FindLatestProfileForOracleLocked(cname))
         return lp->sha256;
     return std::string();
 }
 
-void OracleRouter::ApplyProfileMatch(Oracle &o) const
+std::string OracleRouter::ExpectedLatestSha256(const std::string &oracle_name, bool *out_overridden) const
+{
+    std::shared_lock<std::shared_mutex> lock(mu_);
+    return ExpectedLatestSha256Locked(oracle_name, out_overridden);
+}
+
+std::map<std::string, HashOverride> OracleRouter::HashOverrides() const
+{
+    std::shared_lock<std::shared_mutex> lock(mu_);
+    return hash_overrides_;
+}
+
+std::wstring OracleRouter::ProfilesDir() const
+{
+    std::shared_lock<std::shared_mutex> lock(mu_);
+    return profiles_dir_;
+}
+
+std::wstring OracleRouter::HubDir() const
+{
+    std::shared_lock<std::shared_mutex> lock(mu_);
+    return hub_dir_;
+}
+
+std::wstring OracleRouter::ConfigPath() const
+{
+    std::shared_lock<std::shared_mutex> lock(mu_);
+    return config_path_;
+}
+
+void OracleRouter::SetConfigPath(const std::wstring &p)
+{
+    std::unique_lock<std::shared_mutex> lock(mu_);
+    config_path_ = p;
+}
+
+std::vector<std::string> OracleRouter::ConfigWarnings() const
+{
+    std::shared_lock<std::shared_mutex> lock(mu_);
+    return config_warnings_;
+}
+
+std::vector<Oracle> OracleRouter::All() const
+{
+    std::shared_lock<std::shared_mutex> lock(mu_);
+    return oracles_;
+}
+
+std::vector<ProfileEntry> OracleRouter::Profiles() const
+{
+    std::shared_lock<std::shared_mutex> lock(mu_);
+    return profiles_;
+}
+
+void OracleRouter::ApplyProfileMatchLocked(Oracle &o) const
 {
     o.profile_name.clear();
     o.profile_version.clear();
@@ -282,7 +366,7 @@ void OracleRouter::ApplyProfileMatch(Oracle &o) const
     o.is_latest_checksum = false;
     o.hash_overridden = false;
 
-    if (const ProfileEntry *p = FindProfileBySha256(o.pe.sha256))
+    if (const ProfileEntry *p = FindProfileBySha256Locked(o.pe.sha256))
     {
         o.profile_name = p->name;
         o.profile_version = p->version;
@@ -309,13 +393,19 @@ void OracleRouter::ApplyProfileMatch(Oracle &o) const
     }
 }
 
-void OracleRouter::ReevaluateAll()
+void OracleRouter::ReevaluateAllLocked()
 {
     for (auto &o : oracles_)
-        ApplyProfileMatch(o);
+        ApplyProfileMatchLocked(o);
 }
 
-void OracleRouter::RegisterCandidate(const std::string &name, Dialect d, const std::wstring &raw_path, bool pinned)
+void OracleRouter::ReevaluateAll()
+{
+    std::unique_lock<std::shared_mutex> lock(mu_);
+    ReevaluateAllLocked();
+}
+
+void OracleRouter::RegisterCandidateLocked(const std::string &name, Dialect d, const std::wstring &raw_path, bool pinned)
 {
     if (raw_path.empty())
         return;
@@ -333,7 +423,7 @@ void OracleRouter::RegisterCandidate(const std::string &name, Dialect d, const s
     o.pe = info;
     o.available = true;
     o.pinned = pinned;
-    ApplyProfileMatch(o);
+    ApplyProfileMatchLocked(o);
 
     for (auto &existing : oracles_)
     {
@@ -352,7 +442,7 @@ void OracleRouter::RegisterCandidate(const std::string &name, Dialect d, const s
     oracles_.push_back(std::move(o));
 }
 
-bool OracleRouter::SetOraclePath(const std::string &name, const std::wstring &raw_path, std::string &out_err)
+bool OracleRouter::SetOraclePathLocked(const std::string &name, const std::wstring &raw_path, std::string &out_err)
 {
     std::string cname = CanonicalOracleName(name);
     if (cname.empty())
@@ -385,7 +475,7 @@ bool OracleRouter::SetOraclePath(const std::string &name, const std::wstring &ra
     o.pe = info;
     o.available = true;
     o.pinned = true;
-    ApplyProfileMatch(o);
+    ApplyProfileMatchLocked(o);
 
     for (auto &existing : oracles_)
     {
@@ -399,15 +489,23 @@ bool OracleRouter::SetOraclePath(const std::string &name, const std::wstring &ra
     return true;
 }
 
+bool OracleRouter::SetOraclePath(const std::string &name, const std::wstring &raw_path, std::string &out_err)
+{
+    std::unique_lock<std::shared_mutex> lock(mu_);
+    return SetOraclePathLocked(name, raw_path, out_err);
+}
+
 void OracleRouter::AddOverride(const std::string &name, const std::wstring &raw_path)
 {
+    std::unique_lock<std::shared_mutex> lock(mu_);
     std::string err;
-    if (!SetOraclePath(name, raw_path, err))
+    if (!SetOraclePathLocked(name, raw_path, err))
         config_warnings_.push_back(err);
 }
 
 bool OracleRouter::ClearOraclePath(const std::string &name)
 {
+    std::unique_lock<std::shared_mutex> lock(mu_);
     std::string cname = CanonicalOracleName(name);
     bool removed = false;
     for (auto it = oracles_.begin(); it != oracles_.end(); )
@@ -422,12 +520,13 @@ bool OracleRouter::ClearOraclePath(const std::string &name)
             ++it;
         }
     }
-    RediscoverDefaults();
+    RediscoverDefaultsLocked();
     return removed;
 }
 
 void OracleRouter::ClearAllOraclePaths()
 {
+    std::unique_lock<std::shared_mutex> lock(mu_);
     for (auto it = oracles_.begin(); it != oracles_.end(); )
     {
         if (it->pinned)
@@ -435,12 +534,12 @@ void OracleRouter::ClearAllOraclePaths()
         else
             ++it;
     }
-    RediscoverDefaults();
+    RediscoverDefaultsLocked();
 }
 
-bool OracleRouter::SetHashOverride(const std::string &name, const std::string &sha256,
-                                   const std::string &version, const std::string &upstream_url,
-                                   std::string &out_err)
+bool OracleRouter::SetHashOverrideLocked(const std::string &name, const std::string &sha256,
+                                         const std::string &version, const std::string &upstream_url,
+                                         std::string &out_err)
 {
     std::string cname = CanonicalOracleName(name);
     if (cname.empty())
@@ -461,29 +560,40 @@ bool OracleRouter::SetHashOverride(const std::string &name, const std::string &s
     ov.upstream_url = TrimAscii(upstream_url);
     hash_overrides_[cname] = std::move(ov);
 
-    ReevaluateAll();
-    RediscoverDefaults();
+    ReevaluateAllLocked();
+    RediscoverDefaultsLocked();
     return true;
+}
+
+bool OracleRouter::SetHashOverride(const std::string &name, const std::string &sha256,
+                                   const std::string &version, const std::string &upstream_url,
+                                   std::string &out_err)
+{
+    std::unique_lock<std::shared_mutex> lock(mu_);
+    return SetHashOverrideLocked(name, sha256, version, upstream_url, out_err);
 }
 
 bool OracleRouter::ClearHashOverride(const std::string &name)
 {
+    std::unique_lock<std::shared_mutex> lock(mu_);
     std::string cname = CanonicalOracleName(name);
     bool removed = hash_overrides_.erase(cname) > 0;
-    ReevaluateAll();
-    RediscoverDefaults();
+    ReevaluateAllLocked();
+    RediscoverDefaultsLocked();
     return removed;
 }
 
 void OracleRouter::ClearAllHashOverrides()
 {
+    std::unique_lock<std::shared_mutex> lock(mu_);
     hash_overrides_.clear();
-    ReevaluateAll();
-    RediscoverDefaults();
+    ReevaluateAllLocked();
+    RediscoverDefaultsLocked();
 }
 
 void OracleRouter::LoadEnvOverrides()
 {
+    std::unique_lock<std::shared_mutex> lock(mu_);
     struct EnvHashMap {
         const wchar_t *env;
         const char *name;
@@ -505,7 +615,7 @@ void OracleRouter::LoadEnvOverrides()
         if (!v.empty())
         {
             std::string err;
-            if (!SetHashOverride(hm.name, enc::WideToUtf8(v), "", "", err))
+            if (!SetHashOverrideLocked(hm.name, enc::WideToUtf8(v), "", "", err))
                 config_warnings_.push_back(std::string("env ") + enc::WideToUtf8(hm.env) + ": " + err);
         }
     }
@@ -531,7 +641,7 @@ void OracleRouter::LoadEnvOverrides()
         if (!v.empty())
         {
             std::string err;
-            if (!SetOraclePath(om.name, v, err))
+            if (!SetOraclePathLocked(om.name, v, err))
                 config_warnings_.push_back(std::string("env ") + enc::WideToUtf8(om.env) + ": " + err);
         }
     }
@@ -558,6 +668,8 @@ bool OracleRouter::LoadConfigFile(const std::wstring &config_path, ConfigExtras 
         out_err = "invalid JSON object in config file: " + enc::WideToUtf8(norm_path);
         return false;
     }
+
+    std::unique_lock<std::shared_mutex> lock(mu_);
     config_path_ = norm_path;
 
     auto record_err = [&](const std::string &e) -> bool {
@@ -594,7 +706,7 @@ bool OracleRouter::LoadConfigFile(const std::wstring &config_path, ConfigExtras 
                     return false;
                 continue;
             }
-            if (!sha.empty() && !SetHashOverride(m.first, sha, ver, url, err))
+            if (!sha.empty() && !SetHashOverrideLocked(m.first, sha, ver, url, err))
             {
                 if (!record_err(err))
                     return false;
@@ -627,12 +739,12 @@ bool OracleRouter::LoadConfigFile(const std::wstring &config_path, ConfigExtras 
                     return false;
                 continue;
             }
-            if (!sha.empty() && !SetHashOverride(m.first, sha, ver, url, err))
+            if (!sha.empty() && !SetHashOverrideLocked(m.first, sha, ver, url, err))
             {
                 if (!record_err(err))
                     return false;
             }
-            if (!path_str.empty() && !SetOraclePath(m.first, enc::Utf8ToWide(path_str), err))
+            if (!path_str.empty() && !SetOraclePathLocked(m.first, enc::Utf8ToWide(path_str), err))
             {
                 if (!record_err(err))
                     return false;
@@ -657,10 +769,22 @@ bool OracleRouter::LoadConfigFile(const std::wstring &config_path, ConfigExtras 
         else if (const json::Value *tk2 = doc.find("rust_ahk_token"))
             extras->rust_ahk_token = tk2->AsString();
 
+        if (const json::Value *tp = doc.find("toolProfile"))
+            extras->tool_profile = tp->AsString();
+        else if (const json::Value *tp2 = doc.find("tool_profile"))
+            extras->tool_profile = tp2->AsString();
+
         if (const json::Value *up = doc.find("upstreams"))
             extras->upstreams = *up;
         else if (const json::Value *ms = doc.find("mcpServers"))
             extras->upstreams = *ms;
+
+        if (const json::Value *rg = doc.find("rag"))
+            extras->rag = *rg;
+        if (const json::Value *ar = doc.find("artifacts"))
+            extras->artifacts = *ar;
+        if (const json::Value *pl = doc.find("pipelines"))
+            extras->pipelines = *pl;
     }
 
     return true;
@@ -676,41 +800,44 @@ bool OracleRouter::SaveConfigFile(const std::wstring &config_path, const std::st
     }
     std::wstring norm_path = NormalizeFull(config_path);
 
-    std::set<std::string> names;
-    std::map<std::string, const Oracle *> pinned_by_name;
-    for (const auto &o : oracles_)
-    {
-        if (o.pinned)
-        {
-            names.insert(o.name);
-            pinned_by_name[o.name] = &o;
-        }
-    }
-    for (const auto &kv : hash_overrides_)
-        names.insert(kv.first);
-
     json::Value oracles_obj = json::Value::Object();
-    for (const auto &name : names)
     {
-        json::Value entry = json::Value::Object();
-        auto pit = pinned_by_name.find(name);
-        if (pit != pinned_by_name.end())
-            entry.Set("path", json::Value::String(enc::WideToUtf8(pit->second->path)));
-        auto hit = hash_overrides_.find(name);
-        if (hit != hash_overrides_.end())
+        std::shared_lock<std::shared_mutex> lock(mu_);
+        std::set<std::string> names;
+        std::map<std::string, const Oracle *> pinned_by_name;
+        for (const auto &o : oracles_)
         {
-            entry.Set("sha256", json::Value::String(hit->second.sha256));
-            if (!hit->second.version.empty())
-                entry.Set("version", json::Value::String(hit->second.version));
-            if (!hit->second.upstream_url.empty())
-                entry.Set("upstreamUrl", json::Value::String(hit->second.upstream_url));
+            if (o.pinned)
+            {
+                names.insert(o.name);
+                pinned_by_name[o.name] = &o;
+            }
         }
-        oracles_obj.Set(name, std::move(entry));
+        for (const auto &kv : hash_overrides_)
+            names.insert(kv.first);
+
+        for (const auto &name : names)
+        {
+            json::Value entry = json::Value::Object();
+            auto pit = pinned_by_name.find(name);
+            if (pit != pinned_by_name.end())
+                entry.Set("path", json::Value::String(enc::WideToUtf8(pit->second->path)));
+            auto hit = hash_overrides_.find(name);
+            if (hit != hash_overrides_.end())
+            {
+                entry.Set("sha256", json::Value::String(hit->second.sha256));
+                if (!hit->second.version.empty())
+                    entry.Set("version", json::Value::String(hit->second.version));
+                if (!hit->second.upstream_url.empty())
+                    entry.Set("upstreamUrl", json::Value::String(hit->second.upstream_url));
+            }
+            oracles_obj.Set(name, std::move(entry));
+        }
     }
 
     json::Value root = json::Value::Object();
     {
-        // Preserve unrelated sections (e.g. `upstreams`) already present in the file.
+        // Preserve unrelated sections (e.g. `upstreams`, `rag`, `artifacts`, `pipelines`) already present in the file.
         std::string existing;
         json::Value doc;
         if (ReadFileStrMax(norm_path, existing) && json::Parse(existing, doc) && doc.IsObject())
@@ -723,13 +850,25 @@ bool OracleRouter::SaveConfigFile(const std::wstring &config_path, const std::st
     return WriteFileStr(norm_path, json::DumpPretty(root, 2), out_err);
 }
 
-void OracleRouter::RediscoverDefaults()
+void OracleRouter::RediscoverDefaultsLocked()
 {
     if (!hub_dir_.empty())
-        DiscoverDefaults(hub_dir_);
+        DiscoverDefaultsLocked(hub_dir_);
+}
+
+void OracleRouter::RediscoverDefaults()
+{
+    std::unique_lock<std::shared_mutex> lock(mu_);
+    RediscoverDefaultsLocked();
 }
 
 void OracleRouter::DiscoverDefaults(const std::wstring &hub_dir)
+{
+    std::unique_lock<std::shared_mutex> lock(mu_);
+    DiscoverDefaultsLocked(hub_dir);
+}
+
+void OracleRouter::DiscoverDefaultsLocked(const std::wstring &hub_dir)
 {
     hub_dir_ = hub_dir;
 
@@ -742,55 +881,58 @@ void OracleRouter::DiscoverDefaults(const std::wstring &hub_dir)
     {
         std::string ver = pe::FileVersionOf(pf_v2_64);
         if (ver.rfind("2.0.", 0) == 0)
-            RegisterCandidate("v2", Dialect::V2, pf_v2_64);
+            RegisterCandidateLocked("v2", Dialect::V2, pf_v2_64);
         else if (ver.rfind("2.1", 0) == 0)
-            RegisterCandidate("v2.1", Dialect::V21, pf_v2_64);
+            RegisterCandidateLocked("v2.1", Dialect::V21, pf_v2_64);
     }
     std::wstring pf_v2_32 = L"C:\\Program Files\\AutoHotkey\\v2\\AutoHotkey32.exe";
     if (FileExistsW(pf_v2_32))
     {
         std::string ver = pe::FileVersionOf(pf_v2_32);
         if (ver.rfind("2.0.", 0) == 0)
-            RegisterCandidate("v2-x86", Dialect::V2, pf_v2_32);
+            RegisterCandidateLocked("v2-x86", Dialect::V2, pf_v2_32);
         else if (ver.rfind("2.1", 0) == 0)
-            RegisterCandidate("v2.1-x86", Dialect::V21, pf_v2_32);
+            RegisterCandidateLocked("v2.1-x86", Dialect::V21, pf_v2_32);
     }
 
-    RegisterCandidate("v2", Dialect::V2, proj + L"\\refs\\AutoHotkey-2.0.33\\AutoHotkey64.exe");
-    RegisterCandidate("v2", Dialect::V2, proj + L"\\ahk-v2-headless\\temp\\vanilla\\AutoHotkey64.exe");
+    RegisterCandidateLocked("v2", Dialect::V2, proj + L"\\refs\\AutoHotkey-2.0.33\\AutoHotkey64.exe");
+    RegisterCandidateLocked("v2", Dialect::V2, proj + L"\\ahk-v2-headless\\temp\\vanilla\\AutoHotkey64.exe");
 
-    RegisterCandidate("v2.1", Dialect::V21, proj + L"\\refs\\ahk-v2.1-alpha.40\\AutoHotkey64.exe");
-    RegisterCandidate("v2.1", Dialect::V21, proj + L"\\refs\\ahk-v2.1-alpha.39\\extracted\\AutoHotkey64.exe");
-    RegisterCandidate("v2.1", Dialect::V21, proj + L"\\ahk-v2.1-headless\\temp\\vanilla\\AutoHotkey64.exe");
+    RegisterCandidateLocked("v2.1", Dialect::V21, proj + L"\\refs\\ahk-v2.1-alpha.40\\AutoHotkey64.exe");
+    RegisterCandidateLocked("v2.1", Dialect::V21, proj + L"\\refs\\ahk-v2.1-alpha.39\\extracted\\AutoHotkey64.exe");
+    RegisterCandidateLocked("v2.1", Dialect::V21, proj + L"\\ahk-v2.1-headless\\temp\\vanilla\\AutoHotkey64.exe");
 
-    RegisterCandidate("v1", Dialect::V1, proj + L"\\refs\\ahk-v1.1.37.02\\AutoHotkeyU64.exe");
-    RegisterCandidate("v1", Dialect::V1, L"C:\\Program Files\\AutoHotkey\\v1.1.37.02\\AutoHotkeyU64.exe");
-    RegisterCandidate("v1", Dialect::V1, proj + L"\\ahk-v1-headless\\temp\\vanilla\\AutoHotkeyU64.exe");
+    RegisterCandidateLocked("v1", Dialect::V1, proj + L"\\refs\\ahk-v1.1.37.02\\AutoHotkeyU64.exe");
+    RegisterCandidateLocked("v1", Dialect::V1, L"C:\\Program Files\\AutoHotkey\\v1.1.37.02\\AutoHotkeyU64.exe");
+    RegisterCandidateLocked("v1", Dialect::V1, proj + L"\\ahk-v1-headless\\temp\\vanilla\\AutoHotkeyU64.exe");
 
-    RegisterCandidate("h-v2", Dialect::HV2, proj + L"\\ahkdll-v2-release\\x64w\\AutoHotkey.exe");
-    RegisterCandidate("h-v2", Dialect::HV2, proj + L"\\ahk_H-v2-headless\\temp\\vanilla\\AutoHotkey.exe");
+    RegisterCandidateLocked("h-v2", Dialect::HV2, proj + L"\\ahkdll-v2-release\\x64w\\AutoHotkey.exe");
+    RegisterCandidateLocked("h-v2", Dialect::HV2, proj + L"\\ahk_H-v2-headless\\temp\\vanilla\\AutoHotkey.exe");
 
-    RegisterCandidate("h-v1", Dialect::HV1, proj + L"\\ahkdll-v1-release\\x64w\\AutoHotkey.exe");
-    RegisterCandidate("h-v1", Dialect::HV1, proj + L"\\ahk_H-v1-headless\\temp\\vanilla\\AutoHotkey.exe");
+    RegisterCandidateLocked("h-v1", Dialect::HV1, proj + L"\\ahkdll-v1-release\\x64w\\AutoHotkey.exe");
+    RegisterCandidateLocked("h-v1", Dialect::HV1, proj + L"\\ahk_H-v1-headless\\temp\\vanilla\\AutoHotkey.exe");
 
     // 32-bit siblings
-    RegisterCandidate("v2-x86", Dialect::V2, proj + L"\\refs\\AutoHotkey-2.0.33\\AutoHotkey32.exe");
-    RegisterCandidate("v2.1-x86", Dialect::V21, proj + L"\\refs\\ahk-v2.1-alpha.40\\AutoHotkey32.exe");
-    RegisterCandidate("v2.1-x86", Dialect::V21, proj + L"\\refs\\ahk-v2.1-alpha.39\\extracted\\AutoHotkey32.exe");
-    RegisterCandidate("v1-x86", Dialect::V1, proj + L"\\refs\\ahk-v1.1.37.02\\AutoHotkeyU32.exe");
-    RegisterCandidate("v1-x86", Dialect::V1, L"C:\\Program Files\\AutoHotkey\\v1.1.37.02\\AutoHotkeyU32.exe");
-    RegisterCandidate("h-v2-x86", Dialect::HV2, proj + L"\\ahkdll-v2-release\\Win32w\\AutoHotkey.exe");
-    RegisterCandidate("h-v1-x86", Dialect::HV1, proj + L"\\ahkdll-v1-release\\Win32w\\AutoHotkey.exe");
+    RegisterCandidateLocked("v2-x86", Dialect::V2, proj + L"\\refs\\AutoHotkey-2.0.33\\AutoHotkey32.exe");
+    RegisterCandidateLocked("v2.1-x86", Dialect::V21, proj + L"\\refs\\ahk-v2.1-alpha.40\\AutoHotkey32.exe");
+    RegisterCandidateLocked("v2.1-x86", Dialect::V21, proj + L"\\refs\\ahk-v2.1-alpha.39\\extracted\\AutoHotkey32.exe");
+    RegisterCandidateLocked("v1-x86", Dialect::V1, proj + L"\\refs\\ahk-v1.1.37.02\\AutoHotkeyU32.exe");
+    RegisterCandidateLocked("v1-x86", Dialect::V1, L"C:\\Program Files\\AutoHotkey\\v1.1.37.02\\AutoHotkeyU32.exe");
+    RegisterCandidateLocked("h-v2-x86", Dialect::HV2, proj + L"\\ahkdll-v2-release\\Win32w\\AutoHotkey.exe");
+    RegisterCandidateLocked("h-v1-x86", Dialect::HV1, proj + L"\\ahkdll-v1-release\\Win32w\\AutoHotkey.exe");
 }
 
 bool OracleRouter::Resolve(const std::string &name_or_path, Oracle &out, std::string &err) const
 {
-    for (const auto &o : oracles_)
     {
-        if (o.name == name_or_path)
+        std::shared_lock<std::shared_mutex> lock(mu_);
+        for (const auto &o : oracles_)
         {
-            out = o;
-            return true;
+            if (o.name == name_or_path)
+            {
+                out = o;
+                return true;
+            }
         }
     }
 
@@ -819,7 +961,8 @@ bool OracleRouter::Resolve(const std::string &name_or_path, Oracle &out, std::st
         bool h_hint = (lpath.find("ahkdll") != std::string::npos || lpath.find("ahk_h") != std::string::npos);
         out.dialect = InferDialectFromVersion(info.file_version, h_hint);
         out.available = true;
-        ApplyProfileMatch(out);
+        std::shared_lock<std::shared_mutex> lock(mu_);
+        ApplyProfileMatchLocked(out);
         return true;
     }
 
@@ -829,6 +972,7 @@ bool OracleRouter::Resolve(const std::string &name_or_path, Oracle &out, std::st
 
 std::vector<Oracle> OracleRouter::PrimaryAutoOrder() const
 {
+    std::shared_lock<std::shared_mutex> lock(mu_);
     static const char *kOrder[] = {"v2", "v2.1", "v1", "h-v2", "h-v1"};
     std::vector<Oracle> res;
     for (const char *name : kOrder)

@@ -187,6 +187,16 @@ std::unique_ptr<UpstreamClient> UpstreamClient::Create(const std::string &name, 
     }
     if (const json::Value *v = spec.find("disabled")) c->enabled_ = !v->AsBool(false);
     if (const json::Value *v = spec.find("enabled")) c->enabled_ = v->AsBool(true);
+    {
+        std::string exp = enc::ToLowerAscii(TrimAscii(StrField(spec, "exposure")));
+        if (!exp.empty() && exp != "direct" && exp != "deferred" && exp != "auto")
+        {
+            err = "upstream '" + name + "': invalid exposure '" + exp + "' (expected direct | deferred)";
+            return nullptr;
+        }
+        if (exp != "auto")
+            c->exposure_ = exp;
+    }
     c->include_ = StrArray(spec, "include");
     c->exclude_ = StrArray(spec, "exclude");
     c->timeout_ms_ = (DWORD)std::max<int64_t>(1000, IntField(spec, "timeoutMs", "timeout_ms", 120000));
@@ -1235,6 +1245,7 @@ json::Value UpstreamClient::Status() const
     else
         o.Set("url", json::Value::String(StrField(spec_, "url")));
     o.Set("enabled", json::Value::Bool(enabled_));
+    o.Set("exposure", json::Value::String(exposure_.empty() ? "auto" : exposure_));
     o.Set("connected", json::Value::Bool(connected_ && !dead_));
     if (child_pid_)
         o.Set("pid", json::Value::Int((int64_t)child_pid_));
@@ -1253,6 +1264,13 @@ json::Value UpstreamClient::Status() const
         o.Set("stderrTail", json::Value::String(tail));
     }
     return o;
+}
+
+std::string UpstreamClient::EffectiveExposure(bool compact_profile) const
+{
+    if (!exposure_.empty())
+        return exposure_;
+    return compact_profile ? "deferred" : "direct";
 }
 
 // ---------------------------------------------------------------------------
@@ -1444,12 +1462,28 @@ void UpstreamManager::WaitInitial(DWORD max_ms)
     start_cv_.wait_for(lock, std::chrono::milliseconds(max_ms), [&] { return pending_starts_ <= 0; });
 }
 
+void UpstreamManager::SetCompactProfile(bool compact)
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    compact_profile_ = compact;
+}
+
+bool UpstreamManager::CompactProfile() const
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    return compact_profile_;
+}
+
 std::string UpstreamManager::ToolSignatureLocked() const
 {
     std::vector<std::string> names;
     for (const auto &c : clients_)
+    {
+        if (c->EffectiveExposure(compact_profile_) != "direct")
+            continue;
         for (const auto &t : c->Tools())
             names.push_back(t.exposed);
+    }
     std::sort(names.begin(), names.end());
     std::string sig;
     for (const auto &n : names)
@@ -1463,14 +1497,19 @@ std::string UpstreamManager::ToolSignatureLocked() const
 void UpstreamManager::NotifyIfToolsChanged()
 {
     std::function<void()> fn;
+    std::function<void()> cat_cb;
     {
         std::lock_guard<std::mutex> lock(mu_);
+        cat_cb = catalog_cb_;
         std::string sig = ToolSignatureLocked();
-        if (sig == last_signature_)
-            return;
-        last_signature_ = sig;
-        fn = notifier_;
+        if (sig != last_signature_)
+        {
+            last_signature_ = sig;
+            fn = notifier_;
+        }
     }
+    if (cat_cb)
+        cat_cb();
     if (fn)
         fn();
 }
@@ -1493,6 +1532,8 @@ void UpstreamManager::AppendTools(json::Value &tools_array) const
     std::set<std::string> reserved(reserved_.begin(), reserved_.end());
     for (const auto &c : clients_)
     {
+        if (c->EffectiveExposure(compact_profile_) != "direct")
+            continue;
         for (const auto &t : c->Tools())
         {
             if (reserved.count(t.exposed))
@@ -1503,7 +1544,33 @@ void UpstreamManager::AppendTools(json::Value &tools_array) const
     const_cast<UpstreamManager *>(this)->last_signature_ = ToolSignatureLocked();
 }
 
-json::Value UpstreamManager::CallExposed(const std::string &exposed, const json::Value &args)
+std::vector<UpstreamToolMeta> UpstreamManager::AllToolsMeta() const
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    std::set<std::string> reserved(reserved_.begin(), reserved_.end());
+    std::vector<UpstreamToolMeta> out;
+    for (const auto &c : clients_)
+    {
+        if (!c->Enabled())
+            continue;
+        std::string eff = c->EffectiveExposure(compact_profile_);
+        for (const auto &t : c->Tools())
+        {
+            if (reserved.count(t.exposed))
+                continue;
+            UpstreamToolMeta meta;
+            meta.exposed = t.exposed;
+            meta.original = t.original;
+            meta.upstream = c->Name();
+            meta.exposure = eff;
+            meta.definition = t.definition;
+            out.push_back(std::move(meta));
+        }
+    }
+    return out;
+}
+
+json::Value UpstreamManager::CallExposed(const std::string &exposed, const json::Value &args, DWORD timeout_ms)
 {
     std::shared_ptr<UpstreamClient> client;
     std::string original;
@@ -1533,7 +1600,7 @@ json::Value UpstreamManager::CallExposed(const std::string &exposed, const json:
         return TextResult("upstream '" + client->Name() + "' is disabled", true);
     json::Value res;
     std::string err;
-    if (!client->CallTool(original, args, 0, res, err))
+    if (!client->CallTool(original, args, timeout_ms, res, err))
         return TextResult("upstream '" + client->Name() + "' error: " + err, true);
     if (!res.IsObject())
         return TextResult(json::Dump(res), false);
@@ -1685,6 +1752,7 @@ void UpstreamManager::StopAll()
         std::lock_guard<std::mutex> lock(mu_);
         snap = clients_;
         notifier_ = nullptr;
+        catalog_cb_ = nullptr;
     }
     for (auto &c : snap)
         c->Stop();

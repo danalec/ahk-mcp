@@ -30,6 +30,14 @@ struct UpstreamTool {
     json::Value definition; // rewritten tool definition (name/description)
 };
 
+struct UpstreamToolMeta {
+    std::string exposed;
+    std::string original;
+    std::string upstream;
+    std::string exposure; // "direct" | "deferred"
+    json::Value definition;
+};
+
 class UpstreamClient {
 public:
     // Parses a spec object (mcpServers-compatible). Returns nullptr + err on failure.
@@ -45,6 +53,8 @@ public:
     const json::Value &Spec() const { return spec_; }
     bool Enabled() const { return enabled_; }
     DWORD StartupTimeoutMs() const { return startup_timeout_ms_; }
+    const std::string &Exposure() const { return exposure_; }
+    std::string EffectiveExposure(bool compact_profile) const;
 
     // Connects, performs initialize + notifications/initialized, and lists tools.
     bool Start(std::string &err);
@@ -93,6 +103,7 @@ private:
     Transport transport_ = Transport::Stdio;
     bool enabled_ = true;
     int hub_depth_ = 0;
+    std::string exposure_; // "" (inherit) | "direct" | "deferred"
 
     // stdio spec
     std::wstring command_line_;
@@ -157,8 +168,11 @@ public:
 
     void SetHubDepth(int depth) { hub_depth_ = depth; }
     int HubDepth() const { return hub_depth_; }
+    void SetCompactProfile(bool compact);
+    bool CompactProfile() const;
     void SetReservedNames(std::vector<std::string> names) { reserved_ = std::move(names); }
     void SetToolsChangedNotifier(std::function<void()> fn) { notifier_ = std::move(fn); }
+    void SetCatalogChangedCallback(std::function<void()> cb) { catalog_cb_ = std::move(cb); }
 
     // Adds (or replaces) an upstream definition. When `start_now` is true it connects
     // synchronously (bounded by startupTimeoutMs); otherwise StartAllAsync connects it.
@@ -174,8 +188,9 @@ public:
 
     bool IsUpstreamTool(const std::string &exposed) const;
     void AppendTools(json::Value &tools_array) const;
+    std::vector<UpstreamToolMeta> AllToolsMeta() const;
     // Returns a raw MCP CallToolResult (never throws; errors become isError results).
-    json::Value CallExposed(const std::string &exposed, const json::Value &args);
+    json::Value CallExposed(const std::string &exposed, const json::Value &args, DWORD timeout_ms = 0);
     bool CallDirect(const std::string &name, const std::string &tool, const json::Value &args,
                     DWORD timeout_ms, json::Value &out_result, std::string &err);
 
@@ -200,9 +215,11 @@ private:
     std::condition_variable start_cv_;
     int pending_starts_ = 0;
     int hub_depth_ = 0;
+    bool compact_profile_ = false;
     std::vector<std::string> reserved_;
     std::vector<std::string> warnings_;
     std::function<void()> notifier_;
+    std::function<void()> catalog_cb_;
     std::string last_signature_;
 };
 

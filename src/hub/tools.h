@@ -3,14 +3,19 @@
 #pragma once
 
 #include "../common/json.h"
+#include "artifact_store.h"
+#include "dag.h"
 #include "ghydra_client.h"
 #include "router.h"
 #include "rust_ahk_client.h"
 #include "session.h"
+#include "tool_index.h"
 #include "upstream.h"
 #include <string>
 
 namespace hub {
+
+enum class ToolProfile { Full, Compact };
 
 class ToolRegistry {
 public:
@@ -18,8 +23,21 @@ public:
                  GhydraClient *ghydra = nullptr, RustAhkClient *rust_ahk = nullptr,
                  UpstreamManager *upstreams = nullptr);
 
+    void SetToolProfile(ToolProfile profile) { tool_profile_ = profile; }
+    ToolProfile GetToolProfile() const { return tool_profile_; }
+    void SetContextLayer(ToolIndex *tool_index, ArtifactStore *artifacts, DagExecutor *dag)
+    {
+        tool_index_ = tool_index;
+        artifacts_ = artifacts;
+        dag_ = dag;
+    }
+
+    json::Value AllToolsList() const;
     json::Value ToolsList() const;
     json::Value CallTool(const std::string &name, const json::Value &args);
+    json::Value DispatchAnyTool(const std::string &name, const json::Value &args, DWORD timeout_ms = 0);
+
+    static bool IsCompactCoreTool(const std::string &name);
 
 private:
     json::Value ToolVersion(const json::Value &args);
@@ -67,6 +85,11 @@ private:
     json::Value ToolGhydraSyncCrash(const json::Value &args);
     json::Value ToolGhydraDiscoverProfile(const json::Value &args);
 
+    json::Value ToolToolSearch(const json::Value &args);
+    json::Value ToolToolCall(const json::Value &args);
+    json::Value ToolArtifactQuery(const json::Value &args);
+    json::Value ToolPipelineRun(const json::Value &args);
+
     json::Value BuildOracleEntryJson(const Oracle &o) const;
     json::Value BuildOraclesMapJson() const;
     json::Value BuildLatestChecksumsJson() const;
@@ -77,6 +100,10 @@ private:
     GhydraClient *ghydra_ = nullptr;
     RustAhkClient *rust_ahk_ = nullptr;
     UpstreamManager *upstreams_ = nullptr;
+    ToolProfile tool_profile_ = ToolProfile::Full;
+    ToolIndex *tool_index_ = nullptr;
+    ArtifactStore *artifacts_ = nullptr;
+    DagExecutor *dag_ = nullptr;
 };
 
 } // namespace hub

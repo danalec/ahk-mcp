@@ -153,6 +153,44 @@ json::Value FormatCheckJson(const OneShotResult &r, const std::string &interp_na
     return out;
 }
 
+json::Value FormatUpstreamCallResult(const std::string &up, const std::string &tool, const json::Value &res)
+{
+    bool is_error = res.find("isError") && res.find("isError")->AsBool(false);
+    std::string text;
+    if (const json::Value *cv = res.find("content"))
+    {
+        if (cv->IsArray())
+        {
+            for (const auto &item : cv->items)
+            {
+                const json::Value *ty = item.find("type");
+                const json::Value *tx = item.find("text");
+                if (ty && ty->AsString() == "text" && tx)
+                {
+                    if (!text.empty()) text += "\n";
+                    text += tx->AsString();
+                }
+            }
+        }
+    }
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(!is_error));
+    out.Set("upstream", json::Value::String(up));
+    out.Set("tool", json::Value::String(tool));
+    out.Set("isError", json::Value::Bool(is_error));
+    if (!text.empty())
+    {
+        out.Set("text", json::Value::String(text));
+        json::Value parsed;
+        if (json::Parse(text, parsed) && (parsed.IsObject() || parsed.IsArray()))
+            out.Set("json", std::move(parsed));
+    }
+    if (const json::Value *sc = res.find("structuredContent"))
+        out.Set("structuredContent", *sc);
+    out.Set("result", res);
+    return out;
+}
+
 } // namespace
 
 ToolRegistry::ToolRegistry(OracleRouter &router, SessionManager &sessions,
@@ -161,7 +199,40 @@ ToolRegistry::ToolRegistry(OracleRouter &router, SessionManager &sessions,
 {
 }
 
+bool ToolRegistry::IsCompactCoreTool(const std::string &name)
+{
+    return name == "version" ||
+           name == "check" ||
+           name == "run" ||
+           name == "oracle_config" ||
+           name == "tool_search" ||
+           name == "tool_call" ||
+           name == "artifact_query" ||
+           name == "pipeline_run";
+}
+
 json::Value ToolRegistry::ToolsList() const
+{
+    json::Value all = AllToolsList();
+    if (tool_profile_ == ToolProfile::Full)
+        return all;
+
+    json::Value filtered = json::Value::Array();
+    if (const json::Value *arr = all.find("tools"))
+    {
+        for (const auto &t : arr->items)
+        {
+            const json::Value *nv = t.find("name");
+            if (nv && IsCompactCoreTool(nv->AsString()))
+                filtered.Push(t);
+        }
+    }
+    json::Value out = json::Value::Object();
+    out.Set("tools", std::move(filtered));
+    return out;
+}
+
+json::Value ToolRegistry::AllToolsList() const
 {
     json::Value list = json::Value::Array();
 
@@ -193,7 +264,8 @@ json::Value ToolRegistry::ToolsList() const
         json::Value props = json::Value::Object();
         props.Set("action", Prop("string", "Operation: list (default) | add | remove | restart | refresh | save"));
         props.Set("name", Prop("string", "Upstream name (1-32 chars [A-Za-z0-9_-]); its tools are exposed as <prefix>__<tool>"));
-        props.Set("spec", Prop("object", "Full mcpServers-style spec: {command, args, cwd, env} | {commandLine} | {url, headers} | {tcp: 'host:port', token}, plus optional prefix, include, exclude, timeoutMs, startupTimeoutMs, disabled"));
+        props.Set("spec", Prop("object", "Full mcpServers-style spec: {command, args, cwd, env} | {commandLine} | {url, headers} | {tcp: 'host:port', token}, plus optional prefix, exposure (direct|deferred), include, exclude, timeoutMs, startupTimeoutMs, disabled"));
+        props.Set("exposure", Prop("string", "Exposure mode in tools/list: direct | deferred (defaults to direct in full profile, deferred in compact profile)"));
         props.Set("command", Prop("string", "stdio: executable or script (resolved on PATH; .cmd/.bat wrapped with cmd.exe)"));
         json::Value a = Prop("array", "stdio: command arguments");
         a.Set("items", Prop("string", "Argument"));
@@ -511,6 +583,53 @@ json::Value ToolRegistry::ToolsList() const
         props.Set("timeout_ms", Prop("integer", "Per-run timeout in milliseconds (default 15000)"));
         list.Push(MakeTool("probe_matrix", "Run a batch of scripts across multiple vanilla and Rust AHK interpreters and report parity or behavioral divergences.", std::move(props), {"cases"}));
     }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("query", Prop("string", "Natural language, keyword, or wildcard query (e.g. 'hardware watchpoint', 'decompile crash RVA', 'ghydra_*')"));
+        props.Set("upstream", Prop("string", "Optional source filter: 'builtin' or upstream name/prefix"));
+        props.Set("limit", Prop("integer", "Maximum matches to return (default 8, max 25)"));
+        props.Set("include_schema", Prop("boolean", "Include full JSON inputSchema in each match (default false)"));
+        list.Push(MakeTool("tool_search", "Search built-in and aggregated upstream tools via BM25 + optional semantic rerank.", std::move(props), {"query"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("name", Prop("string", "Target tool name (built-in or <prefix>__<tool>)"));
+        props.Set("arguments", Prop("object", "Arguments object passed to the target tool"));
+        list.Push(MakeTool("tool_call", "Invoke any indexed built-in or upstream tool by name (essential in compact profile).", std::move(props), {"name"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("id", Prop("string", "Artifact handle (e.g. 'art-0001') or 'list' to enumerate stored artifacts"));
+        props.Set("action", Prop("string", "Optional action: query (default) | list | delete"));
+        props.Set("list", Prop("boolean", "List all live artifacts in RAM/disk store"));
+        props.Set("mode", Prop("string", "Inspection mode: stats (default) | slice | path | search"));
+        props.Set("path", Prop("string", "JSON dot/bracket selector (e.g. 'crashReport.registers', 'events[0..5]')"));
+        props.Set("offset", Prop("integer", "0-based start offset for mode='slice' (default 0)"));
+        props.Set("limit", Prop("integer", "Maximum items/lines/matches to return"));
+        props.Set("query", Prop("string", "Search query or regex pattern for mode='search'"));
+        props.Set("regex", Prop("boolean", "Treat query as ECMAScript regex (default false)"));
+        props.Set("context", Prop("integer", "Neighboring index window (0..5, default 1) for mode='search'"));
+        props.Set("persist", Prop("boolean", "Persist artifact JSON to --artifacts-dir (or temp dir) for cross-agent handoff"));
+        list.Push(MakeTool("artifact_query", "Inspect, slice, path-select, or BM25/regex-search spilled large tool artifacts.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        json::Value nodes_prop = Prop("array", "DAG nodes: [{id, tool, args?, depends_on?, when?, on_error?, timeout_ms?}]");
+        nodes_prop.Set("items", json::Value::Object());
+        props.Set("nodes", std::move(nodes_prop));
+        props.Set("preset", Prop("string", "Named pipeline preset from config 'pipelines'"));
+        props.Set("vars", Prop("object", "Input variables substituted via ${vars.<name>}"));
+        json::Value rn_prop = Prop("array", "Node IDs to return (defaults to leaf nodes)");
+        rn_prop.Set("items", Prop("string", "Node ID"));
+        props.Set("return_nodes", std::move(rn_prop));
+        props.Set("select", Prop("object", "Per-node projected field paths: {nodeId: ['ok', 'crashReport.faultLocation']}"));
+        props.Set("max_concurrency", Prop("integer", "Worker threads 1..8 (default 4)"));
+        props.Set("timeout_ms", Prop("integer", "Pipeline-wide timeout in milliseconds"));
+        props.Set("save_artifacts", Prop("boolean", "Store full intermediate node outputs into ArtifactStore"));
+        props.Set("list_presets", Prop("boolean", "List configured pipeline presets"));
+        props.Set("action", Prop("string", "Optional action: run (default) | list"));
+        list.Push(MakeTool("pipeline_run", "Execute a declarative DAG of built-in and upstream tools in parallel with typed ${steps.*} interpolation and field projection.", std::move(props), {}));
+    }
 
     json::Value out = json::Value::Object();
     out.Set("tools", std::move(list));
@@ -639,6 +758,15 @@ json::Value ToolRegistry::ToolVersion(const json::Value &args)
         }
         if (rust_ahk_)
             out.Set("rustAhk", rust_ahk_->Status());
+        out.Set("toolProfile", json::Value::String(tool_profile_ == ToolProfile::Compact ? "compact" : "full"));
+        if (artifacts_)
+        {
+            ArtifactConfig ac = artifacts_->Config();
+            json::Value art = json::Value::Object();
+            art.Set("maxInlineBytes", json::Value::Int((int64_t)ac.max_inline_bytes));
+            art.Set("maxTotalBytes", json::Value::Int((int64_t)ac.max_total_bytes));
+            out.Set("artifactStore", std::move(art));
+        }
         return out;
     }
 
@@ -683,7 +811,7 @@ json::Value ToolRegistry::ToolUpstreamConfig(const json::Value &args)
         {
             spec = json::Value::Object();
             static const char *kKeys[] = {"command", "args", "commandLine", "cwd", "env", "url", "headers",
-                                          "tcp", "token", "prefix", "include", "exclude", "type", "disabled"};
+                                          "tcp", "token", "prefix", "exposure", "include", "exclude", "type", "disabled"};
             for (const char *k : kKeys)
                 if (const json::Value *v = args.find(k))
                     spec.Set(k, *v);
@@ -773,39 +901,8 @@ json::Value ToolRegistry::ToolUpstreamCall(const json::Value &args)
         return e;
     }
     bool is_error = res.find("isError") && res.find("isError")->AsBool(false);
-    std::string text;
-    if (const json::Value *cv = res.find("content"))
-    {
-        if (cv->IsArray())
-        {
-            for (const auto &item : cv->items)
-            {
-                const json::Value *ty = item.find("type");
-                const json::Value *tx = item.find("text");
-                if (ty && ty->AsString() == "text" && tx)
-                {
-                    if (!text.empty()) text += "\n";
-                    text += tx->AsString();
-                }
-            }
-        }
-    }
-    json::Value out = json::Value::Object();
-    out.Set("ok", json::Value::Bool(!is_error));
-    out.Set("upstream", json::Value::String(up));
-    out.Set("tool", json::Value::String(tool));
-    out.Set("isError", json::Value::Bool(is_error));
-    if (!text.empty())
-    {
-        out.Set("text", json::Value::String(text));
-        json::Value parsed;
-        if (json::Parse(text, parsed) && (parsed.IsObject() || parsed.IsArray()))
-            out.Set("json", std::move(parsed));
-    }
-    if (const json::Value *sc = res.find("structuredContent"))
-        out.Set("structuredContent", *sc);
-    out.Set("result", res);
-    return out;
+    (void)is_error;
+    return FormatUpstreamCallResult(up, tool, res);
 }
 
 json::Value ToolRegistry::ToolOracleConfig(const json::Value &args)
@@ -864,6 +961,10 @@ json::Value ToolRegistry::ToolOracleConfig(const json::Value &args)
                     else if (!extras.rust_ahk.empty())
                         rust_ahk_->ConfigureStdio(enc::Utf8ToWide(extras.rust_ahk));
                 }
+                if (dag_ && extras.pipelines.IsObject())
+                    dag_->SetPresets(extras.pipelines);
+                if (tool_index_ && extras.rag.IsObject())
+                    tool_index_->ConfigureFromJson(extras.rag);
             }
         }
     }
@@ -2632,6 +2733,122 @@ json::Value ToolRegistry::ToolGhydraDiscoverProfile(const json::Value &args)
     return ghydra_->DiscoverProfile(oracle);
 }
 
+json::Value ToolRegistry::ToolToolSearch(const json::Value &args)
+{
+    if (!tool_index_)
+        return ErrJson("ToolIndex not initialized");
+
+    std::vector<IndexedTool> catalog;
+    json::Value all = AllToolsList();
+    if (const json::Value *arr = all.find("tools"))
+    {
+        for (const auto &t : arr->items)
+        {
+            const json::Value *nv = t.find("name");
+            if (!nv)
+                continue;
+            IndexedTool it;
+            it.name = nv->AsString();
+            it.source = "builtin";
+            it.exposure = (tool_profile_ == ToolProfile::Full || IsCompactCoreTool(it.name)) ? "direct" : "deferred";
+            if (const json::Value *dv = t.find("description"))
+                it.description = dv->AsString();
+            if (const json::Value *sv = t.find("inputSchema"))
+                it.input_schema = *sv;
+            catalog.push_back(std::move(it));
+        }
+    }
+
+    if (upstreams_)
+    {
+        for (const auto &um : upstreams_->AllToolsMeta())
+        {
+            IndexedTool it;
+            it.name = um.exposed;
+            it.source = um.upstream;
+            it.exposure = um.exposure;
+            if (const json::Value *dv = um.definition.find("description"))
+                it.description = dv->AsString();
+            if (const json::Value *sv = um.definition.find("inputSchema"))
+                it.input_schema = *sv;
+            catalog.push_back(std::move(it));
+        }
+    }
+
+    tool_index_->Rebuild(std::move(catalog));
+    return tool_index_->Search(args);
+}
+
+json::Value ToolRegistry::DispatchAnyTool(const std::string &name, const json::Value &args, DWORD timeout_ms)
+{
+    if (name.empty())
+        return ErrJson("tool name cannot be empty");
+
+    if (upstreams_ && upstreams_->IsUpstreamTool(name))
+    {
+        json::Value fwd = args.IsObject() ? args : json::Value::Object();
+        for (auto it = fwd.members.begin(); it != fwd.members.end(); ++it)
+        {
+            if (it->first == "inline")
+            {
+                fwd.members.erase(it);
+                break;
+            }
+        }
+        json::Value raw = upstreams_->CallExposed(name, fwd, timeout_ms);
+        size_t sep = name.find("__");
+        std::string pfx = (sep != std::string::npos) ? name.substr(0, sep) : std::string();
+        std::string orig = (sep != std::string::npos) ? name.substr(sep + 2) : name;
+        return FormatUpstreamCallResult(pfx, orig, raw);
+    }
+
+    if (timeout_ms > 0 && name == "run" && (!args.IsObject() || !args.find("timeout_ms")))
+    {
+        json::Value adj = args.IsObject() ? args : json::Value::Object();
+        adj.Set("timeout_ms", json::Value::Int((int64_t)timeout_ms));
+        return CallTool(name, adj);
+    }
+
+    return CallTool(name, args);
+}
+
+json::Value ToolRegistry::ToolToolCall(const json::Value &args)
+{
+    std::string name = args.find("name") ? args.find("name")->AsString() : std::string();
+    if (name.empty())
+        return ErrJson("'name' is required");
+    if (name == "tool_call")
+        return ErrJson("recursive 'tool_call' is forbidden");
+
+    json::Value targs = json::Value::Object();
+    if (const json::Value *av = args.find("arguments"))
+    {
+        if (!av->IsObject())
+            return ErrJson("'arguments' must be an object");
+        targs = *av;
+    }
+    return DispatchAnyTool(name, targs, 0);
+}
+
+json::Value ToolRegistry::ToolArtifactQuery(const json::Value &args)
+{
+    if (!artifacts_)
+        return ErrJson("ArtifactStore not initialized");
+    return artifacts_->Query(args);
+}
+
+json::Value ToolRegistry::ToolPipelineRun(const json::Value &args)
+{
+    if (!dag_)
+        return ErrJson("DagExecutor not initialized");
+    return dag_->Execute(
+        args,
+        [this](const std::string &tool, const json::Value &targs, DWORD timeout_ms) {
+            return DispatchAnyTool(tool, targs, timeout_ms);
+        },
+        artifacts_);
+}
+
 json::Value ToolRegistry::CallTool(const std::string &name, const json::Value &args)
 {
     if (name == "version") return ToolVersion(args);
@@ -2675,6 +2892,10 @@ json::Value ToolRegistry::CallTool(const std::string &name, const json::Value &a
     if (name == "ghydra_xrefs") return ToolGhydraXrefs(args);
     if (name == "ghydra_sync_crash") return ToolGhydraSyncCrash(args);
     if (name == "ghydra_discover_profile") return ToolGhydraDiscoverProfile(args);
+    if (name == "tool_search") return ToolToolSearch(args);
+    if (name == "tool_call") return ToolToolCall(args);
+    if (name == "artifact_query") return ToolArtifactQuery(args);
+    if (name == "pipeline_run") return ToolPipelineRun(args);
 
     json::Value out = json::Value::Object();
     out.Set("isError", json::Value::Bool(true));

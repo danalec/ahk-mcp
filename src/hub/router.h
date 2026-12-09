@@ -5,6 +5,7 @@
 #include "../common/pe_info.h"
 #include "../common/json.h"
 #include <map>
+#include <shared_mutex>
 #include <string>
 #include <vector>
 
@@ -46,7 +47,11 @@ struct ConfigExtras {
     std::string rust_ahk;
     std::string rust_ahk_tcp;
     std::string rust_ahk_token;
+    std::string tool_profile; // "full" | "compact"
     json::Value upstreams; // `upstreams` (or `mcpServers` alias) object: {name: spec}
+    json::Value rag;
+    json::Value artifacts;
+    json::Value pipelines;
 };
 
 struct ProfileEntry {
@@ -94,20 +99,20 @@ public:
 
     void ReevaluateAll();
     std::string ExpectedLatestSha256(const std::string &oracle_name, bool *out_overridden = nullptr) const;
-    const std::map<std::string, HashOverride> &HashOverrides() const { return hash_overrides_; }
-    const std::wstring &ProfilesDir() const { return profiles_dir_; }
-    const std::wstring &HubDir() const { return hub_dir_; }
-    const std::wstring &ConfigPath() const { return config_path_; }
-    void SetConfigPath(const std::wstring &p) { config_path_ = p; }
-    const std::vector<std::string> &ConfigWarnings() const { return config_warnings_; }
+    std::map<std::string, HashOverride> HashOverrides() const;
+    std::wstring ProfilesDir() const;
+    std::wstring HubDir() const;
+    std::wstring ConfigPath() const;
+    void SetConfigPath(const std::wstring &p);
+    std::vector<std::string> ConfigWarnings() const;
 
     bool Resolve(const std::string &name_or_path, Oracle &out, std::string &err) const;
-    std::vector<Oracle> All() const { return oracles_; }
+    std::vector<Oracle> All() const;
     std::vector<Oracle> PrimaryAutoOrder() const;
 
-    const ProfileEntry *FindProfileBySha256(const std::string &sha256) const;
-    const ProfileEntry *FindLatestProfileForOracle(const std::string &oracle_name) const;
-    const std::vector<ProfileEntry> &Profiles() const { return profiles_; }
+    bool FindProfileBySha256(const std::string &sha256, ProfileEntry &out) const;
+    bool FindLatestProfileForOracle(const std::string &oracle_name, ProfileEntry &out) const;
+    std::vector<ProfileEntry> Profiles() const;
 
     static bool NormalizeSha256(const std::string &raw, std::string &out_lower);
     static std::string CanonicalOracleName(const std::string &name);
@@ -115,8 +120,21 @@ public:
     static Dialect InferDialectFromVersion(const std::string &ver, bool is_h_hint = false);
 
 private:
-    void RegisterCandidate(const std::string &name, Dialect d, const std::wstring &path, bool pinned = false);
-    void ApplyProfileMatch(Oracle &o) const;
+    void LoadProfilesLocked(const std::wstring &profiles_dir);
+    void DiscoverDefaultsLocked(const std::wstring &hub_dir);
+    void RediscoverDefaultsLocked();
+    void ReevaluateAllLocked();
+    bool SetOraclePathLocked(const std::string &name, const std::wstring &raw_path, std::string &out_err);
+    bool SetHashOverrideLocked(const std::string &name, const std::string &sha256,
+                               const std::string &version, const std::string &upstream_url,
+                               std::string &out_err);
+    void RegisterCandidateLocked(const std::string &name, Dialect d, const std::wstring &path, bool pinned = false);
+    void ApplyProfileMatchLocked(Oracle &o) const;
+    const ProfileEntry *FindProfileBySha256Locked(const std::string &sha256) const;
+    const ProfileEntry *FindLatestProfileForOracleLocked(const std::string &oracle_name) const;
+    std::string ExpectedLatestSha256Locked(const std::string &oracle_name, bool *out_overridden = nullptr) const;
+
+    mutable std::shared_mutex mu_;
     std::wstring profiles_dir_;
     std::wstring hub_dir_;
     std::wstring config_path_;

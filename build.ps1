@@ -64,6 +64,9 @@ $hubSrc = @(
     'src\hub\ghydra_client.cpp',
     'src\hub\rust_ahk_client.cpp',
     'src\hub\upstream.cpp',
+    'src\hub\tool_index.cpp',
+    'src\hub\artifact_store.cpp',
+    'src\hub\dag.cpp',
     'src\hub\tools.cpp'
 ) -join ' '
 
@@ -105,6 +108,27 @@ $bat86 = Join-Path $env:TEMP ("build-ahk86-" + [guid]::NewGuid().ToString('N') +
     "cl $cflags /LD /Fo:bin\obj86\ /Fe:bin\ahk-mcp-agent-x86.dll $commonSrc $agentSrc /link user32.lib advapi32.lib version.lib bcrypt.lib oleaut32.lib",
     'if errorlevel 1 exit /b 1'
 ) | Set-Content $bat86 -Encoding ascii
+
+$binDir = Join-Path $root 'bin'
+Get-ChildItem $binDir -Filter 'ahk-mcp.exe.old-*' -File -ErrorAction SilentlyContinue | ForEach-Object {
+    Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
+}
+$targetExe = Join-Path $binDir 'ahk-mcp.exe'
+if (Test-Path $targetExe) {
+    $isLocked = $false
+    try {
+        $fs = [System.IO.File]::Open($targetExe, 'Open', 'ReadWrite', 'None')
+        $fs.Close()
+        $fs.Dispose()
+    } catch {
+        $isLocked = $true
+    }
+    if ($isLocked) {
+        $staleName = 'ahk-mcp.exe.old-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+        Move-Item -Force $targetExe (Join-Path $binDir $staleName)
+        Write-Host "Renamed locked ahk-mcp.exe to $staleName"
+    }
+}
 
 Push-Location $root
 try {

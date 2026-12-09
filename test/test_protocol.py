@@ -11,7 +11,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-HUB = os.path.join(ROOT, "bin", "ahk-mcp-hub.exe")
+HUB = os.path.join(ROOT, "bin", "ahk-mcp.exe")
 
 
 class HubClient:
@@ -149,7 +149,7 @@ def main():
         check("initialize",
               init.get("id") == "init-1"
               and r.get("protocolVersion") == "2025-03-26"
-              and r.get("serverInfo", {}).get("name") == "ahk-mcp-injector",
+              and r.get("serverInfo", {}).get("name") == "ahk-mcp",
               repr(init))
 
         # 2. Notifications MUST NOT be answered or execute tools

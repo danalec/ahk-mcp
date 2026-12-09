@@ -1,4 +1,4 @@
-// Clean-room JSON reader, DOM, and writer for ahk-mcp-injector.
+// Clean-room JSON reader, DOM, and writer for ahk-mcp.
 // Supports int64_t, double, strict UTF-8 & surrogate pairs, and raw ID echo.
 
 #pragma once

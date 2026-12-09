@@ -1,4 +1,4 @@
-// ahk-mcp-hub.exe
+// ahk-mcp.exe
 //
 // MCP JSON-RPC 2.0 stdio supervisor for unmodified AutoHotkey binaries.
 // Owns stdio framing, multi-oracle routing, isolated desktops, Job Objects,
@@ -365,7 +365,7 @@ int wmain(int argc, wchar_t **argv)
             caps.Set("tools", std::move(tcaps));
             init.Set("capabilities", std::move(caps));
             json::Value si = json::Value::Object();
-            si.Set("name", json::Value::String("ahk-mcp-injector"));
+            si.Set("name", json::Value::String("ahk-mcp"));
             si.Set("version", json::Value::String("2.0.0"));
             init.Set("serverInfo", std::move(si));
             result_json = json::Dump(init);

@@ -1,4 +1,4 @@
-// ahk-mcp-payload-{x64|x86}.dll
+// ahk-mcp-agent-{x64|x86}.dll
 //
 // In-process payload injected into unmodified AutoHotkey binaries.
 // Combines:

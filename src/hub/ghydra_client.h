@@ -1,4 +1,4 @@
-// Optional GhydraMCP HATEOAS REST bridge for ahk-mcp-hub.exe.
+// Optional GhydraMCP HATEOAS REST bridge for ahk-mcp.exe.
 // Uses WinHTTP; degrades gracefully when no Ghidra / GhydraMCP server is active.
 
 #pragma once

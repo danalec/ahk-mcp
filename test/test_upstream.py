@@ -1,4 +1,4 @@
-"""Gate 9 tests: ahk-mcp-hub as an MCP aggregator for third-party upstream servers
+"""Gate 9 tests: ahk-mcp as an MCP aggregator for third-party upstream servers
 (stdio, TCP, Streamable HTTP with JSON + SSE), verbatim tools/call passthrough,
 tools/list_changed, timeouts, crash auto-restart, persistence, and recursion guard."""
 import json
@@ -12,7 +12,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-HUB = os.path.join(ROOT, "bin", "ahk-mcp-hub.exe")
+HUB = os.path.join(ROOT, "bin", "ahk-mcp.exe")
 MOCK = os.path.join(HERE, "mock_mcp_server.py")
 sys.path.insert(0, HERE)
 from test_protocol import HubClient  # noqa: E402
@@ -251,7 +251,7 @@ def main():
         try:
             r = c4.raw_call("self__version", {"interpreter": "v2.1"}, timeout=60)
             inner = json.loads(text_of(r) or "{}")
-            check("ahk-mcp-hub can aggregate another ahk-mcp-hub (depth 1)",
+            check("ahk-mcp can aggregate another ahk-mcp (depth 1)",
                   inner.get("ok") is True and inner.get("interpreter") == "v2.1", repr(r))
         finally:
             c4.close()

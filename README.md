@@ -1,11 +1,11 @@
-# ahk-mcp-injector Blueprint
+# ahk-mcp Blueprint
 
 ## System Overview
 In-memory MCP debugger, flight recorder, profiler, hardware watchpoint, crash telemetry, and optional GhydraMCP reverse-engineering supervisor for **unmodified vanilla AutoHotkey** (`v1.1`, `v2.0`, `v2.1-alpha`, `AutoHotkey_H v1/v2`, x64 and x86).
 
-- **`bin/ahk-mcp-hub.exe` (x64)**: MCP JSON-RPC 2.0 stdio server and **upstream MCP aggregator** (`--upstream` / `upstreams` / `upstream_config`: stdio, Streamable HTTP, TCP), multi-oracle router (`auto`, `v1`, `v1-x86`, `v2`, `v2.1`, `v2.1-x86`, `h-v1`, `h-v2`, `rust-v1`, `rust-v2`, `rust-v2.1`, `rust-h1`, `rust-h2`, plus `--config` / `AHK_MCP_CONFIG` / `oracles.json`, `--oracle` / `AHK_MCP_ORACLE_*`, `--hash` / `AHK_MCP_HASH_*`, and live `oracle_config`), isolated Win32 Desktop + Job Object supervisor, embedded loopback `127.0.0.1:0` DBGp server (supporting both vanilla AHK and Rust `ahk --debug`), diff-trace & matrix comparator (`diff_trace`, `probe_matrix`), optional WinHTTP GhydraMCP REST client (`--ghydra-url` / `GHYDRA_MCP_URL` / auto-discovery `127.0.0.1:8192..8207`), and built-in `RustAhkClient` MCP bridge (`--rust-ahk` / `--rust-ahk-tcp` / `rust_ahk_surface`).
-- **`bin/ahk-mcp-inject-x64.exe` & `bin/ahk-mcp-inject-x86.exe`**: Architecture-matched launchers & live-process attachers spawning suspended targets or opening running AutoHotkey PIDs and injecting the matching payload DLL.
-- **`bin/ahk-mcp-payload-x64.dll` & `bin/ahk-mcp-payload-x86.dll`**: Clean-room in-process payload providing:
+- **`bin/ahk-mcp.exe` (x64)**: MCP JSON-RPC 2.0 stdio server and **upstream MCP aggregator** (`--upstream` / `upstreams` / `upstream_config`: stdio, Streamable HTTP, TCP), multi-oracle router (`auto`, `v1`, `v1-x86`, `v2`, `v2.1`, `v2.1-x86`, `h-v1`, `h-v2`, `rust-v1`, `rust-v2`, `rust-v2.1`, `rust-h1`, `rust-h2`, plus `--config` / `AHK_MCP_CONFIG` / `oracles.json`, `--oracle` / `AHK_MCP_ORACLE_*`, `--hash` / `AHK_MCP_HASH_*`, and live `oracle_config`), isolated Win32 Desktop + Job Object supervisor, embedded loopback `127.0.0.1:0` DBGp server (supporting both vanilla AHK and Rust `ahk --debug`), diff-trace & matrix comparator (`diff_trace`, `probe_matrix`), optional WinHTTP GhydraMCP REST client (`--ghydra-url` / `GHYDRA_MCP_URL` / auto-discovery `127.0.0.1:8192..8207`), and built-in `RustAhkClient` MCP bridge (`--rust-ahk` / `--rust-ahk-tcp` / `rust_ahk_surface`).
+- **`bin/ahk-mcp-launch-x64.exe` & `bin/ahk-mcp-launch-x86.exe`**: Architecture-matched launchers & live-process attachers spawning suspended targets or opening running AutoHotkey PIDs and injecting the matching payload DLL.
+- **`bin/ahk-mcp-agent-x64.dll` & `bin/ahk-mcp-agent-x86.dll`**: Clean-room in-process payload providing:
   - Synchronous IAT dialog suppression & CRT/kernel exit trace flush (`MessageBox*`, `DialogBox*`, `TaskDialogIndirect`, `ExitProcess`, `exit`, `_exit`)
   - 3-tier memory discovery (SHA-256 JSON profile in `profiles/` -> `.rdata`/`.text` XRef scanner -> capability bitmap)
   - Clean-room x64 & x86 instruction-length decoder & inline prologue hooks on `Debugger::PreExecLine` and x64 `PreThrow` (SPSC ring flight recorder, `call_enter`/`call_leave` edges, exclusive + inclusive `callHotspots` QPC profiler, conditional/hit-count/logpoint rules)
@@ -15,7 +15,7 @@ In-memory MCP debugger, flight recorder, profiler, hardware watchpoint, crash te
 
 ## Local Interface & Invariants
 - **Interface**:
-  - `.\build.ps1 [-Vcvars64 <path>] [-Vcvars32 <path>]` — locates Visual Studio via `Find-VsRoot` (`vswhere.exe` or hardcoded VS paths) and builds 5 MSVC static-CRT (`/MT`, `/std:c++17`, `/O2`, `/W3`, `/EHsc`, `UNICODE`, `WIN32_LEAN_AND_MEAN`, `NOMINMAX`) targets: `ahk-mcp-hub.exe`, `ahk-mcp-inject-x64.exe`, `ahk-mcp-payload-x64.dll`, `ahk-mcp-inject-x86.exe`, and `ahk-mcp-payload-x86.dll` `[build.ps1:$Vcvars64]`, `[build.ps1:$Vcvars32]`, `[build.ps1:Find-VsRoot]`, `[build.ps1:$cflags]`, `[build.ps1:$commonSrc]`.
+  - `.\build.ps1 [-Vcvars64 <path>] [-Vcvars32 <path>]` — locates Visual Studio via `Find-VsRoot` (`vswhere.exe` or hardcoded VS paths) and builds 5 MSVC static-CRT (`/MT`, `/std:c++17`, `/O2`, `/W3`, `/EHsc`, `UNICODE`, `WIN32_LEAN_AND_MEAN`, `NOMINMAX`) targets: `ahk-mcp.exe`, `ahk-mcp-launch-x64.exe`, `ahk-mcp-agent-x64.dll`, `ahk-mcp-launch-x86.exe`, and `ahk-mcp-agent-x86.dll` `[build.ps1:$Vcvars64]`, `[build.ps1:$Vcvars32]`, `[build.ps1:Find-VsRoot]`, `[build.ps1:$cflags]`, `[build.ps1:$commonSrc]`.
 - **Invariants**:
   - Halts immediately on errors (`$ErrorActionPreference = 'Stop'`), verifies both `vcvars64.bat` and `vcvars32.bat` exist (`Test-Path`), resets `$env:PATH` to `"$env:SystemRoot\System32;$env:SystemRoot"` to stay within `cmd.exe` environment limits, checks `$LASTEXITCODE` for both x64 and x86 batches, and always restores directory state and removes temporary batch files in `finally` `[build.ps1:$ErrorActionPreference]`, `[build.ps1:Test-Path]`, `[build.ps1:$env:PATH]`, `[build.ps1:$LASTEXITCODE]`, `[build.ps1:finally]`.
 - **Side Effects**:
@@ -38,8 +38,8 @@ In-memory MCP debugger, flight recorder, profiler, hardware watchpoint, crash te
 - **External Network Side Effects**: When configured or discovered on `127.0.0.1:8192..8207`, `GhydraClient` issues WinHTTP requests to GhydraMCP and `SyncCrash` writes EOL comments (`POST /comments`) into the active Ghidra program `[ghydra_client.cpp:HttpRequestRaw]`, `[ghydra_client.cpp:GhydraClient::SyncCrash]`.
 
 ## License & Non-Redistribution
-- **`ahk-mcp-injector` is licensed under the Apache License, Version 2.0** ([LICENSE](./LICENSE), [NOTICE](./NOTICE)) and contains **zero AutoHotkey source code or binaries**.
-- **Vanilla AutoHotkey and AutoHotkey_H are licensed under GNU GPL v2** (`GPL-2.0-only`) and are **never redistributed** in this repository or its releases. Users obtain official interpreters directly from upstream; `ahk-mcp-hub.exe` inspects and instruments user-supplied binaries at runtime and verifies their SHA-256 checksums against `profiles/*.json`.
+- **`ahk-mcp` is licensed under the Apache License, Version 2.0** ([LICENSE](./LICENSE), [NOTICE](./NOTICE)) and contains **zero AutoHotkey source code or binaries**.
+- **Vanilla AutoHotkey and AutoHotkey_H are licensed under GNU GPL v2** (`GPL-2.0-only`) and are **never redistributed** in this repository or its releases. Users obtain official interpreters directly from upstream; `ahk-mcp.exe` inspects and instruments user-supplied binaries at runtime and verifies their SHA-256 checksums against `profiles/*.json`.
 
 ## Verified Latest Binary Checksums
 `OracleRouter::LoadProfiles` loads `profiles/*.json` and matches user-supplied `AutoHotkey*.exe` binaries by SHA-256 (`checksumMatched`, `isLatestChecksum`, `latestChecksums` returned by MCP tool `version`):
@@ -83,7 +83,7 @@ Included verified profiles in `profiles/`:
 ## MCP Usage & Custom Oracle/Hash Configuration
 
 ```powershell
-.\bin\ahk-mcp-hub.exe
+.\bin\ahk-mcp.exe
 ```
 
 Copy [`oracles.example.json`](./oracles.example.json) to `oracles.json` (gitignored, auto-loaded at startup) or pass explicit flags/environment variables (precedence: live `oracle_config` > CLI `--oracle`/`--hash` > env `AHK_MCP_ORACLE_*`/`AHK_MCP_HASH_*` > `--config`/`AHK_MCP_CONFIG`/`oracles.json` > auto-discovery):
@@ -93,12 +93,12 @@ Copy [`oracles.example.json`](./oracles.example.json) to `oracles.json` (gitigno
 - `--profiles-dir <dir>`
 - `--ghydra-url http://127.0.0.1:8192` or `GHYDRA_MCP_URL` (auto-probes `127.0.0.1:8192..8207` when unset)
 - `--rust-ahk <exe>` or `AHK_MCP_RUST_AHK` (auto-discovers `..\ahk\target\release\ahk.exe`), plus `--rust-ahk-tcp <host:port>` / `--rust-ahk-token <tok>` (`AHK_MCP_RUST_TCP` / `AHK_MCP_TOKEN`)
-- **Live runtime updates (`oracle_config`)**: inspect, set, swap hashes (`sha256` or `adopt_current_hash: true`), clear back to defaults, reload `profiles/*.json`, or persist changes to `oracles.json` without restarting `ahk-mcp-hub.exe`.
+- **Live runtime updates (`oracle_config`)**: inspect, set, swap hashes (`sha256` or `adopt_current_hash: true`), clear back to defaults, reload `profiles/*.json`, or persist changes to `oracles.json` without restarting `ahk-mcp.exe`.
 - `--upstream <name>=<command line | http(s)://url | tcp://host:port | {json spec}>` (repeatable) — aggregate a third-party MCP server (see below).
 
 ### Aggregating Other MCP Servers (Upstreams)
 
-`ahk-mcp-hub.exe` can also act as an **MCP aggregator**: it connects to any number of third-party MCP servers and re-exposes their tools as `<prefix>__<tool>` (prefix defaults to the upstream name), forwarding `tools/call` verbatim (`content`, `structuredContent`, `isError` untouched).
+`ahk-mcp.exe` can also act as an **MCP aggregator**: it connects to any number of third-party MCP servers and re-exposes their tools as `<prefix>__<tool>` (prefix defaults to the upstream name), forwarding `tools/call` verbatim (`content`, `structuredContent`, `isError` untouched).
 
 - **Transports**: stdio (`command` + `args`, or `commandLine`; `.cmd`/`.bat` such as `npx` are wrapped with `cmd.exe`), **Streamable HTTP** (`url` + `headers`, JSON and SSE replies, `Mcp-Session-Id`), and newline JSON-RPC over **TCP** (`tcp` + optional `token` handshake, e.g. Rust `ahk --serve`). Legacy HTTP+SSE is rejected.
 - **Config**: an `upstreams` object in `oracles.json` (the standard `mcpServers` block is accepted as an alias, so existing host configs can be pasted), `--upstream`, or live via `upstream_config` (`list`, `add`, `remove`, `restart`, `refresh`, `save`). Optional per-upstream `prefix`, `include`, `exclude`, `timeoutMs` (default 120000), `startupTimeoutMs` (default 20000), `disabled`.

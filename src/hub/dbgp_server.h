@@ -1,4 +1,4 @@
-// Embedded loopback DBGp (Xdebug/AHK) server for ahk-mcp-hub.exe.
+// Embedded loopback DBGp (Xdebug/AHK) server for ahk-mcp.exe.
 // Speaks `<decimal_length>\0<xml>\0` over 127.0.0.1:<ephemeral> cleanly.
 
 #pragma once

@@ -1,4 +1,4 @@
-// Multi-oracle registry and auto-dialect router for ahk-mcp-hub.exe.
+// Multi-oracle registry and auto-dialect router for ahk-mcp.exe.
 
 #pragma once
 

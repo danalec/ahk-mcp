@@ -230,9 +230,9 @@ def main():
                   and rterm.get("output") == "100",
                   repr((rdl, rcont, rstk, rstep, rvars, rvset, rcont2, rterm)))
 
-            # 4d. AHK_REFERENCE_MCP peer delegation from Rust ahk -> ahk-mcp-hub.exe
+            # 4d. AHK_REFERENCE_MCP peer delegation from Rust ahk -> ahk-mcp.exe
             rust_exe = rust_info.get("path", "")
-            hub_exe = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "ahk-mcp-hub.exe")
+            hub_exe = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "ahk-mcp.exe")
             if rust_exe and os.path.exists(rust_exe) and os.path.exists(hub_exe):
                 import json as _json, subprocess as _sp
                 peer_env = os.environ.copy()
@@ -249,7 +249,7 @@ def main():
                     out_bytes, _ = proc.communicate((req_init + req_diff).encode("utf-8"), timeout=15)
                     lines_p = [l for l in out_bytes.decode("utf-8", "replace").splitlines() if l.strip()]
                     diff_pay = _json.loads(_json.loads(lines_p[-1])["result"]["content"][0]["text"])
-                    check("AHK_REFERENCE_MCP delegates Rust diff through ahk-mcp-hub.exe without MsgBox hang",
+                    check("AHK_REFERENCE_MCP delegates Rust diff through ahk-mcp.exe without MsgBox hang",
                           diff_pay.get("v1", {}).get("hung") is False
                           and diff_pay.get("v1", {}).get("code") == 0,
                           repr(diff_pay))

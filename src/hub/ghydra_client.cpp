@@ -103,7 +103,7 @@ bool HttpRequestRaw(const std::string &base_url, const std::string &method,
     std::wstring wpath = enc::Utf8ToWide(full_path);
     std::wstring wmethod = enc::Utf8ToWide(method);
 
-    HINTERNET hSess = WinHttpOpen(L"ahk-mcp-hub/2.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
+    HINTERNET hSess = WinHttpOpen(L"ahk-mcp/2.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSess)
     {
@@ -524,7 +524,7 @@ json::Value GhydraClient::SyncCrash(const json::Value &crash_report)
         if (const json::Value *fv = al->find("file")) ahk_file = fv->AsString();
         if (const json::Value *lv = al->find("line")) ahk_line = lv->AsInt64(0);
     }
-    std::string summary = "[ahk-mcp-injector] " + code + " (" + cname + ")";
+    std::string summary = "[ahk-mcp] " + code + " (" + cname + ")";
     if (!ahk_file.empty() || ahk_line > 0)
         summary += " at " + ahk_file + ":" + std::to_string(ahk_line);
 

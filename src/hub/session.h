@@ -1,4 +1,4 @@
-// Session & debug-session manager for ahk-mcp-hub.exe.
+// Session & debug-session manager for ahk-mcp.exe.
 
 #pragma once
 

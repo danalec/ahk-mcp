@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Minimal third-party MCP server used to test ahk-mcp-hub upstream aggregation.
+"""Minimal third-party MCP server used to test ahk-mcp upstream aggregation.
 
 Modes:
   --mode stdio            newline-delimited JSON-RPC on stdin/stdout

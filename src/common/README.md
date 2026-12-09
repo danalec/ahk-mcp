@@ -1,7 +1,7 @@
 # src/common
 
 ## Overview
-Shared C++17 static utility layer linked into `ahk-mcp-hub.exe`, `ahk-mcp-inject-{x64|x86}.exe`, and `ahk-mcp-payload-{x64|x86}.dll`. Provides Win32 desktop and Job Object process isolation, UTF-8/CP_ACP encoding and Win32 argument quoting, AutoHotkey error/dialog text parsing, length-prefixed overlapped named-pipe IPC, a compact JSON parser/serializer, and PE/SHA-256 inspection.
+Shared C++17 static utility layer linked into `ahk-mcp.exe`, `ahk-mcp-launch-{x64|x86}.exe`, and `ahk-mcp-agent-{x64|x86}.dll`. Provides Win32 desktop and Job Object process isolation, UTF-8/CP_ACP encoding and Win32 argument quoting, AutoHotkey error/dialog text parsing, length-prefixed overlapped named-pipe IPC, a compact JSON parser/serializer, and PE/SHA-256 inspection.
 
 ## Interface
 - `isolation::ScopedDesktop` — RAII non-copyable isolated Win32 desktop wrapper (`Create`, `Close`, `handle`, `name`) `[desktop.h:ScopedDesktop]`, `[desktop.cpp:ScopedDesktop::Create]`.

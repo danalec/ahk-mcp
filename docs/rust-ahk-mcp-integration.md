@@ -2,10 +2,10 @@
 
 ## Direct Answer & Topology
 
-- **Can they communicate through MCP today via an MCP host, IDE agent, or harness? Yes, out of the box.** Both `ahk-mcp-injector` (`ahk-mcp-hub.exe`) and the sibling Rust `ahk` project (`ahk --mcp` / `ahk --serve`) implement newline-delimited JSON-RPC 2.0 MCP servers sharing protocol version `2025-03-26`, core JSON-RPC methods (`initialize`, `ping`, `tools/list`, `tools/call`), and `result.content[0].text` JSON tool envelopes. An MCP host, LLM agent, or Python/CI harness can connect to both servers side by side for differential testing (`check`/`run`), parity validation, and combined debugging.
-- **Direct Hub-to-Rust MCP Client & DBGp (Built-in):** `ahk-mcp-hub.exe` embeds `hub::RustAhkClient` (`src/hub/rust_ahk_client.cpp`), auto-discovering `..\ahk\target\release\ahk.exe` (or `--rust-ahk`, `--rust-ahk-tcp` + `--rust-ahk-token`, `AHK_MCP_RUST_AHK`, `AHK_MCP_RUST_TCP`). This enables virtual Rust interpreters (`"rust-v1"`, `"rust-v2"`, `"rust-v2.1"`, `"rust-h1"`, `"rust-h2"`, `"rust-ks"`, `"rust-ks20"`) directly inside `check`, `run` (with structured `trace: true` & `profile`), line-by-line `diff_trace`, batch `probe_matrix`, `rust_ahk_surface`, and interactive DBGp `debug_launch` (`ahk.exe --debug=127.0.0.1:<port>`).
-- **Peer Rust-to-Hub Reference Delegation (`AHK_REFERENCE_MCP`):** Setting `AHK_REFERENCE_MCP` to the path of `ahk-mcp-hub.exe` causes Rust `ahk`'s `v1` and `diff` MCP tools (`crates/ahk-cli/src/v1ref.rs`) to delegate reference runs to `ahk-mcp-hub.exe` over stdio MCP (`initialize` -> `tools/call` `run`) — preventing `MsgBox` desktop hangs via `ahk-mcp-hub.exe`'s isolated Win32 desktop + IAT dialog shield and covering `v1`, `v2`, `v2.1`, `h-v1`, and `h-v2`. When unset, `ahk` keeps its direct `AHK_V1` fallback.
-- **Do NOT inject `ahk-mcp-payload.dll` into Rust `ahk.exe`:** `ahk-mcp-payload-{x64|x86}.dll` hooks C++ AutoHotkey engine internals (`Debugger::PreExecLine`, DBGp command tables, `g_script`, `Line` structs) discovered via `profiles/*.json` and XRef scanning. Rust `ahk` is a native Rust runtime with its own built-in MCP server (`--mcp` / `--serve`), per-run `TraceRecorder`, and native DBGp client (`--debug` / `/Debug`), so communicate with it via MCP and DBGp rather than DLL injection.
+- **Can they communicate through MCP today via an MCP host, IDE agent, or harness? Yes, out of the box.** Both `ahk-mcp` (`ahk-mcp.exe`) and the sibling Rust `ahk` project (`ahk --mcp` / `ahk --serve`) implement newline-delimited JSON-RPC 2.0 MCP servers sharing protocol version `2025-03-26`, core JSON-RPC methods (`initialize`, `ping`, `tools/list`, `tools/call`), and `result.content[0].text` JSON tool envelopes. An MCP host, LLM agent, or Python/CI harness can connect to both servers side by side for differential testing (`check`/`run`), parity validation, and combined debugging.
+- **Direct Hub-to-Rust MCP Client & DBGp (Built-in):** `ahk-mcp.exe` embeds `hub::RustAhkClient` (`src/hub/rust_ahk_client.cpp`), auto-discovering `..\ahk\target\release\ahk.exe` (or `--rust-ahk`, `--rust-ahk-tcp` + `--rust-ahk-token`, `AHK_MCP_RUST_AHK`, `AHK_MCP_RUST_TCP`). This enables virtual Rust interpreters (`"rust-v1"`, `"rust-v2"`, `"rust-v2.1"`, `"rust-h1"`, `"rust-h2"`, `"rust-ks"`, `"rust-ks20"`) directly inside `check`, `run` (with structured `trace: true` & `profile`), line-by-line `diff_trace`, batch `probe_matrix`, `rust_ahk_surface`, and interactive DBGp `debug_launch` (`ahk.exe --debug=127.0.0.1:<port>`).
+- **Peer Rust-to-Hub Reference Delegation (`AHK_REFERENCE_MCP`):** Setting `AHK_REFERENCE_MCP` to the path of `ahk-mcp.exe` causes Rust `ahk`'s `v1` and `diff` MCP tools (`crates/ahk-cli/src/v1ref.rs`) to delegate reference runs to `ahk-mcp.exe` over stdio MCP (`initialize` -> `tools/call` `run`) — preventing `MsgBox` desktop hangs via `ahk-mcp.exe`'s isolated Win32 desktop + IAT dialog shield and covering `v1`, `v2`, `v2.1`, `h-v1`, and `h-v2`. When unset, `ahk` keeps its direct `AHK_V1` fallback.
+- **Do NOT inject `ahk-mcp-agent.dll` into Rust `ahk.exe`:** `ahk-mcp-agent-{x64|x86}.dll` hooks C++ AutoHotkey engine internals (`Debugger::PreExecLine`, DBGp command tables, `g_script`, `Line` structs) discovered via `profiles/*.json` and XRef scanning. Rust `ahk` is a native Rust runtime with its own built-in MCP server (`--mcp` / `--serve`), per-run `TraceRecorder`, and native DBGp client (`--debug` / `/Debug`), so communicate with it via MCP and DBGp rather than DLL injection.
 
 ```text
 +-------------------------------------------------------------------------+
@@ -15,7 +15,7 @@
          stdio (JSONL)   |                              | stdio (--mcp) or TCP+token (--serve)
                          v                              v
 +----------------------------------------+   +----------------------------------------+
-| ahk-mcp-hub.exe (ahk-mcp-injector)     |   | ahk.exe (Rust clean-room AHK)          |
+| ahk-mcp.exe (ahk-mcp)     |   | ahk.exe (Rust clean-room AHK)          |
 | - 40 tools + upstream aggregator      |<->| - 5 tools (check/run/surface/v1/diff)  |
 | - Isolated Win32 Desktop + IAT Shield  |   | - Built-in MCP (--mcp / --serve)       |
 | - Direct RustAhkClient MCP bridge      |   | - Posture: AHK_MCP_DIALOGS/TIMEOUT     |
@@ -33,16 +33,16 @@
 
 ## License & Clean-Room Boundary
 
-- Both **`ahk-mcp-injector`** and **Rust `ahk`** are **Apache-2.0** clean-room implementations communicating purely across standard MCP JSON-RPC 2.0 stdio/TCP boundaries.
-- **Vanilla AutoHotkey** (`v1.1`, `v2.0`, `v2.1-alpha`) and **`AutoHotkey_H`** (`v1`, `v2`) remain **GPL-2.0-only** user-supplied external runtimes. `ahk-mcp-injector` redistributes zero AutoHotkey source files or binaries; `OracleRouter::LoadProfiles` verifies user-supplied executables against factual PE metadata and SHA-256 digests stored in `profiles/*.json` (`LICENSE`, `NOTICE`).
+- Both **`ahk-mcp`** and **Rust `ahk`** are **Apache-2.0** clean-room implementations communicating purely across standard MCP JSON-RPC 2.0 stdio/TCP boundaries.
+- **Vanilla AutoHotkey** (`v1.1`, `v2.0`, `v2.1-alpha`) and **`AutoHotkey_H`** (`v1`, `v2`) remain **GPL-2.0-only** user-supplied external runtimes. `ahk-mcp` redistributes zero AutoHotkey source files or binaries; `OracleRouter::LoadProfiles` verifies user-supplied executables against factual PE metadata and SHA-256 digests stored in `profiles/*.json` (`LICENSE`, `NOTICE`).
 
 ---
 
 ## Protocol, Transport & Schema Comparison Matrix
 
-| Dimension | `ahk-mcp-injector` (`ahk-mcp-hub.exe`) | Rust `ahk` (`ahk --mcp` / `ahk --serve`) |
+| Dimension | `ahk-mcp` (`ahk-mcp.exe`) | Rust `ahk` (`ahk --mcp` / `ahk --serve`) |
 |---|---|---|
-| **Stdio launch** | `ahk-mcp-hub.exe` (directly enters stdio MCP loop; **no `--mcp` flag**) | `ahk --mcp` (or `ahk --dialect=<d> --debug=127.0.0.1:<port> script.ahk` for DBGp) |
+| **Stdio launch** | `ahk-mcp.exe` (directly enters stdio MCP loop; **no `--mcp` flag**) | `ahk --mcp` (or `ahk --dialect=<d> --debug=127.0.0.1:<port> script.ahk` for DBGp) |
 | **CLI options** | `--config <path>`, `--oracle <name=path>`, `--hash <name=sha256>`, `--upstream <name=spec>`, `--profiles-dir <dir>`, `--ghydra-url <url>`, `--rust-ahk <exe>`, `--rust-ahk-tcp <host:port>`, `--rust-ahk-token <tok>` | `--mcp`, `--serve[=addr]` (default `127.0.0.1:7739`), `--dialect=<d>`, `--debug=<host:port>` / `/Debug=<host:port>`, `--auto-ok` |
 | **Network transport** | Stdio MCP server; outbound WinHTTP client (`GhydraClient`), TCP/stdio MCP client (`RustAhkClient`), loopback `DbgpServer` | Optional TCP `--serve` (`AHK_MCP_TOKEN`), loopback DBGp TCP client (`--debug`), optional `AHK_REFERENCE_MCP` stdio MCP delegation |
 | **MCP `protocolVersion`** | `2025-03-26` | Negotiates client request against `2025-06-18`, `2025-03-26`, `2024-11-05` |
@@ -56,9 +56,9 @@
 
 ### Key Gotchas When Calling Both Servers
 1. **Do not pass `path`, `auto_ok`, or `timeout` to Rust `ahk`**: `crates/ahk-cli/src/mcp.rs` records those three keys in `taken_away` and fails the call with JSON-RPC error `-32602` (`Invalid params`) so callers cannot silently override server posture. When running files from disk across both servers, read the file content in the client/host and pass inline `source` to both.
-2. **`interpreter` vs. `dialect`**: `ahk-mcp-injector` names targets via `interpreter` (`"v1"`, `"v2"`, `"v2.1"`, `"h-v2"`, etc.), whereas Rust `ahk` uses `dialect` (`"v1"`, `"v2"`, `"v2.1"`, `"ks"`, `"ks20"`).
-3. **Zero `--mcp` flag on `ahk-mcp-hub.exe`**: `ahk-mcp-hub.exe` is exclusively an MCP server and expects `--config`, `--oracle`, `--hash`, `--upstream`, `--profiles-dir`, `--ghydra-url`, `--rust-ahk`, `--rust-ahk-tcp`, or `--rust-ahk-token` only.
-4. **Solving Rust `ahk`'s `v1` modal-dialog limit**: As noted in `../ahk/docs/mcp.md`, Rust `ahk`'s built-in `v1` tool opens a real desktop dialog if a v1 script invokes `MsgBox`. Routing the vanilla reference run through `ahk-mcp-injector` runs unmodified AutoHotkey inside an isolated Win32 desktop with synchronous IAT dialog capture (`dialogs` array in `run` result).
+2. **`interpreter` vs. `dialect`**: `ahk-mcp` names targets via `interpreter` (`"v1"`, `"v2"`, `"v2.1"`, `"h-v2"`, etc.), whereas Rust `ahk` uses `dialect` (`"v1"`, `"v2"`, `"v2.1"`, `"ks"`, `"ks20"`).
+3. **Zero `--mcp` flag on `ahk-mcp.exe`**: `ahk-mcp.exe` is exclusively an MCP server and expects `--config`, `--oracle`, `--hash`, `--upstream`, `--profiles-dir`, `--ghydra-url`, `--rust-ahk`, `--rust-ahk-tcp`, or `--rust-ahk-token` only.
+4. **Solving Rust `ahk`'s `v1` modal-dialog limit**: As noted in `../ahk/docs/mcp.md`, Rust `ahk`'s built-in `v1` tool opens a real desktop dialog if a v1 script invokes `MsgBox`. Routing the vanilla reference run through `ahk-mcp` runs unmodified AutoHotkey inside an isolated Win32 desktop with synchronous IAT dialog capture (`dialogs` array in `run` result).
 5. **Rust `ahk` as a generic upstream**: besides the dedicated `RustAhkClient` bridge (`rust-v2` interpreters, `diff_trace`, `probe_matrix`), Rust `ahk` can also be aggregated verbatim with `{"upstreams": {"ahkrs": {"command": "...\\ahk.exe", "args": ["--mcp"]}}}` (or `{"tcp": "127.0.0.1:7739", "token": "..."}` for `--serve`), exposing `ahkrs__check`, `ahkrs__run`, `ahkrs__surface`, `ahkrs__v1`, `ahkrs__diff` through a single host connection.
 
 ---
@@ -67,7 +67,7 @@
 
 ### 1. MCP Host Configuration (`mcpServers`)
 
-Configure both servers in an IDE/agent MCP config so the assistant can query Rust `ahk` (`surface`, `check`, `run`) and instrument vanilla AutoHotkey (`ahk-mcp-injector`) in the same session:
+Configure both servers in an IDE/agent MCP config so the assistant can query Rust `ahk` (`surface`, `check`, `run`) and instrument vanilla AutoHotkey (`ahk-mcp`) in the same session:
 
 ```json
 {
@@ -80,22 +80,22 @@ Configure both servers in an IDE/agent MCP config so the assistant can query Rus
         "AHK_MCP_TIMEOUT": "10"
       }
     },
-    "ahk-injector": {
-      "command": "C:\\Users\\danalec\\Documents\\src\\ahk-project\\ahk-mcp-injector\\bin\\ahk-mcp-hub.exe",
+    "ahk-mcp": {
+      "command": "C:\\Users\\danalec\\Documents\\src\\ahk-project\\ahk-mcp\\bin\\ahk-mcp.exe",
       "args": [
         "--profiles-dir",
-        "C:\\Users\\danalec\\Documents\\src\\ahk-project\\ahk-mcp-injector\\profiles"
+        "C:\\Users\\danalec\\Documents\\src\\ahk-project\\ahk-mcp\\profiles"
       ]
     }
   }
 }
 ```
 
-> **Note:** On Windows GUI hosts without a patched `ahk-headless` binary, `ahk-injector` replaces `ahk-headless` using unmodified upstream AutoHotkey interpreters while preserving full non-redistribution compliance.
+> **Note:** On Windows GUI hosts without a patched `ahk-headless` binary, `ahk-mcp` replaces `ahk-headless` using unmodified upstream AutoHotkey interpreters while preserving full non-redistribution compliance.
 
 ### 2. Python Dual-MCP Differential Harness (Stdio + Optional TCP `--serve`)
 
-The harness below negotiates `initialize` (`protocolVersion: "2025-03-26"`), verifies official vanilla binary checksums via `version`, and runs `check`/`run` side by side across Rust `ahk` and `ahk-mcp-injector`:
+The harness below negotiates `initialize` (`protocolVersion: "2025-03-26"`), verifies official vanilla binary checksums via `version`, and runs `check`/`run` side by side across Rust `ahk` and `ahk-mcp`:
 
 ```python
 import json
@@ -180,7 +180,7 @@ rust = StdioMcpClient(
     env={"AHK_MCP_DIALOGS": "auto", "AHK_MCP_TIMEOUT": "10"},
 )
 inj = StdioMcpClient(
-    [r"C:\Users\danalec\Documents\src\ahk-project\ahk-mcp-injector\bin\ahk-mcp-hub.exe"]
+    [r"C:\Users\danalec\Documents\src\ahk-project\ahk-mcp\bin\ahk-mcp.exe"]
 )
 
 try:
@@ -208,16 +208,16 @@ finally:
 |---|---|
 | Inspect Rust dialect language surface (`value`, `refusal`, `pending`) | Rust `ahk`: `surface` |
 | Fast clean-room parse / unit execution / statement trace | Rust `ahk`: `check`, `run` |
-| Official GPLv2 vanilla oracle check & SHA-256 verification (no patching/redistribution) | `ahk-mcp-injector`: `version`, `check`, `run` |
+| Official GPLv2 vanilla oracle check & SHA-256 verification (no patching/redistribution) | `ahk-mcp`: `version`, `check`, `run` |
 | Cross-engine parity diffing (Rust `ahk` vs. official vanilla `v1`/`v2`/`v2.1`) | Host calls `check`/`run` on both servers side by side |
-| Cross-oracle vanilla diffing (`v2` vs `v2.1`, `v2.1` vs `h-v2`) | `ahk-mcp-injector`: `diff_trace` |
-| Interactive DBGp stepping, breakpoints, logpoints, live `eval`/`call`, attach | `ahk-mcp-injector`: `debug_launch`, `debug_attach`, `breakpoint_set`, `debug_step`, `eval`, `call` |
-| 100k+ line flight recorder, QPC profiler hotspots, Win32 IAT tracing | `ahk-mcp-injector`: `trace_control`, `trace_read`, `profile_get` |
-| Hardware data watchpoints (`DR0`–`DR3`), native crash telemetry, Ghidra sync | `ahk-mcp-injector`: `watchpoint_set`, `ghydra_sync_crash`, `ghydra_decompile` |
+| Cross-oracle vanilla diffing (`v2` vs `v2.1`, `v2.1` vs `h-v2`) | `ahk-mcp`: `diff_trace` |
+| Interactive DBGp stepping, breakpoints, logpoints, live `eval`/`call`, attach | `ahk-mcp`: `debug_launch`, `debug_attach`, `breakpoint_set`, `debug_step`, `eval`, `call` |
+| 100k+ line flight recorder, QPC profiler hotspots, Win32 IAT tracing | `ahk-mcp`: `trace_control`, `trace_read`, `profile_get` |
+| Hardware data watchpoints (`DR0`–`DR3`), native crash telemetry, Ghidra sync | `ahk-mcp`: `watchpoint_set`, `ghydra_sync_crash`, `ghydra_decompile` |
 
 ---
 
 ## Bidirectional Integration Summary
 
-- **Hub -> Rust (`RustAhkClient` & `LaunchRustDebug`)**: `ahk-mcp-hub.exe` calls Rust `ahk` over MCP for `check`, `run` (`trace: true` + `profile`), `surface` (`rust_ahk_surface`), line-by-line `diff_trace`, and batch `probe_matrix`, and launches `ahk.exe --debug=127.0.0.1:<port>` directly for interactive DBGp debugging (`debug_launch`, `breakpoint_*`, `debug_continue`, `debug_step`, `stack_get`, `vars_get`, `var_set`).
-- **Rust -> Hub (`AHK_REFERENCE_MCP`)**: Setting `AHK_REFERENCE_MCP=<path-to-ahk-mcp-hub.exe>` lets Rust `ahk`'s own `v1` and `diff` MCP tools execute external GPL-2.0 reference binaries (`v1`, `v2`, `v2.1`, `h-v1`, `h-v2`) inside `ahk-mcp-hub.exe`'s isolated desktop without modal dialogs.
+- **Hub -> Rust (`RustAhkClient` & `LaunchRustDebug`)**: `ahk-mcp.exe` calls Rust `ahk` over MCP for `check`, `run` (`trace: true` + `profile`), `surface` (`rust_ahk_surface`), line-by-line `diff_trace`, and batch `probe_matrix`, and launches `ahk.exe --debug=127.0.0.1:<port>` directly for interactive DBGp debugging (`debug_launch`, `breakpoint_*`, `debug_continue`, `debug_step`, `stack_get`, `vars_get`, `var_set`).
+- **Rust -> Hub (`AHK_REFERENCE_MCP`)**: Setting `AHK_REFERENCE_MCP=<path-to-ahk-mcp.exe>` lets Rust `ahk`'s own `v1` and `diff` MCP tools execute external GPL-2.0 reference binaries (`v1`, `v2`, `v2.1`, `h-v1`, `h-v2`) inside `ahk-mcp.exe`'s isolated desktop without modal dialogs.

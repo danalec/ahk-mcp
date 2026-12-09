@@ -1,11 +1,11 @@
-// ahk-mcp-inject-{x64|x86}.exe
+// ahk-mcp-launch-{x64|x86}.exe
 //
 // Clean-room launcher and live-attacher for unmodified AutoHotkey binaries.
 // Compiled separately for x64 and x86 so pointer-width and LoadLibraryW
 // addresses always match the target process architecture.
 //
 // Usage:
-//   ahk-mcp-inject-{x64|x86}.exe --spec <spec.json>
+//   ahk-mcp-launch-{x64|x86}.exe --spec <spec.json>
 
 #include "../common/desktop.h"
 #include "../common/encoding.h"
@@ -231,7 +231,7 @@ int wmain(int argc, wchar_t **argv)
     }
     if (spec_path.empty())
     {
-        WriteError("usage: ahk-mcp-inject --spec <spec.json>");
+        WriteError("usage: ahk-mcp-launch --spec <spec.json>");
         return 2;
     }
 
@@ -252,10 +252,10 @@ int wmain(int argc, wchar_t **argv)
     std::wstring dir = DirOf(self);
 #ifdef _WIN64
     const int kSelfBits = 64;
-    std::wstring payload_path = dir + L"\\ahk-mcp-payload-x64.dll";
+    std::wstring payload_path = dir + L"\\ahk-mcp-agent-x64.dll";
 #else
     const int kSelfBits = 32;
-    std::wstring payload_path = dir + L"\\ahk-mcp-payload-x86.dll";
+    std::wstring payload_path = dir + L"\\ahk-mcp-agent-x86.dll";
 #endif
 
     auto get_str = [&](const char *k) -> std::string {

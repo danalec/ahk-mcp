@@ -1,7 +1,7 @@
-# src/payload
+# src/agent
 
 ## Overview
-In-process clean-room DLL (`bin/ahk-mcp-payload-x64.dll` and `bin/ahk-mcp-payload-x86.dll`) injected into unmodified vanilla AutoHotkey targets (`v1.1`, `v2.0`, `v2.1-alpha`, `AutoHotkey_H v1/v2`). Implements 3-tier PE/memory layout discovery, IAT dialog suppression and exit flushing, clean-room x86/x64 inline hooks (`PreExecLine`, DBGp `status`), lock-free SPSC trace ring + O(1) QPC profiler + compiled conditional breakpoints, opt-in Win32 IAT tracing, main-thread safepoint COM/expr evaluation, live DBGp attach, and VEH crash telemetry + `DR0`–`DR3` hardware watchpoints.
+In-process clean-room DLL (`bin/ahk-mcp-agent-x64.dll` and `bin/ahk-mcp-agent-x86.dll`) loaded into unmodified vanilla AutoHotkey targets (`v1.1`, `v2.0`, `v2.1-alpha`, `AutoHotkey_H v1/v2`). Implements 3-tier PE/memory layout discovery, IAT dialog suppression and exit flushing, clean-room x86/x64 inline hooks (`PreExecLine`, DBGp `status`), lock-free SPSC trace ring + O(1) QPC profiler + compiled conditional breakpoints, opt-in Win32 IAT tracing, main-thread safepoint COM/expr evaluation, live DBGp attach, and VEH crash telemetry + `DR0`–`DR3` hardware watchpoints.
 
 ## Interface
 - `DllMain`, exported `Start(const ipc::InjectConfig *cfg)` (`_Start@4` on x86), exported `Stop()` (`_Stop@0` on x86), and named-pipe RPC handler supporting `ping`, `get_dialogs`, `set_suppress`, `trace_control`, `trace_read`, `profile_get`, `bp_rule_set`, `bp_rule_remove`, `live_attach_connect`, `symbols_list`, `runtime_inspect`, `memory_read`, `modules_list`, `eval`, `call`, `safepoint_collect`, `watchpoint_set`, `watchpoint_remove`, `detach` `[dllmain.cpp:Start]`, `[dllmain.cpp:Stop]`, `[dllmain.cpp:HandleCommand]`.

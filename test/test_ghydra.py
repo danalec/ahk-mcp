@@ -9,7 +9,7 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-HUB = os.path.join(ROOT, "bin", "ahk-mcp-hub.exe")
+HUB = os.path.join(ROOT, "bin", "ahk-mcp.exe")
 sys.path.insert(0, HERE)
 from test_protocol import HubClient  # noqa: E402
 

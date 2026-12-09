@@ -1,4 +1,4 @@
-// Multi-oracle registry and auto-dialect router for ahk-mcp-hub.exe.
+// Multi-oracle registry and auto-dialect router for ahk-mcp.exe.
 
 #include "router.h"
 #include "../common/encoding.h"
@@ -733,7 +733,7 @@ void OracleRouter::DiscoverDefaults(const std::wstring &hub_dir)
 {
     hub_dir_ = hub_dir;
 
-    // Sibling trees relative to ahk-mcp-injector\bin\ (..) -> ahk-project
+    // Sibling trees relative to ahk-mcp\bin\ (..) -> ahk-project
     std::wstring proj = hub_dir + L"\\..\\..";
 
     // Inspect Program Files\AutoHotkey\v2\AutoHotkey64.exe & AutoHotkey32.exe (could be 2.0.x or 2.1-alpha)

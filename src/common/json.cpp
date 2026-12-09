@@ -1,4 +1,4 @@
-// Clean-room JSON reader, DOM, and writer for ahk-mcp-injector.
+// Clean-room JSON reader, DOM, and writer for ahk-mcp.
 
 #include "json.h"
 

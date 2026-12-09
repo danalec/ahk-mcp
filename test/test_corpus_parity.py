@@ -1,4 +1,4 @@
-"""Gate 3 corpus parity test: compares ahk-mcp-hub (unmodified vanilla binaries)
+"""Gate 3 corpus parity test: compares ahk-mcp (unmodified vanilla binaries)
 against ahk-headless (patched binaries) across v1, v2.1, h-v1, h-v2."""
 import json
 import os

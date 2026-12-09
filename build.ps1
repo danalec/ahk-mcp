@@ -1,9 +1,9 @@
-# Builds ahk-mcp-injector (x64 & x86):
-#   bin\ahk-mcp-hub.exe          (x64 MCP supervisor & multi-oracle router)
-#   bin\ahk-mcp-inject-x64.exe   (x64 launcher/attacher)
-#   bin\ahk-mcp-inject-x86.exe   (x86 launcher/attacher)
-#   bin\ahk-mcp-payload-x64.dll  (x64 in-process debugger/tracer/shield)
-#   bin\ahk-mcp-payload-x86.dll  (x86 in-process debugger/tracer/shield)
+# Builds ahk-mcp (x64 & x86):
+#   bin\ahk-mcp.exe            (x64 MCP supervisor & multi-oracle router)
+#   bin\ahk-mcp-launch-x64.exe (x64 launcher/attacher)
+#   bin\ahk-mcp-launch-x86.exe (x86 launcher/attacher)
+#   bin\ahk-mcp-agent-x64.dll  (x64 in-process debugger/tracer/shield)
+#   bin\ahk-mcp-agent-x86.dll  (x86 in-process debugger/tracer/shield)
 
 param(
     [string]$Vcvars64 = '',
@@ -67,15 +67,15 @@ $hubSrc = @(
     'src\hub\tools.cpp'
 ) -join ' '
 
-$payloadSrc = @(
-    'src\payload\dllmain.cpp',
-    'src\payload\iat_shield.cpp',
-    'src\payload\trampoline.cpp',
-    'src\payload\discovery.cpp',
-    'src\payload\tracer.cpp',
-    'src\payload\inspector.cpp',
-    'src\payload\eval_bridge.cpp',
-    'src\payload\veh_guard.cpp'
+$agentSrc = @(
+    'src\agent\dllmain.cpp',
+    'src\agent\iat_shield.cpp',
+    'src\agent\trampoline.cpp',
+    'src\agent\discovery.cpp',
+    'src\agent\tracer.cpp',
+    'src\agent\inspector.cpp',
+    'src\agent\eval_bridge.cpp',
+    'src\agent\veh_guard.cpp'
 ) -join ' '
 
 $cflags = '/nologo /O2 /MT /EHsc /std:c++17 /W3 /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX'
@@ -86,11 +86,11 @@ $bat64 = Join-Path $env:TEMP ("build-ahk64-" + [guid]::NewGuid().ToString('N') +
     "call `"$Vcvars64`" >nul 2>&1",
     'if errorlevel 1 exit /b 1',
     "cd /d `"$root`"",
-    "cl $cflags /Fo:bin\obj64\ /Fe:bin\ahk-mcp-hub.exe $commonSrc $hubSrc /link user32.lib advapi32.lib version.lib bcrypt.lib ws2_32.lib winhttp.lib",
+    "cl $cflags /Fo:bin\obj64\ /Fe:bin\ahk-mcp.exe $commonSrc $hubSrc /link user32.lib advapi32.lib version.lib bcrypt.lib ws2_32.lib winhttp.lib",
     'if errorlevel 1 exit /b 1',
-    "cl $cflags /Fo:bin\obj64\ /Fe:bin\ahk-mcp-inject-x64.exe $commonSrc src\injector\injector.cpp /link user32.lib advapi32.lib version.lib bcrypt.lib",
+    "cl $cflags /Fo:bin\obj64\ /Fe:bin\ahk-mcp-launch-x64.exe $commonSrc src\launcher\launcher.cpp /link user32.lib advapi32.lib version.lib bcrypt.lib",
     'if errorlevel 1 exit /b 1',
-    "cl $cflags /LD /Fo:bin\obj64\ /Fe:bin\ahk-mcp-payload-x64.dll $commonSrc $payloadSrc /link user32.lib advapi32.lib version.lib bcrypt.lib oleaut32.lib",
+    "cl $cflags /LD /Fo:bin\obj64\ /Fe:bin\ahk-mcp-agent-x64.dll $commonSrc $agentSrc /link user32.lib advapi32.lib version.lib bcrypt.lib oleaut32.lib",
     'if errorlevel 1 exit /b 1'
 ) | Set-Content $bat64 -Encoding ascii
 
@@ -100,9 +100,9 @@ $bat86 = Join-Path $env:TEMP ("build-ahk86-" + [guid]::NewGuid().ToString('N') +
     "call `"$Vcvars32`" >nul 2>&1",
     'if errorlevel 1 exit /b 1',
     "cd /d `"$root`"",
-    "cl $cflags /Fo:bin\obj86\ /Fe:bin\ahk-mcp-inject-x86.exe $commonSrc src\injector\injector.cpp /link user32.lib advapi32.lib version.lib bcrypt.lib",
+    "cl $cflags /Fo:bin\obj86\ /Fe:bin\ahk-mcp-launch-x86.exe $commonSrc src\launcher\launcher.cpp /link user32.lib advapi32.lib version.lib bcrypt.lib",
     'if errorlevel 1 exit /b 1',
-    "cl $cflags /LD /Fo:bin\obj86\ /Fe:bin\ahk-mcp-payload-x86.dll $commonSrc $payloadSrc /link user32.lib advapi32.lib version.lib bcrypt.lib oleaut32.lib",
+    "cl $cflags /LD /Fo:bin\obj86\ /Fe:bin\ahk-mcp-agent-x86.dll $commonSrc $agentSrc /link user32.lib advapi32.lib version.lib bcrypt.lib oleaut32.lib",
     'if errorlevel 1 exit /b 1'
 ) | Set-Content $bat86 -Encoding ascii
 

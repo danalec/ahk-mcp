@@ -1,4 +1,4 @@
-"""Master regression suite runner for ahk-mcp-injector."""
+"""Master regression suite runner for ahk-mcp."""
 import os
 import subprocess
 import sys

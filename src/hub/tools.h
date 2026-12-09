@@ -1,4 +1,4 @@
-// MCP tool schemas and dispatchers for ahk-mcp-hub.exe.
+// MCP tool schemas and dispatchers for ahk-mcp.exe.
 
 #pragma once
 

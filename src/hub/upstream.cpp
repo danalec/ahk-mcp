@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Generic upstream MCP client + aggregator for ahk-mcp-hub.exe.
+// Generic upstream MCP client + aggregator for ahk-mcp.exe.
 
 #include "upstream.h"
 #include "../common/encoding.h"
@@ -403,7 +403,7 @@ void UpstreamClient::HandleServerMessage(const json::Value &msg)
         {
             json::Value e = json::Value::Object();
             e.Set("code", json::Value::Int(-32601));
-            e.Set("message", json::Value::String("ahk-mcp-hub does not support '" + method + "'"));
+            e.Set("message", json::Value::String("ahk-mcp does not support '" + method + "'"));
             reply.Set("error", std::move(e));
         }
         std::string err;
@@ -661,10 +661,10 @@ bool UpstreamClient::ConnectLocked(std::string &err)
     }
 
     // Streamable HTTP
-    HINTERNET ses = WinHttpOpen(L"ahk-mcp-hub/2.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    HINTERNET ses = WinHttpOpen(L"ahk-mcp/2.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!ses)
-        ses = WinHttpOpen(L"ahk-mcp-hub/2.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        ses = WinHttpOpen(L"ahk-mcp/2.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                           WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!ses)
     {
@@ -1090,7 +1090,7 @@ bool UpstreamClient::StartLocked(std::string &err)
     init.Set("protocolVersion", json::Value::String(kClientProtocolVersion));
     init.Set("capabilities", json::Value::Object());
     json::Value ci = json::Value::Object();
-    ci.Set("name", json::Value::String("ahk-mcp-hub"));
+    ci.Set("name", json::Value::String("ahk-mcp"));
     ci.Set("version", json::Value::String("2.0.0"));
     init.Set("clientInfo", std::move(ci));
     json::Value init_res;

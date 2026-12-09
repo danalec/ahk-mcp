@@ -1,4 +1,4 @@
-// Session & debug-session manager for ahk-mcp-hub.exe.
+// Session & debug-session manager for ahk-mcp.exe.
 
 #include "session.h"
 #include "../common/encoding.h"
@@ -405,8 +405,8 @@ OneShotResult SessionManager::RunOneShot(const Oracle &oracle, const OneShotRequ
         return res;
     }
 
-    std::wstring injector_exe = hub_dir_ + (oracle.pe.bits == 32 ? L"\\ahk-mcp-inject-x86.exe"
-                                                                  : L"\\ahk-mcp-inject-x64.exe");
+    std::wstring injector_exe = hub_dir_ + (oracle.pe.bits == 32 ? L"\\ahk-mcp-launch-x86.exe"
+                                                                  : L"\\ahk-mcp-launch-x64.exe");
     std::wstring inj_cmd = L"\"" + injector_exe + L"\" --spec \"" + spec_path + L"\"";
 
     std::vector<HANDLE> extra_inherit;
@@ -846,8 +846,8 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
         return false;
     }
 
-    std::wstring injector_exe = hub_dir_ + (oracle.pe.bits == 32 ? L"\\ahk-mcp-inject-x86.exe"
-                                                                  : L"\\ahk-mcp-inject-x64.exe");
+    std::wstring injector_exe = hub_dir_ + (oracle.pe.bits == 32 ? L"\\ahk-mcp-launch-x86.exe"
+                                                                  : L"\\ahk-mcp-launch-x64.exe");
     std::wstring inj_cmd = L"\"" + injector_exe + L"\" --spec \"" + spec_path + L"\"";
 
     std::vector<HANDLE> extra_inherit;
@@ -1463,8 +1463,8 @@ bool SessionManager::AttachDebug(const DebugAttachRequest &req,
     }
     SetHandleInformation(inj_read, HANDLE_FLAG_INHERIT, 0);
 
-    std::wstring injector_exe = hub_dir_ + (bits == 32 ? L"\\ahk-mcp-inject-x86.exe"
-                                                       : L"\\ahk-mcp-inject-x64.exe");
+    std::wstring injector_exe = hub_dir_ + (bits == 32 ? L"\\ahk-mcp-launch-x86.exe"
+                                                       : L"\\ahk-mcp-launch-x64.exe");
     std::wstring inj_cmd = L"\"" + injector_exe + L"\" --spec \"" + spec_path + L"\"";
     HANDLE nul_inj = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                  &sa, OPEN_EXISTING, 0, nullptr);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Generic upstream MCP client + aggregator for ahk-mcp-hub.exe.
+// Generic upstream MCP client + aggregator for ahk-mcp.exe.
 //
 // Lets the hub connect to arbitrary third-party MCP servers (stdio, newline
 // JSON-RPC over TCP, or Streamable HTTP) and re-expose their tools under a

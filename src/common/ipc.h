@@ -1,5 +1,5 @@
 // ABI-safe InjectConfig POD and full-duplex framed named-pipe IPC protocol
-// shared between ahk-mcp-hub.exe, ahk-mcp-inject-{x64|x86}.exe, and payload DLLs.
+// shared between ahk-mcp.exe, ahk-mcp-launch-{x64|x86}.exe, and agent DLLs.
 
 #pragma once
 

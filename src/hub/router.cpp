@@ -6,6 +6,7 @@
 
 #include <windows.h>
 #include <algorithm>
+#include <set>
 
 namespace hub {
 
@@ -38,6 +39,44 @@ bool ReadFileStrMax(const std::wstring &path, std::string &out)
     return ok;
 }
 
+bool WriteFileStr(const std::wstring &path, const std::string &content, std::string &out_err)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                           nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        out_err = "cannot open config file for writing: " + enc::WideToUtf8(path);
+        return false;
+    }
+    size_t total = 0;
+    while (total < content.size())
+    {
+        DWORD chunk = (DWORD)std::min<size_t>(content.size() - total, 1024 * 1024);
+        DWORD written = 0;
+        if (!WriteFile(h, content.data() + total, chunk, &written, nullptr) || written == 0)
+        {
+            CloseHandle(h);
+            out_err = "failed writing config file: " + enc::WideToUtf8(path);
+            return false;
+        }
+        total += written;
+    }
+    FlushFileBuffers(h);
+    CloseHandle(h);
+    return true;
+}
+
+std::string TrimAscii(const std::string &s)
+{
+    size_t a = 0;
+    while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n'))
+        ++a;
+    size_t b = s.size();
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n'))
+        --b;
+    return s.substr(a, b - a);
+}
+
 Dialect ParseDialectStr(const std::string &s)
 {
     std::string low = enc::ToLowerAscii(s);
@@ -47,6 +86,19 @@ Dialect ParseDialectStr(const std::string &s)
     if (low == "h-v1") return Dialect::HV1;
     if (low == "h-v2") return Dialect::HV2;
     return Dialect::Unknown;
+}
+
+Dialect DialectForOracleName(const std::string &cname, const std::string &ver, const std::string &path_utf8)
+{
+    std::string low = enc::ToLowerAscii(cname);
+    if (low == "v1" || low == "v1-x86") return Dialect::V1;
+    if (low == "v2" || low == "v2-x86") return Dialect::V2;
+    if (low == "v2.1" || low == "v2.1-x86") return Dialect::V21;
+    if (low == "h-v1" || low == "h-v1-x86") return Dialect::HV1;
+    if (low == "h-v2" || low == "h-v2-x86") return Dialect::HV2;
+    std::string lpath = enc::ToLowerAscii(path_utf8);
+    bool h_hint = (lpath.find("ahkdll") != std::string::npos || lpath.find("ahk_h") != std::string::npos);
+    return OracleRouter::InferDialectFromVersion(ver, h_hint);
 }
 
 std::wstring NormalizeFull(const std::wstring &p)
@@ -72,6 +124,44 @@ std::wstring EnvW(const wchar_t *name)
 
 } // namespace
 
+bool OracleRouter::NormalizeSha256(const std::string &raw, std::string &out_lower)
+{
+    std::string s = TrimAscii(raw);
+    std::string low = enc::ToLowerAscii(s);
+    if (low.rfind("sha256:", 0) == 0)
+        low = TrimAscii(low.substr(7));
+    if (low.size() != 64)
+        return false;
+    for (char c : low)
+    {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+            return false;
+    }
+    out_lower = std::move(low);
+    return true;
+}
+
+std::string OracleRouter::CanonicalOracleName(const std::string &name)
+{
+    std::string trimmed = TrimAscii(name);
+    std::string low = enc::ToLowerAscii(trimmed);
+    if (low == "v1" || low == "v1-x86" ||
+        low == "v2" || low == "v2-x86" ||
+        low == "v2.1" || low == "v2.1-x86" ||
+        low == "h-v1" || low == "h-v1-x86" ||
+        low == "h-v2" || low == "h-v2-x86")
+    {
+        return low;
+    }
+    if (low == "v21") return "v2.1";
+    if (low == "v21-x86") return "v2.1-x86";
+    if (low == "hv1") return "h-v1";
+    if (low == "hv1-x86") return "h-v1-x86";
+    if (low == "hv2") return "h-v2";
+    if (low == "hv2-x86") return "h-v2-x86";
+    return trimmed;
+}
+
 Dialect OracleRouter::InferDialectFromVersion(const std::string &ver, bool is_h_hint)
 {
     if (ver.rfind("1.", 0) == 0)
@@ -85,9 +175,13 @@ Dialect OracleRouter::InferDialectFromVersion(const std::string &ver, bool is_h_
 
 void OracleRouter::LoadProfiles(const std::wstring &profiles_dir)
 {
+    profiles_dir_ = profiles_dir;
     profiles_.clear();
     if (profiles_dir.empty())
+    {
+        ReevaluateAll();
         return;
+    }
 
     std::wstring dir = profiles_dir;
     if (dir.back() != L'\\' && dir.back() != L'/')
@@ -97,7 +191,10 @@ void OracleRouter::LoadProfiles(const std::wstring &profiles_dir)
     WIN32_FIND_DATAW fd{};
     HANDLE hFind = FindFirstFileW(pat.c_str(), &fd);
     if (hFind == INVALID_HANDLE_VALUE)
+    {
+        ReevaluateAll();
         return;
+    }
 
     do
     {
@@ -125,6 +222,14 @@ void OracleRouter::LoadProfiles(const std::wstring &profiles_dir)
         profiles_.push_back(std::move(pe_entry));
     } while (FindNextFileW(hFind, &fd));
     FindClose(hFind);
+
+    ReevaluateAll();
+}
+
+void OracleRouter::ReloadProfiles()
+{
+    LoadProfiles(profiles_dir_);
+    RediscoverDefaults();
 }
 
 const ProfileEntry *OracleRouter::FindProfileBySha256(const std::string &sha256) const
@@ -152,8 +257,31 @@ const ProfileEntry *OracleRouter::FindLatestProfileForOracle(const std::string &
     return nullptr;
 }
 
+std::string OracleRouter::ExpectedLatestSha256(const std::string &oracle_name, bool *out_overridden) const
+{
+    std::string cname = CanonicalOracleName(oracle_name);
+    auto it = hash_overrides_.find(cname);
+    if (it != hash_overrides_.end())
+    {
+        if (out_overridden)
+            *out_overridden = true;
+        return it->second.sha256;
+    }
+    if (out_overridden)
+        *out_overridden = false;
+    if (const ProfileEntry *lp = FindLatestProfileForOracle(cname))
+        return lp->sha256;
+    return std::string();
+}
+
 void OracleRouter::ApplyProfileMatch(Oracle &o) const
 {
+    o.profile_name.clear();
+    o.profile_version.clear();
+    o.checksum_matched = false;
+    o.is_latest_checksum = false;
+    o.hash_overridden = false;
+
     if (const ProfileEntry *p = FindProfileBySha256(o.pe.sha256))
     {
         o.profile_name = p->name;
@@ -163,6 +291,28 @@ void OracleRouter::ApplyProfileMatch(Oracle &o) const
         if (p->dialect != Dialect::Unknown)
             o.dialect = p->dialect;
     }
+
+    auto it = hash_overrides_.find(o.name);
+    if (it != hash_overrides_.end())
+    {
+        o.hash_overridden = true;
+        bool eq = (!o.pe.sha256.empty() && enc::ToLowerAscii(o.pe.sha256) == it->second.sha256);
+        o.checksum_matched = eq;
+        o.is_latest_checksum = eq;
+        if (eq)
+        {
+            if (!it->second.version.empty())
+                o.profile_version = it->second.version;
+            if (o.profile_name.empty())
+                o.profile_name = "custom:" + o.name;
+        }
+    }
+}
+
+void OracleRouter::ReevaluateAll()
+{
+    for (auto &o : oracles_)
+        ApplyProfileMatch(o);
 }
 
 void OracleRouter::RegisterCandidate(const std::string &name, Dialect d, const std::wstring &raw_path, bool pinned)
@@ -202,25 +352,36 @@ void OracleRouter::RegisterCandidate(const std::string &name, Dialect d, const s
     oracles_.push_back(std::move(o));
 }
 
-void OracleRouter::AddOverride(const std::string &name, const std::wstring &raw_path)
+bool OracleRouter::SetOraclePath(const std::string &name, const std::wstring &raw_path, std::string &out_err)
 {
+    std::string cname = CanonicalOracleName(name);
+    if (cname.empty())
+    {
+        out_err = "oracle name cannot be empty";
+        return false;
+    }
+    if (raw_path.empty())
+    {
+        out_err = "oracle path cannot be empty for '" + cname + "'";
+        return false;
+    }
     std::wstring path = NormalizeFull(raw_path);
+    if (!FileExistsW(path))
+    {
+        out_err = "oracle binary not found: " + enc::WideToUtf8(raw_path);
+        return false;
+    }
     pe::Info info;
     if (!pe::InspectFile(path, info))
-        return;
-    Dialect d = Dialect::Unknown;
-    std::string lname = enc::ToLowerAscii(name);
-    if (lname == "v1" || lname == "v1-x86") d = Dialect::V1;
-    else if (lname == "v2" || lname == "v2-x86") d = Dialect::V2;
-    else if (lname == "v2.1" || lname == "v2.1-x86") d = Dialect::V21;
-    else if (lname == "h-v1" || lname == "h-v1-x86") d = Dialect::HV1;
-    else if (lname == "h-v2" || lname == "h-v2-x86") d = Dialect::HV2;
-    else d = InferDialectFromVersion(info.file_version);
+    {
+        out_err = "oracle is not a valid x64/x86 PE binary: " + enc::WideToUtf8(path);
+        return false;
+    }
 
     Oracle o;
-    o.name = name;
+    o.name = cname;
     o.path = path;
-    o.dialect = d;
+    o.dialect = DialectForOracleName(cname, info.file_version, enc::WideToUtf8(path));
     o.pe = info;
     o.available = true;
     o.pinned = true;
@@ -228,40 +389,349 @@ void OracleRouter::AddOverride(const std::string &name, const std::wstring &raw_
 
     for (auto &existing : oracles_)
     {
-        if (existing.name == name)
+        if (existing.name == cname)
         {
             existing = std::move(o);
-            return;
+            return true;
         }
     }
     oracles_.push_back(std::move(o));
+    return true;
+}
+
+void OracleRouter::AddOverride(const std::string &name, const std::wstring &raw_path)
+{
+    std::string err;
+    if (!SetOraclePath(name, raw_path, err))
+        config_warnings_.push_back(err);
+}
+
+bool OracleRouter::ClearOraclePath(const std::string &name)
+{
+    std::string cname = CanonicalOracleName(name);
+    bool removed = false;
+    for (auto it = oracles_.begin(); it != oracles_.end(); )
+    {
+        if (it->name == cname)
+        {
+            it = oracles_.erase(it);
+            removed = true;
+        }
+        else
+        {
+            ++it;
+        }
+    }
+    RediscoverDefaults();
+    return removed;
+}
+
+void OracleRouter::ClearAllOraclePaths()
+{
+    for (auto it = oracles_.begin(); it != oracles_.end(); )
+    {
+        if (it->pinned)
+            it = oracles_.erase(it);
+        else
+            ++it;
+    }
+    RediscoverDefaults();
+}
+
+bool OracleRouter::SetHashOverride(const std::string &name, const std::string &sha256,
+                                   const std::string &version, const std::string &upstream_url,
+                                   std::string &out_err)
+{
+    std::string cname = CanonicalOracleName(name);
+    if (cname.empty())
+    {
+        out_err = "oracle name cannot be empty";
+        return false;
+    }
+    std::string norm_sha;
+    if (!NormalizeSha256(sha256, norm_sha))
+    {
+        out_err = "invalid sha256 for '" + cname + "': expected 64 hex characters";
+        return false;
+    }
+
+    HashOverride ov;
+    ov.sha256 = std::move(norm_sha);
+    ov.version = TrimAscii(version);
+    ov.upstream_url = TrimAscii(upstream_url);
+    hash_overrides_[cname] = std::move(ov);
+
+    ReevaluateAll();
+    RediscoverDefaults();
+    return true;
+}
+
+bool OracleRouter::ClearHashOverride(const std::string &name)
+{
+    std::string cname = CanonicalOracleName(name);
+    bool removed = hash_overrides_.erase(cname) > 0;
+    ReevaluateAll();
+    RediscoverDefaults();
+    return removed;
+}
+
+void OracleRouter::ClearAllHashOverrides()
+{
+    hash_overrides_.clear();
+    ReevaluateAll();
+    RediscoverDefaults();
+}
+
+void OracleRouter::LoadEnvOverrides()
+{
+    struct EnvHashMap {
+        const wchar_t *env;
+        const char *name;
+    } hash_maps[] = {
+        {L"AHK_MCP_HASH_V1", "v1"},
+        {L"AHK_MCP_HASH_V1_X86", "v1-x86"},
+        {L"AHK_MCP_HASH_V2", "v2"},
+        {L"AHK_MCP_HASH_V2_X86", "v2-x86"},
+        {L"AHK_MCP_HASH_V21", "v2.1"},
+        {L"AHK_MCP_HASH_V21_X86", "v2.1-x86"},
+        {L"AHK_MCP_HASH_HV1", "h-v1"},
+        {L"AHK_MCP_HASH_HV1_X86", "h-v1-x86"},
+        {L"AHK_MCP_HASH_HV2", "h-v2"},
+        {L"AHK_MCP_HASH_HV2_X86", "h-v2-x86"},
+    };
+    for (const auto &hm : hash_maps)
+    {
+        std::wstring v = EnvW(hm.env);
+        if (!v.empty())
+        {
+            std::string err;
+            if (!SetHashOverride(hm.name, enc::WideToUtf8(v), "", "", err))
+                config_warnings_.push_back(std::string("env ") + enc::WideToUtf8(hm.env) + ": " + err);
+        }
+    }
+
+    struct EnvOracleMap {
+        const wchar_t *env;
+        const char *name;
+    } oracle_maps[] = {
+        {L"AHK_MCP_ORACLE_V1", "v1"},
+        {L"AHK_MCP_ORACLE_V1_X86", "v1-x86"},
+        {L"AHK_MCP_ORACLE_V2", "v2"},
+        {L"AHK_MCP_ORACLE_V2_X86", "v2-x86"},
+        {L"AHK_MCP_ORACLE_V21", "v2.1"},
+        {L"AHK_MCP_ORACLE_V21_X86", "v2.1-x86"},
+        {L"AHK_MCP_ORACLE_HV1", "h-v1"},
+        {L"AHK_MCP_ORACLE_HV1_X86", "h-v1-x86"},
+        {L"AHK_MCP_ORACLE_HV2", "h-v2"},
+        {L"AHK_MCP_ORACLE_HV2_X86", "h-v2-x86"},
+    };
+    for (const auto &om : oracle_maps)
+    {
+        std::wstring v = EnvW(om.env);
+        if (!v.empty())
+        {
+            std::string err;
+            if (!SetOraclePath(om.name, v, err))
+                config_warnings_.push_back(std::string("env ") + enc::WideToUtf8(om.env) + ": " + err);
+        }
+    }
+}
+
+bool OracleRouter::LoadConfigFile(const std::wstring &config_path, ConfigExtras *extras,
+                                  std::string &out_err, bool strict)
+{
+    if (config_path.empty())
+    {
+        out_err = "config path cannot be empty";
+        return false;
+    }
+    std::wstring norm_path = NormalizeFull(config_path);
+    std::string raw;
+    if (!ReadFileStrMax(norm_path, raw))
+    {
+        out_err = "cannot read config file: " + enc::WideToUtf8(norm_path);
+        return false;
+    }
+    json::Value doc;
+    if (!json::Parse(raw, doc) || !doc.IsObject())
+    {
+        out_err = "invalid JSON object in config file: " + enc::WideToUtf8(norm_path);
+        return false;
+    }
+    config_path_ = norm_path;
+
+    auto record_err = [&](const std::string &e) -> bool {
+        if (strict)
+        {
+            out_err = e;
+            return false;
+        }
+        config_warnings_.push_back(e);
+        return true;
+    };
+
+    if (const json::Value *hv = doc.find("hashes"))
+    {
+        if (!hv->IsObject())
+            return record_err("config 'hashes' must be an object");
+        for (const auto &m : hv->members)
+        {
+            std::string sha, ver, url, err;
+            if (m.second.IsString())
+            {
+                sha = m.second.AsString();
+            }
+            else if (m.second.IsObject())
+            {
+                if (const json::Value *sv = m.second.find("sha256")) sha = sv->AsString();
+                if (const json::Value *vv = m.second.find("version")) ver = vv->AsString();
+                if (const json::Value *uv = m.second.find("upstreamUrl")) url = uv->AsString();
+                else if (const json::Value *uv2 = m.second.find("upstream_url")) url = uv2->AsString();
+            }
+            else
+            {
+                if (!record_err("invalid hash entry for '" + m.first + "'"))
+                    return false;
+                continue;
+            }
+            if (!sha.empty() && !SetHashOverride(m.first, sha, ver, url, err))
+            {
+                if (!record_err(err))
+                    return false;
+            }
+        }
+    }
+
+    if (const json::Value *ov = doc.find("oracles"))
+    {
+        if (!ov->IsObject())
+            return record_err("config 'oracles' must be an object");
+        for (const auto &m : ov->members)
+        {
+            std::string path_str, sha, ver, url, err;
+            if (m.second.IsString())
+            {
+                path_str = m.second.AsString();
+            }
+            else if (m.second.IsObject())
+            {
+                if (const json::Value *pv = m.second.find("path")) path_str = pv->AsString();
+                if (const json::Value *sv = m.second.find("sha256")) sha = sv->AsString();
+                if (const json::Value *vv = m.second.find("version")) ver = vv->AsString();
+                if (const json::Value *uv = m.second.find("upstreamUrl")) url = uv->AsString();
+                else if (const json::Value *uv2 = m.second.find("upstream_url")) url = uv2->AsString();
+            }
+            else
+            {
+                if (!record_err("invalid oracle entry for '" + m.first + "'"))
+                    return false;
+                continue;
+            }
+            if (!sha.empty() && !SetHashOverride(m.first, sha, ver, url, err))
+            {
+                if (!record_err(err))
+                    return false;
+            }
+            if (!path_str.empty() && !SetOraclePath(m.first, enc::Utf8ToWide(path_str), err))
+            {
+                if (!record_err(err))
+                    return false;
+            }
+        }
+    }
+
+    if (extras)
+    {
+        if (const json::Value *rv = doc.find("rustAhk"))
+            extras->rust_ahk = rv->AsString();
+        else if (const json::Value *rv2 = doc.find("rust_ahk"))
+            extras->rust_ahk = rv2->AsString();
+
+        if (const json::Value *rt = doc.find("rustAhkTcp"))
+            extras->rust_ahk_tcp = rt->AsString();
+        else if (const json::Value *rt2 = doc.find("rust_ahk_tcp"))
+            extras->rust_ahk_tcp = rt2->AsString();
+
+        if (const json::Value *tk = doc.find("rustAhkToken"))
+            extras->rust_ahk_token = tk->AsString();
+        else if (const json::Value *tk2 = doc.find("rust_ahk_token"))
+            extras->rust_ahk_token = tk2->AsString();
+
+        if (const json::Value *up = doc.find("upstreams"))
+            extras->upstreams = *up;
+        else if (const json::Value *ms = doc.find("mcpServers"))
+            extras->upstreams = *ms;
+    }
+
+    return true;
+}
+
+bool OracleRouter::SaveConfigFile(const std::wstring &config_path, const std::string &rust_ahk_override,
+                                  std::string &out_err) const
+{
+    if (config_path.empty())
+    {
+        out_err = "config path cannot be empty";
+        return false;
+    }
+    std::wstring norm_path = NormalizeFull(config_path);
+
+    std::set<std::string> names;
+    std::map<std::string, const Oracle *> pinned_by_name;
+    for (const auto &o : oracles_)
+    {
+        if (o.pinned)
+        {
+            names.insert(o.name);
+            pinned_by_name[o.name] = &o;
+        }
+    }
+    for (const auto &kv : hash_overrides_)
+        names.insert(kv.first);
+
+    json::Value oracles_obj = json::Value::Object();
+    for (const auto &name : names)
+    {
+        json::Value entry = json::Value::Object();
+        auto pit = pinned_by_name.find(name);
+        if (pit != pinned_by_name.end())
+            entry.Set("path", json::Value::String(enc::WideToUtf8(pit->second->path)));
+        auto hit = hash_overrides_.find(name);
+        if (hit != hash_overrides_.end())
+        {
+            entry.Set("sha256", json::Value::String(hit->second.sha256));
+            if (!hit->second.version.empty())
+                entry.Set("version", json::Value::String(hit->second.version));
+            if (!hit->second.upstream_url.empty())
+                entry.Set("upstreamUrl", json::Value::String(hit->second.upstream_url));
+        }
+        oracles_obj.Set(name, std::move(entry));
+    }
+
+    json::Value root = json::Value::Object();
+    {
+        // Preserve unrelated sections (e.g. `upstreams`) already present in the file.
+        std::string existing;
+        json::Value doc;
+        if (ReadFileStrMax(norm_path, existing) && json::Parse(existing, doc) && doc.IsObject())
+            root = std::move(doc);
+    }
+    root.Set("oracles", std::move(oracles_obj));
+    if (!rust_ahk_override.empty())
+        root.Set("rustAhk", json::Value::String(rust_ahk_override));
+
+    return WriteFileStr(norm_path, json::DumpPretty(root, 2), out_err);
+}
+
+void OracleRouter::RediscoverDefaults()
+{
+    if (!hub_dir_.empty())
+        DiscoverDefaults(hub_dir_);
 }
 
 void OracleRouter::DiscoverDefaults(const std::wstring &hub_dir)
 {
-    // Environment overrides take priority
-    struct EnvMap {
-        const wchar_t *env;
-        const char *name;
-        Dialect dialect;
-    } env_maps[] = {
-        {L"AHK_MCP_ORACLE_V1", "v1", Dialect::V1},
-        {L"AHK_MCP_ORACLE_V1_X86", "v1-x86", Dialect::V1},
-        {L"AHK_MCP_ORACLE_V2", "v2", Dialect::V2},
-        {L"AHK_MCP_ORACLE_V2_X86", "v2-x86", Dialect::V2},
-        {L"AHK_MCP_ORACLE_V21", "v2.1", Dialect::V21},
-        {L"AHK_MCP_ORACLE_V21_X86", "v2.1-x86", Dialect::V21},
-        {L"AHK_MCP_ORACLE_HV1", "h-v1", Dialect::HV1},
-        {L"AHK_MCP_ORACLE_HV1_X86", "h-v1-x86", Dialect::HV1},
-        {L"AHK_MCP_ORACLE_HV2", "h-v2", Dialect::HV2},
-        {L"AHK_MCP_ORACLE_HV2_X86", "h-v2-x86", Dialect::HV2},
-    };
-    for (const auto &em : env_maps)
-    {
-        std::wstring v = EnvW(em.env);
-        if (!v.empty() && FileExistsW(v))
-            RegisterCandidate(em.name, em.dialect, v, true);
-    }
+    hub_dir_ = hub_dir;
 
     // Sibling trees relative to ahk-mcp-injector\bin\ (..) -> ahk-project
     std::wstring proj = hub_dir + L"\\..\\..";

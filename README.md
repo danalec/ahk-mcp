@@ -3,7 +3,7 @@
 ## System Overview
 In-memory MCP debugger, flight recorder, profiler, hardware watchpoint, crash telemetry, and optional GhydraMCP reverse-engineering supervisor for **unmodified vanilla AutoHotkey** (`v1.1`, `v2.0`, `v2.1-alpha`, `AutoHotkey_H v1/v2`, x64 and x86).
 
-- **`bin/ahk-mcp-hub.exe` (x64)**: MCP JSON-RPC 2.0 stdio server, multi-oracle router (`auto`, `v1`, `v1-x86`, `v2`, `v2.1`, `v2.1-x86`, `h-v1`, `h-v2`, `rust-v1`, `rust-v2`, `rust-v2.1`, `rust-h1`, `rust-h2`, plus `--oracle` / `AHK_MCP_ORACLE_*`), isolated Win32 Desktop + Job Object supervisor, embedded loopback `127.0.0.1:0` DBGp server (supporting both vanilla AHK and Rust `ahk --debug`), diff-trace & matrix comparator (`diff_trace`, `probe_matrix`), optional WinHTTP GhydraMCP REST client (`--ghydra-url` / `GHYDRA_MCP_URL` / auto-discovery `127.0.0.1:8192..8207`), and built-in `RustAhkClient` MCP bridge (`--rust-ahk` / `--rust-ahk-tcp` / `rust_ahk_surface`).
+- **`bin/ahk-mcp-hub.exe` (x64)**: MCP JSON-RPC 2.0 stdio server and **upstream MCP aggregator** (`--upstream` / `upstreams` / `upstream_config`: stdio, Streamable HTTP, TCP), multi-oracle router (`auto`, `v1`, `v1-x86`, `v2`, `v2.1`, `v2.1-x86`, `h-v1`, `h-v2`, `rust-v1`, `rust-v2`, `rust-v2.1`, `rust-h1`, `rust-h2`, plus `--config` / `AHK_MCP_CONFIG` / `oracles.json`, `--oracle` / `AHK_MCP_ORACLE_*`, `--hash` / `AHK_MCP_HASH_*`, and live `oracle_config`), isolated Win32 Desktop + Job Object supervisor, embedded loopback `127.0.0.1:0` DBGp server (supporting both vanilla AHK and Rust `ahk --debug`), diff-trace & matrix comparator (`diff_trace`, `probe_matrix`), optional WinHTTP GhydraMCP REST client (`--ghydra-url` / `GHYDRA_MCP_URL` / auto-discovery `127.0.0.1:8192..8207`), and built-in `RustAhkClient` MCP bridge (`--rust-ahk` / `--rust-ahk-tcp` / `rust_ahk_surface`).
 - **`bin/ahk-mcp-inject-x64.exe` & `bin/ahk-mcp-inject-x86.exe`**: Architecture-matched launchers & live-process attachers spawning suspended targets or opening running AutoHotkey PIDs and injecting the matching payload DLL.
 - **`bin/ahk-mcp-payload-x64.dll` & `bin/ahk-mcp-payload-x86.dll`**: Clean-room in-process payload providing:
   - Synchronous IAT dialog suppression & CRT/kernel exit trace flush (`MessageBox*`, `DialogBox*`, `TaskDialogIndirect`, `ExitProcess`, `exit`, `_exit`)
@@ -70,6 +70,8 @@ To regenerate or verify Tier-1 PE offset profiles in `profiles/` from local unmo
 ```powershell
 python tools\probe_profile.py
 python tools\probe_profile.py --verify "C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe"
+python tools\probe_profile.py --set-hash v2=<64-hex-sha256>
+python tools\probe_profile.py --binary custom-v2=C:\path\AutoHotkey64.exe --oracle v2 --dialect v2 --version 2.0.34 --latest
 ```
 
 Included verified profiles in `profiles/`:
@@ -78,23 +80,47 @@ Included verified profiles in `profiles/`:
 - `ahk-v2.1-alpha.40-x64.json`, `ahk-v2.1-alpha.40-x86.json` (latest), plus `ahk-v2.1-alpha.39-x64.json`, `ahk-v2.1-alpha.39-x86.json`
 - `ahk-h-v1-x64.json`, `ahk-h-v1-x86.json`, `ahk-h-v2-x64.json`, `ahk-h-v2-x86.json`
 
-## MCP Usage
+## MCP Usage & Custom Oracle/Hash Configuration
 
 ```powershell
 .\bin\ahk-mcp-hub.exe
 ```
 
-Optional CLI flags & environment variables:
-- `--oracle <name>=<path>` (repeatable) or `AHK_MCP_ORACLE_<NAME>=<path>`
+Copy [`oracles.example.json`](./oracles.example.json) to `oracles.json` (gitignored, auto-loaded at startup) or pass explicit flags/environment variables (precedence: live `oracle_config` > CLI `--oracle`/`--hash` > env `AHK_MCP_ORACLE_*`/`AHK_MCP_HASH_*` > `--config`/`AHK_MCP_CONFIG`/`oracles.json` > auto-discovery):
+- `--config <path>` or `AHK_MCP_CONFIG=<path>` (defaults to `<repo>\oracles.json` if present)
+- `--oracle <name>=<path>` (repeatable) or `AHK_MCP_ORACLE_<NAME>=<path>` (`V1`, `V1_X86`, `V2`, `V2_X86`, `V21`, `V21_X86`, `HV1`, `HV1_X86`, `HV2`, `HV2_X86`)
+- `--hash <name>=<sha256>` (repeatable) or `AHK_MCP_HASH_<NAME>=<sha256>`
 - `--profiles-dir <dir>`
 - `--ghydra-url http://127.0.0.1:8192` or `GHYDRA_MCP_URL` (auto-probes `127.0.0.1:8192..8207` when unset)
 - `--rust-ahk <exe>` or `AHK_MCP_RUST_AHK` (auto-discovers `..\ahk\target\release\ahk.exe`), plus `--rust-ahk-tcp <host:port>` / `--rust-ahk-token <tok>` (`AHK_MCP_RUST_TCP` / `AHK_MCP_TOKEN`)
+- **Live runtime updates (`oracle_config`)**: inspect, set, swap hashes (`sha256` or `adopt_current_hash: true`), clear back to defaults, reload `profiles/*.json`, or persist changes to `oracles.json` without restarting `ahk-mcp-hub.exe`.
+- `--upstream <name>=<command line | http(s)://url | tcp://host:port | {json spec}>` (repeatable) — aggregate a third-party MCP server (see below).
 
-### Exposed MCP Tools (37)
+### Aggregating Other MCP Servers (Upstreams)
+
+`ahk-mcp-hub.exe` can also act as an **MCP aggregator**: it connects to any number of third-party MCP servers and re-exposes their tools as `<prefix>__<tool>` (prefix defaults to the upstream name), forwarding `tools/call` verbatim (`content`, `structuredContent`, `isError` untouched).
+
+- **Transports**: stdio (`command` + `args`, or `commandLine`; `.cmd`/`.bat` such as `npx` are wrapped with `cmd.exe`), **Streamable HTTP** (`url` + `headers`, JSON and SSE replies, `Mcp-Session-Id`), and newline JSON-RPC over **TCP** (`tcp` + optional `token` handshake, e.g. Rust `ahk --serve`). Legacy HTTP+SSE is rejected.
+- **Config**: an `upstreams` object in `oracles.json` (the standard `mcpServers` block is accepted as an alias, so existing host configs can be pasted), `--upstream`, or live via `upstream_config` (`list`, `add`, `remove`, `restart`, `refresh`, `save`). Optional per-upstream `prefix`, `include`, `exclude`, `timeoutMs` (default 120000), `startupTimeoutMs` (default 20000), `disabled`.
+- **Behaviour**: upstreams start in parallel at boot (`tools/list` waits up to 25 s for them); each stdio upstream runs in its own `KILL_ON_JOB_CLOSE` Job Object with a captured stderr tail; a crashed upstream auto-restarts on the next call; per-call timeouts send `notifications/cancelled`; upstream `notifications/tools/list_changed` is propagated to the host (`capabilities.tools.listChanged: true`). `upstream_call` invokes any upstream tool by its original name for hosts that cache `tools/list`.
+- **Recursion guard**: child processes inherit `AHK_MCP_HUB_DEPTH+1`; upstreams are disabled at depth ≥ 2, so a hub can aggregate another hub but never loop.
+
+```json
+{
+  "upstreams": {
+    "fs":     { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\work"] },
+    "remote": { "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer <token>" }, "exclude": ["delete_all"] },
+    "ahkrs":  { "tcp": "127.0.0.1:7739", "token": "<AHK_MCP_TOKEN>" }
+  }
+}
+```
+
+### Exposed MCP Tools (40 built-in + upstream tools)
 
 | Category | Tools |
 |---|---|
-| Routing & Validation | `version`, `check`, `run`, `probe_matrix` |
+| Routing, Config & Validation | `version`, `oracle_config`, `check`, `run`, `probe_matrix` |
+| Upstream MCP Aggregation | `upstream_config`, `upstream_call`, plus every aggregated `<prefix>__<tool>` |
 | DBGp Debug Control | `debug_launch`, `debug_attach`, `debug_detach`, `debug_terminate`, `debug_sessions`, `debug_continue`, `debug_pause`, `debug_step` |
 | Breakpoints & Stack | `breakpoint_set` (line, exception, `condition`, `hit_condition`/`hit_value`, `log_message`), `breakpoint_list`, `breakpoint_remove`, `breakpoint_update`, `stack_get`, `vars_get`, `var_set` |
 | Flight Recorder & Profiler | `trace_control` (`win32_categories`: `file|window|registry|dll|process|com`, `trace_calls`), `trace_read`, `profile_get` (`hotspots` + `callHotspots`) |
@@ -114,3 +140,5 @@ Test suites:
 - `test/test_advanced.py` — Real native `0xC0000005` VEH crash telemetry, `h-v2` safe check telemetry, `DR0` hardware watchpoints, Win32 IAT boundary tracing, `diff_trace`
 - `test/test_ghydra.py` — Offline GhydraMCP degradation and mock HATEOAS REST verification (rebasing, decompile, xrefs, crash comment sync, profile discovery)
 - `test/test_insights.py` — Enter+Exit Win32/COM/`DllCall` tracing, `call_enter`/`call_leave` & inclusive `callHotspots`, `memory_read`/`modules_list`, Rust `ahk` MCP bridge (`rust_ahk_surface`, `trace: true` + `profile`, line-by-line `diff_trace`, native DBGp `debug_launch`), `AHK_REFERENCE_MCP` peer delegation, and batch `probe_matrix`
+- `test/test_oracle_config.py` — User oracle path & SHA-256 hash override precedence (`--config`, `AHK_MCP_CONFIG`, `--oracle`, `--hash`, `AHK_MCP_ORACLE_*`, `AHK_MCP_HASH_*`), live `oracle_config` (`set`, `adopt_current_hash`, `save`, `clear`, `reload`), and `tools/probe_profile.py --set-hash`
+- `test/test_upstream.py` — Upstream MCP aggregation against `test/mock_mcp_server.py` over stdio, TCP, and Streamable HTTP (JSON + SSE, session id, auth header): verbatim passthrough, sanitized names, timeouts + cancellation, `tools/list_changed`, crash auto-restart with stderr tail, include/exclude, config persistence + `mcpServers` alias, hub-in-hub, and recursion guard

@@ -149,6 +149,9 @@ bool ExtractRawId(const std::string &json_obj, bool &has_id, std::string &raw_id
 // Serializes a Value back to compact JSON.
 std::string Dump(const Value &v);
 
+// Serializes a Value back to indented, human-readable JSON ending with a newline.
+std::string DumpPretty(const Value &v, int indent = 2);
+
 // Quotes and escapes `text` as a JSON string.
 std::string Quote(const std::string &text);
 

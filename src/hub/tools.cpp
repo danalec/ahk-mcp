@@ -156,8 +156,8 @@ json::Value FormatCheckJson(const OneShotResult &r, const std::string &interp_na
 } // namespace
 
 ToolRegistry::ToolRegistry(OracleRouter &router, SessionManager &sessions,
-                           GhydraClient *ghydra, RustAhkClient *rust_ahk)
-    : router_(router), sessions_(sessions), ghydra_(ghydra), rust_ahk_(rust_ahk)
+                           GhydraClient *ghydra, RustAhkClient *rust_ahk, UpstreamManager *upstreams)
+    : router_(router), sessions_(sessions), ghydra_(ghydra), rust_ahk_(rust_ahk), upstreams_(upstreams)
 {
 }
 
@@ -169,6 +169,63 @@ json::Value ToolRegistry::ToolsList() const
         json::Value props = json::Value::Object();
         props.Set("interpreter", Prop("string", "Oracle name (v1, v2, v2.1, h-v1, h-v2, auto) or path to AutoHotkey*.exe"));
         list.Push(MakeTool("version", "Return version, architecture, SHA-256, and capabilities of available oracles.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("action", Prop("string", "Operation: get (default) | set | clear | reload | save"));
+        props.Set("oracle", Prop("string", "Target oracle name (v1, v1-x86, v2, v2-x86, v2.1, v2.1-x86, h-v1, h-v1-x86, h-v2, h-v2-x86, or custom name)"));
+        props.Set("path", Prop("string", "Explicit executable path (AutoHotkey*.exe) for the specified oracle"));
+        props.Set("sha256", Prop("string", "Override expected SHA-256 checksum (64 hex chars) for the specified oracle, or empty/null to clear"));
+        props.Set("version", Prop("string", "Optional version label associated with a custom hash override"));
+        props.Set("upstream_url", Prop("string", "Optional upstream URL or note associated with a custom hash override"));
+        props.Set("adopt_current_hash", Prop("boolean", "Adopt the active binary's actual SHA-256 as the expected hash (for 'oracle', or all oracles if omitted)"));
+        props.Set("oracles", Prop("object", "Bulk map of oracle -> path string OR {path?, sha256?, version?, upstreamUrl?, adopt_current_hash?}"));
+        props.Set("hashes", Prop("object", "Bulk map of oracle -> sha256 string OR {sha256, version?, upstreamUrl?}"));
+        props.Set("clear_path", Prop("boolean", "When action is clear, remove pinned executable path override(s) and re-run auto-discovery"));
+        props.Set("clear_hash", Prop("boolean", "When action is clear, remove expected SHA-256 override(s) and revert to profiles/*.json"));
+        props.Set("reload_profiles", Prop("boolean", "ReloadTier-1 JSON profiles from --profiles-dir and re-evaluate checksums"));
+        props.Set("config_path", Prop("string", "Optional JSON config file path to reload from or save to (defaults to active config / oracles.json)"));
+        props.Set("save", Prop("boolean", "Persist pinned oracle paths and SHA-256 hash overrides to config_path"));
+        props.Set("rust_ahk", Prop("string", "Optional path to sibling Rust ahk.exe (or empty string to clear)"));
+        list.Push(MakeTool("oracle_config", "Inspect, set, swap, persist, or clear per-version AutoHotkey executable paths and expected SHA-256 checksums live.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("action", Prop("string", "Operation: list (default) | add | remove | restart | refresh | save"));
+        props.Set("name", Prop("string", "Upstream name (1-32 chars [A-Za-z0-9_-]); its tools are exposed as <prefix>__<tool>"));
+        props.Set("spec", Prop("object", "Full mcpServers-style spec: {command, args, cwd, env} | {commandLine} | {url, headers} | {tcp: 'host:port', token}, plus optional prefix, include, exclude, timeoutMs, startupTimeoutMs, disabled"));
+        props.Set("command", Prop("string", "stdio: executable or script (resolved on PATH; .cmd/.bat wrapped with cmd.exe)"));
+        json::Value a = Prop("array", "stdio: command arguments");
+        a.Set("items", Prop("string", "Argument"));
+        props.Set("args", std::move(a));
+        props.Set("commandLine", Prop("string", "stdio: full raw command line (alternative to command + args)"));
+        props.Set("cwd", Prop("string", "stdio: working directory"));
+        props.Set("env", Prop("object", "stdio: extra environment variables"));
+        props.Set("url", Prop("string", "Streamable HTTP endpoint (http:// or https://)"));
+        props.Set("headers", Prop("object", "HTTP headers (e.g. Authorization)"));
+        props.Set("tcp", Prop("string", "Newline-delimited JSON-RPC over TCP: host:port"));
+        props.Set("token", Prop("string", "Optional TCP token handshake ({\"token\":...} -> {\"ok\":true}), e.g. Rust ahk --serve"));
+        props.Set("prefix", Prop("string", "Tool name prefix (defaults to name)"));
+        json::Value inc = Prop("array", "Only expose these upstream tool names");
+        inc.Set("items", Prop("string", "Tool name"));
+        props.Set("include", std::move(inc));
+        json::Value exc = Prop("array", "Hide these upstream tool names");
+        exc.Set("items", Prop("string", "Tool name"));
+        props.Set("exclude", std::move(exc));
+        props.Set("timeout_ms", Prop("integer", "Per-call timeout (default 120000)"));
+        props.Set("startup_timeout_ms", Prop("integer", "initialize + tools/list timeout (default 20000)"));
+        props.Set("include_tools", Prop("boolean", "Include each upstream's exposed tool list in the response"));
+        props.Set("save", Prop("boolean", "Persist the upstream set into the active config JSON (oracles.json) under 'upstreams'"));
+        props.Set("config_path", Prop("string", "Optional config file path for save"));
+        list.Push(MakeTool("upstream_config", "List, add, remove, restart, refresh, or persist third-party MCP servers aggregated by the hub (stdio, Streamable HTTP, or TCP).", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("upstream", Prop("string", "Upstream name"));
+        props.Set("tool", Prop("string", "Original tool name on the upstream server"));
+        props.Set("arguments", Prop("object", "Tool arguments"));
+        props.Set("timeout_ms", Prop("integer", "Optional per-call timeout override"));
+        list.Push(MakeTool("upstream_call", "Call any tool on an aggregated upstream MCP server by its original name (works even if the host cached tools/list).", std::move(props), {"upstream", "tool"}));
     }
     {
         json::Value props = json::Value::Object();
@@ -460,6 +517,98 @@ json::Value ToolRegistry::ToolsList() const
     return out;
 }
 
+json::Value ToolRegistry::BuildOracleEntryJson(const Oracle &o) const
+{
+    json::Value d = json::Value::Object();
+    d.Set("version", json::Value::String(o.pe.file_version));
+    if (!o.profile_version.empty())
+        d.Set("profileVersion", json::Value::String(o.profile_version));
+    if (!o.profile_name.empty())
+        d.Set("profile", json::Value::String(o.profile_name));
+    d.Set("bits", json::Value::Int(o.pe.bits));
+    d.Set("sha256", json::Value::String(o.pe.sha256));
+    d.Set("checksumMatched", json::Value::Bool(o.checksum_matched));
+    d.Set("isLatestChecksum", json::Value::Bool(o.is_latest_checksum));
+    d.Set("hashOverridden", json::Value::Bool(o.hash_overridden));
+    d.Set("pinned", json::Value::Bool(o.pinned));
+    std::string expected = router_.ExpectedLatestSha256(o.name);
+    if (!expected.empty())
+        d.Set("expectedLatestSha256", json::Value::String(expected));
+    d.Set("path", json::Value::String(enc::WideToUtf8(o.path)));
+    return d;
+}
+
+json::Value ToolRegistry::BuildOraclesMapJson() const
+{
+    json::Value details = json::Value::Object();
+    for (const auto &o : router_.All())
+        details.Set(o.name, BuildOracleEntryJson(o));
+    return details;
+}
+
+json::Value ToolRegistry::BuildLatestChecksumsJson() const
+{
+    json::Value latest_map = json::Value::Object();
+    for (const auto &p : router_.Profiles())
+    {
+        if (!p.is_latest || p.oracle.empty())
+            continue;
+        json::Value le = json::Value::Object();
+        le.Set("profile", json::Value::String(p.name));
+        le.Set("version", json::Value::String(p.version));
+        le.Set("bits", json::Value::Int(p.bits));
+        le.Set("sha256", json::Value::String(p.sha256));
+        if (!p.upstream_url.empty())
+            le.Set("upstreamUrl", json::Value::String(p.upstream_url));
+        latest_map.Set(p.oracle, std::move(le));
+    }
+
+    for (const auto &kv : router_.HashOverrides())
+    {
+        json::Value *existing = latest_map.find_mut(kv.first.c_str());
+        if (existing && existing->IsObject())
+        {
+            if (const json::Value *psha = existing->find("sha256"))
+                existing->Set("profileSha256", *psha);
+            existing->Set("sha256", json::Value::String(kv.second.sha256));
+            existing->Set("overridden", json::Value::Bool(true));
+            if (!kv.second.version.empty())
+                existing->Set("version", json::Value::String(kv.second.version));
+            if (!kv.second.upstream_url.empty())
+                existing->Set("upstreamUrl", json::Value::String(kv.second.upstream_url));
+        }
+        else
+        {
+            json::Value le = json::Value::Object();
+            le.Set("profile", json::Value::String("custom:" + kv.first));
+            if (!kv.second.version.empty())
+                le.Set("version", json::Value::String(kv.second.version));
+            le.Set("sha256", json::Value::String(kv.second.sha256));
+            le.Set("overridden", json::Value::Bool(true));
+            if (!kv.second.upstream_url.empty())
+                le.Set("upstreamUrl", json::Value::String(kv.second.upstream_url));
+            latest_map.Set(kv.first, std::move(le));
+        }
+    }
+    return latest_map;
+}
+
+json::Value ToolRegistry::BuildHashOverridesJson() const
+{
+    json::Value out = json::Value::Object();
+    for (const auto &kv : router_.HashOverrides())
+    {
+        json::Value entry = json::Value::Object();
+        entry.Set("sha256", json::Value::String(kv.second.sha256));
+        if (!kv.second.version.empty())
+            entry.Set("version", json::Value::String(kv.second.version));
+        if (!kv.second.upstream_url.empty())
+            entry.Set("upstreamUrl", json::Value::String(kv.second.upstream_url));
+        out.Set(kv.first, std::move(entry));
+    }
+    return out;
+}
+
 json::Value ToolRegistry::ToolVersion(const json::Value &args)
 {
     const json::Value *iv = args.find("interpreter");
@@ -468,45 +617,26 @@ json::Value ToolRegistry::ToolVersion(const json::Value &args)
     if (interp == "auto" || interp == "all")
     {
         json::Value versions = json::Value::Object();
-        json::Value details = json::Value::Object();
         for (const auto &o : router_.All())
-        {
             versions.Set(o.name, json::Value::String(o.pe.file_version));
-            json::Value d = json::Value::Object();
-            d.Set("version", json::Value::String(o.pe.file_version));
-            if (!o.profile_version.empty())
-                d.Set("profileVersion", json::Value::String(o.profile_version));
-            if (!o.profile_name.empty())
-                d.Set("profile", json::Value::String(o.profile_name));
-            d.Set("bits", json::Value::Int(o.pe.bits));
-            d.Set("sha256", json::Value::String(o.pe.sha256));
-            d.Set("checksumMatched", json::Value::Bool(o.checksum_matched));
-            d.Set("isLatestChecksum", json::Value::Bool(o.is_latest_checksum));
-            if (const hub::ProfileEntry *lp = router_.FindLatestProfileForOracle(o.name))
-                d.Set("expectedLatestSha256", json::Value::String(lp->sha256));
-            d.Set("path", json::Value::String(enc::WideToUtf8(o.path)));
-            details.Set(o.name, std::move(d));
-        }
-        json::Value latest_map = json::Value::Object();
-        for (const auto &p : router_.Profiles())
-        {
-            if (!p.is_latest || p.oracle.empty())
-                continue;
-            json::Value le = json::Value::Object();
-            le.Set("profile", json::Value::String(p.name));
-            le.Set("version", json::Value::String(p.version));
-            le.Set("bits", json::Value::Int(p.bits));
-            le.Set("sha256", json::Value::String(p.sha256));
-            if (!p.upstream_url.empty())
-                le.Set("upstreamUrl", json::Value::String(p.upstream_url));
-            latest_map.Set(p.oracle, std::move(le));
-        }
+
         json::Value out = json::Value::Object();
         out.Set("ok", json::Value::Bool(true));
         out.Set("interpreter", json::Value::String("all"));
         out.Set("versions", std::move(versions));
-        out.Set("oracles", std::move(details));
-        out.Set("latestChecksums", std::move(latest_map));
+        out.Set("oracles", BuildOraclesMapJson());
+        out.Set("latestChecksums", BuildLatestChecksumsJson());
+        if (!router_.ConfigPath().empty())
+            out.Set("configPath", json::Value::String(enc::WideToUtf8(router_.ConfigPath())));
+        if (!router_.ProfilesDir().empty())
+            out.Set("profilesDir", json::Value::String(enc::WideToUtf8(router_.ProfilesDir())));
+        if (!router_.ConfigWarnings().empty())
+        {
+            json::Value warns = json::Value::Array();
+            for (const auto &w : router_.ConfigWarnings())
+                warns.Push(json::Value::String(w));
+            out.Set("configWarnings", std::move(warns));
+        }
         if (rust_ahk_)
             out.Set("rustAhk", rust_ahk_->Status());
         return out;
@@ -517,22 +647,445 @@ json::Value ToolRegistry::ToolVersion(const json::Value &args)
     if (!router_.Resolve(interp, o, err))
         return ErrJson(err);
 
-    json::Value out = json::Value::Object();
+    json::Value out = BuildOracleEntryJson(o);
     out.Set("ok", json::Value::Bool(true));
     out.Set("interpreter", json::Value::String(o.name));
-    out.Set("version", json::Value::String(o.pe.file_version));
     out.Set("versionNumber", json::Value::String(o.pe.file_version));
-    if (!o.profile_version.empty())
-        out.Set("profileVersion", json::Value::String(o.profile_version));
-    if (!o.profile_name.empty())
-        out.Set("profile", json::Value::String(o.profile_name));
-    out.Set("bits", json::Value::Int(o.pe.bits));
-    out.Set("sha256", json::Value::String(o.pe.sha256));
-    out.Set("checksumMatched", json::Value::Bool(o.checksum_matched));
-    out.Set("isLatestChecksum", json::Value::Bool(o.is_latest_checksum));
-    if (const hub::ProfileEntry *lp = router_.FindLatestProfileForOracle(o.name))
-        out.Set("expectedLatestSha256", json::Value::String(lp->sha256));
-    out.Set("path", json::Value::String(enc::WideToUtf8(o.path)));
+    return out;
+}
+
+json::Value ToolRegistry::ToolUpstreamConfig(const json::Value &args)
+{
+    if (!upstreams_)
+        return ErrJson("UpstreamManager not initialized");
+    std::string action = args.find("action") ? enc::ToLowerAscii(args.find("action")->AsString()) : std::string("list");
+    if (action.empty())
+        action = "list";
+    std::string name = args.find("name") ? args.find("name")->AsString() : std::string();
+    bool include_tools = args.find("include_tools") ? args.find("include_tools")->AsBool(false) : false;
+    bool want_save = args.find("save") ? args.find("save")->AsBool(false) : false;
+    std::string op_error;
+
+    if (action == "add")
+    {
+        if (name.empty())
+            return ErrJson("'name' is required for add");
+        if (upstreams_->HubDepth() >= 2)
+            return ErrJson("upstreams disabled at AHK_MCP_HUB_DEPTH >= 2 (recursion guard)");
+        json::Value spec;
+        if (const json::Value *sv = args.find("spec"))
+        {
+            if (!sv->IsObject())
+                return ErrJson("'spec' must be an object");
+            spec = *sv;
+        }
+        else
+        {
+            spec = json::Value::Object();
+            static const char *kKeys[] = {"command", "args", "commandLine", "cwd", "env", "url", "headers",
+                                          "tcp", "token", "prefix", "include", "exclude", "type", "disabled"};
+            for (const char *k : kKeys)
+                if (const json::Value *v = args.find(k))
+                    spec.Set(k, *v);
+            if (const json::Value *v = args.find("timeout_ms")) spec.Set("timeoutMs", *v);
+            if (const json::Value *v = args.find("startup_timeout_ms")) spec.Set("startupTimeoutMs", *v);
+        }
+        std::string err;
+        if (!upstreams_->Add(name, spec, true, err) && !err.empty())
+            return ErrJson(err);
+        op_error = err; // registered but failed to connect
+        include_tools = true;
+    }
+    else if (action == "remove")
+    {
+        if (name.empty())
+            return ErrJson("'name' is required for remove");
+        if (!upstreams_->Remove(name))
+            return ErrJson("unknown upstream '" + name + "'");
+    }
+    else if (action == "restart" || action == "refresh")
+    {
+        std::vector<std::string> targets;
+        if (!name.empty()) targets.push_back(name); else targets = upstreams_->Names();
+        for (const auto &n : targets)
+        {
+            std::string err;
+            bool ok = (action == "restart") ? upstreams_->Restart(n, err) : upstreams_->Refresh(n, err);
+            if (!ok)
+            {
+                if (!name.empty() && err.rfind("unknown upstream", 0) == 0)
+                    return ErrJson(err);
+                op_error += (op_error.empty() ? "" : "; ") + n + ": " + err;
+            }
+        }
+        include_tools = true;
+    }
+    else if (action != "list" && action != "save")
+    {
+        return ErrJson("invalid action '" + action + "': expected list | add | remove | restart | refresh | save");
+    }
+
+    bool saved = false;
+    std::wstring target_cfg;
+    if (want_save || action == "save")
+    {
+        std::string cp = args.find("config_path") ? args.find("config_path")->AsString() : std::string();
+        target_cfg = !cp.empty() ? enc::Utf8ToWide(cp) : router_.ConfigPath();
+        if (target_cfg.empty() && !router_.HubDir().empty())
+            target_cfg = router_.HubDir() + L"\\..\\oracles.json";
+        std::string err;
+        if (!upstreams_->SaveToConfig(target_cfg, err))
+            return ErrJson(err);
+        saved = true;
+    }
+
+    json::Value out = upstreams_->StatusJson(include_tools);
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("action", json::Value::String(action));
+    out.Set("saved", json::Value::Bool(saved));
+    if (saved)
+        out.Set("configPath", json::Value::String(enc::WideToUtf8(target_cfg)));
+    if (!op_error.empty())
+        out.Set("error", json::Value::String(op_error));
+    return out;
+}
+
+json::Value ToolRegistry::ToolUpstreamCall(const json::Value &args)
+{
+    if (!upstreams_)
+        return ErrJson("UpstreamManager not initialized");
+    std::string up = args.find("upstream") ? args.find("upstream")->AsString() : std::string();
+    std::string tool = args.find("tool") ? args.find("tool")->AsString() : std::string();
+    if (up.empty() || tool.empty())
+        return ErrJson("'upstream' and 'tool' are required");
+    json::Value targs = json::Value::Object();
+    if (const json::Value *av = args.find("arguments"))
+        if (av->IsObject()) targs = *av;
+    DWORD timeout = args.find("timeout_ms") ? (DWORD)std::max<int64_t>(0, args.find("timeout_ms")->AsInt64(0)) : 0;
+
+    json::Value res;
+    std::string err;
+    if (!upstreams_->CallDirect(up, tool, targs, timeout, res, err))
+    {
+        json::Value e = ErrJson(err);
+        e.Set("upstream", json::Value::String(up));
+        e.Set("tool", json::Value::String(tool));
+        return e;
+    }
+    bool is_error = res.find("isError") && res.find("isError")->AsBool(false);
+    std::string text;
+    if (const json::Value *cv = res.find("content"))
+    {
+        if (cv->IsArray())
+        {
+            for (const auto &item : cv->items)
+            {
+                const json::Value *ty = item.find("type");
+                const json::Value *tx = item.find("text");
+                if (ty && ty->AsString() == "text" && tx)
+                {
+                    if (!text.empty()) text += "\n";
+                    text += tx->AsString();
+                }
+            }
+        }
+    }
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(!is_error));
+    out.Set("upstream", json::Value::String(up));
+    out.Set("tool", json::Value::String(tool));
+    out.Set("isError", json::Value::Bool(is_error));
+    if (!text.empty())
+    {
+        out.Set("text", json::Value::String(text));
+        json::Value parsed;
+        if (json::Parse(text, parsed) && (parsed.IsObject() || parsed.IsArray()))
+            out.Set("json", std::move(parsed));
+    }
+    if (const json::Value *sc = res.find("structuredContent"))
+        out.Set("structuredContent", *sc);
+    out.Set("result", res);
+    return out;
+}
+
+json::Value ToolRegistry::ToolOracleConfig(const json::Value &args)
+{
+    std::string action = args.find("action") ? enc::ToLowerAscii(args.find("action")->AsString()) : std::string();
+    std::string oracle_name = args.find("oracle") ? args.find("oracle")->AsString() : std::string();
+    const json::Value *path_val = args.find("path");
+    const json::Value *sha_val = args.find("sha256");
+    std::string ver_label = args.find("version") ? args.find("version")->AsString() : std::string();
+    std::string upstream_url = args.find("upstream_url") ? args.find("upstream_url")->AsString()
+                                                         : (args.find("upstreamUrl") ? args.find("upstreamUrl")->AsString() : std::string());
+    bool adopt_current = args.find("adopt_current_hash") ? args.find("adopt_current_hash")->AsBool(false) : false;
+    bool clear_path = args.find("clear_path") ? args.find("clear_path")->AsBool(false) : false;
+    bool clear_hash = args.find("clear_hash") ? args.find("clear_hash")->AsBool(false) : false;
+    bool reload_profiles = args.find("reload_profiles") ? args.find("reload_profiles")->AsBool(false) : false;
+    bool want_save = args.find("save") ? args.find("save")->AsBool(false) : false;
+    std::string cfg_path_arg = args.find("config_path") ? args.find("config_path")->AsString() : std::string();
+    const json::Value *oracles_obj = args.find("oracles");
+    const json::Value *hashes_obj = args.find("hashes");
+    const json::Value *rust_val = args.find("rust_ahk");
+
+    if (action.empty())
+    {
+        if (!oracle_name.empty() || path_val || sha_val || oracles_obj || hashes_obj || adopt_current || rust_val)
+            action = (clear_path || clear_hash) ? "clear" : "set";
+        else if (clear_path || clear_hash)
+            action = "clear";
+        else if (reload_profiles)
+            action = "reload";
+        else if (want_save)
+            action = "save";
+        else
+            action = "get";
+    }
+
+    if (action != "get" && action != "set" && action != "clear" && action != "reload" && action != "save")
+        return ErrJson("invalid action '" + action + "': expected get | set | clear | reload | save");
+
+    if (action == "reload")
+    {
+        router_.ReloadProfiles();
+        std::wstring target_cfg = !cfg_path_arg.empty() ? enc::Utf8ToWide(cfg_path_arg) : router_.ConfigPath();
+        if (!cfg_path_arg.empty() || (!reload_profiles && !target_cfg.empty()))
+        {
+            DWORD attr = GetFileAttributesW(target_cfg.c_str());
+            if (!cfg_path_arg.empty() || (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)))
+            {
+                ConfigExtras extras;
+                std::string err;
+                if (!router_.LoadConfigFile(target_cfg, &extras, err, true))
+                    return ErrJson(err);
+                if (rust_ahk_)
+                {
+                    if (!extras.rust_ahk_tcp.empty())
+                        rust_ahk_->ConfigureTcp(extras.rust_ahk_tcp, extras.rust_ahk_token);
+                    else if (!extras.rust_ahk.empty())
+                        rust_ahk_->ConfigureStdio(enc::Utf8ToWide(extras.rust_ahk));
+                }
+            }
+        }
+    }
+    else if (action == "clear")
+    {
+        bool do_path = clear_path || !clear_hash;
+        bool do_hash = clear_hash || !clear_path;
+        if (!oracle_name.empty())
+        {
+            if (do_hash)
+                router_.ClearHashOverride(oracle_name);
+            if (do_path)
+                router_.ClearOraclePath(oracle_name);
+        }
+        else
+        {
+            if (do_hash)
+                router_.ClearAllHashOverrides();
+            if (do_path)
+                router_.ClearAllOraclePaths();
+        }
+    }
+    else if (action == "set")
+    {
+        if (hashes_obj)
+        {
+            if (!hashes_obj->IsObject())
+                return ErrJson("'hashes' must be an object");
+            for (const auto &m : hashes_obj->members)
+            {
+                if (m.second.IsNull() || (m.second.IsString() && m.second.AsString().empty()))
+                {
+                    router_.ClearHashOverride(m.first);
+                    continue;
+                }
+                std::string sha, ver, url, err;
+                if (m.second.IsString())
+                {
+                    sha = m.second.AsString();
+                }
+                else if (m.second.IsObject())
+                {
+                    const json::Value *sv = m.second.find("sha256");
+                    if (!sv || sv->IsNull() || (sv->IsString() && sv->AsString().empty()))
+                    {
+                        router_.ClearHashOverride(m.first);
+                        continue;
+                    }
+                    sha = sv->AsString();
+                    if (const json::Value *vv = m.second.find("version")) ver = vv->AsString();
+                    if (const json::Value *uv = m.second.find("upstreamUrl")) url = uv->AsString();
+                    else if (const json::Value *uv2 = m.second.find("upstream_url")) url = uv2->AsString();
+                }
+                else
+                {
+                    return ErrJson("invalid entry in 'hashes' for '" + m.first + "'");
+                }
+                if (!router_.SetHashOverride(m.first, sha, ver, url, err))
+                    return ErrJson(err);
+            }
+        }
+
+        if (oracles_obj)
+        {
+            if (!oracles_obj->IsObject())
+                return ErrJson("'oracles' must be an object");
+            for (const auto &m : oracles_obj->members)
+            {
+                std::string err;
+                if (m.second.IsString())
+                {
+                    if (!router_.SetOraclePath(m.first, enc::Utf8ToWide(m.second.AsString()), err))
+                        return ErrJson(err);
+                    continue;
+                }
+                if (!m.second.IsObject())
+                    return ErrJson("invalid entry in 'oracles' for '" + m.first + "'");
+
+                std::string p_str;
+                std::string ver, url;
+                if (const json::Value *pv = m.second.find("path")) p_str = pv->AsString();
+                if (const json::Value *vv = m.second.find("version")) ver = vv->AsString();
+                if (const json::Value *uv = m.second.find("upstreamUrl")) url = uv->AsString();
+                else if (const json::Value *uv2 = m.second.find("upstream_url")) url = uv2->AsString();
+
+                if (const json::Value *sv = m.second.find("sha256"))
+                {
+                    if (sv->IsNull() || (sv->IsString() && sv->AsString().empty()))
+                        router_.ClearHashOverride(m.first);
+                    else if (!sv->IsString())
+                        return ErrJson("invalid 'sha256' for oracle '" + m.first + "'");
+                    else if (!router_.SetHashOverride(m.first, sv->AsString(), ver, url, err))
+                        return ErrJson(err);
+                }
+
+                if (!p_str.empty())
+                {
+                    if (!router_.SetOraclePath(m.first, enc::Utf8ToWide(p_str), err))
+                        return ErrJson(err);
+                }
+
+                bool item_adopt = m.second.find("adopt_current_hash") ? m.second.find("adopt_current_hash")->AsBool(false) : false;
+                if (item_adopt)
+                {
+                    Oracle resolved;
+                    if (!router_.Resolve(OracleRouter::CanonicalOracleName(m.first), resolved, err))
+                        return ErrJson(err);
+                    if (!router_.SetHashOverride(resolved.name, resolved.pe.sha256, ver, url, err))
+                        return ErrJson(err);
+                }
+            }
+        }
+
+        if (!oracle_name.empty())
+        {
+            std::string err;
+            if (sha_val)
+            {
+                if (sha_val->IsNull() || (sha_val->IsString() && sha_val->AsString().empty()))
+                    router_.ClearHashOverride(oracle_name);
+                else if (!sha_val->IsString())
+                    return ErrJson("'sha256' must be a 64-hex string or null");
+                else if (!router_.SetHashOverride(oracle_name, sha_val->AsString(), ver_label, upstream_url, err))
+                    return ErrJson(err);
+            }
+
+            if (path_val)
+            {
+                if (path_val->IsNull() || (path_val->IsString() && path_val->AsString().empty()))
+                    router_.ClearOraclePath(oracle_name);
+                else if (!path_val->IsString())
+                    return ErrJson("'path' must be a string or null");
+                else if (!router_.SetOraclePath(oracle_name, enc::Utf8ToWide(path_val->AsString()), err))
+                    return ErrJson(err);
+            }
+
+            if (adopt_current)
+            {
+                Oracle resolved;
+                if (!router_.Resolve(OracleRouter::CanonicalOracleName(oracle_name), resolved, err))
+                    return ErrJson(err);
+                if (!router_.SetHashOverride(resolved.name, resolved.pe.sha256, ver_label, upstream_url, err))
+                    return ErrJson(err);
+            }
+        }
+        else
+        {
+            if (path_val && !path_val->IsNull() && !path_val->AsString().empty())
+                return ErrJson("'path' requires 'oracle' to be specified");
+            if (sha_val && !sha_val->IsNull() && !sha_val->AsString().empty())
+                return ErrJson("'sha256' requires 'oracle' to be specified");
+            if (adopt_current)
+            {
+                for (const auto &o : router_.All())
+                {
+                    std::string err;
+                    if (!router_.SetHashOverride(o.name, o.pe.sha256, ver_label, upstream_url, err))
+                        return ErrJson(err);
+                }
+            }
+        }
+
+        if (rust_val && rust_ahk_)
+        {
+            if (rust_val->IsNull() || (rust_val->IsString() && rust_val->AsString().empty()))
+            {
+                rust_ahk_->ConfigureStdio(L"");
+            }
+            else if (rust_val->IsString())
+            {
+                std::wstring rp = enc::Utf8ToWide(rust_val->AsString());
+                DWORD attr = GetFileAttributesW(rp.c_str());
+                if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY))
+                    return ErrJson("rust_ahk binary not found: " + rust_val->AsString());
+                rust_ahk_->ConfigureStdio(rp);
+            }
+            else
+            {
+                return ErrJson("'rust_ahk' must be a string path or empty/null");
+            }
+        }
+
+        if (reload_profiles)
+            router_.ReloadProfiles();
+    }
+
+    bool saved = false;
+    if (want_save || action == "save")
+    {
+        std::wstring target_cfg = !cfg_path_arg.empty() ? enc::Utf8ToWide(cfg_path_arg) : router_.ConfigPath();
+        if (target_cfg.empty() && !router_.HubDir().empty())
+            target_cfg = router_.HubDir() + L"\\..\\oracles.json";
+        std::string rust_exe_str;
+        if (rust_ahk_ && !rust_ahk_->ExePath().empty())
+            rust_exe_str = enc::WideToUtf8(rust_ahk_->ExePath());
+        std::string save_err;
+        if (!router_.SaveConfigFile(target_cfg, rust_exe_str, save_err))
+            return ErrJson(save_err);
+        router_.SetConfigPath(target_cfg);
+        saved = true;
+    }
+
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("action", json::Value::String(action));
+    out.Set("saved", json::Value::Bool(saved));
+    if (!router_.ConfigPath().empty())
+        out.Set("configPath", json::Value::String(enc::WideToUtf8(router_.ConfigPath())));
+    if (!router_.ProfilesDir().empty())
+        out.Set("profilesDir", json::Value::String(enc::WideToUtf8(router_.ProfilesDir())));
+    out.Set("oracles", BuildOraclesMapJson());
+    out.Set("hashOverrides", BuildHashOverridesJson());
+    out.Set("latestChecksums", BuildLatestChecksumsJson());
+    if (!router_.ConfigWarnings().empty())
+    {
+        json::Value warns = json::Value::Array();
+        for (const auto &w : router_.ConfigWarnings())
+            warns.Push(json::Value::String(w));
+        out.Set("configWarnings", std::move(warns));
+    }
+    if (rust_ahk_)
+        out.Set("rustAhk", rust_ahk_->Status());
     return out;
 }
 
@@ -2082,6 +2635,9 @@ json::Value ToolRegistry::ToolGhydraDiscoverProfile(const json::Value &args)
 json::Value ToolRegistry::CallTool(const std::string &name, const json::Value &args)
 {
     if (name == "version") return ToolVersion(args);
+    if (name == "oracle_config") return ToolOracleConfig(args);
+    if (name == "upstream_config") return ToolUpstreamConfig(args);
+    if (name == "upstream_call") return ToolUpstreamCall(args);
     if (name == "check") return ToolCheck(args);
     if (name == "run") return ToolRun(args);
 

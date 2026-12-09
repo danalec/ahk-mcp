@@ -7,6 +7,7 @@
 #include "router.h"
 #include "rust_ahk_client.h"
 #include "session.h"
+#include "upstream.h"
 #include <string>
 
 namespace hub {
@@ -14,13 +15,17 @@ namespace hub {
 class ToolRegistry {
 public:
     ToolRegistry(OracleRouter &router, SessionManager &sessions,
-                 GhydraClient *ghydra = nullptr, RustAhkClient *rust_ahk = nullptr);
+                 GhydraClient *ghydra = nullptr, RustAhkClient *rust_ahk = nullptr,
+                 UpstreamManager *upstreams = nullptr);
 
     json::Value ToolsList() const;
     json::Value CallTool(const std::string &name, const json::Value &args);
 
 private:
     json::Value ToolVersion(const json::Value &args);
+    json::Value ToolOracleConfig(const json::Value &args);
+    json::Value ToolUpstreamConfig(const json::Value &args);
+    json::Value ToolUpstreamCall(const json::Value &args);
     json::Value ToolCheck(const json::Value &args);
     json::Value ToolRun(const json::Value &args);
 
@@ -62,10 +67,16 @@ private:
     json::Value ToolGhydraSyncCrash(const json::Value &args);
     json::Value ToolGhydraDiscoverProfile(const json::Value &args);
 
+    json::Value BuildOracleEntryJson(const Oracle &o) const;
+    json::Value BuildOraclesMapJson() const;
+    json::Value BuildLatestChecksumsJson() const;
+    json::Value BuildHashOverridesJson() const;
+
     OracleRouter &router_;
     SessionManager &sessions_;
     GhydraClient *ghydra_ = nullptr;
     RustAhkClient *rust_ahk_ = nullptr;
+    UpstreamManager *upstreams_ = nullptr;
 };
 
 } // namespace hub

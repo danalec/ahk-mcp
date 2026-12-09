@@ -15,6 +15,8 @@ SUITES = [
     ("Gate 5: VEH Crash, DR0 Watchpoints, Win32 & Diff", "test_advanced.py"),
     ("Gate 6: Optional GhydraMCP Integration", "test_ghydra.py"),
     ("Gate 7: Win32 Enter+Exit, Call Graph, Memory & Rust Bridge", "test_insights.py"),
+    ("Gate 8: User Oracle Paths, Config JSON & SHA-256 Overrides", "test_oracle_config.py"),
+    ("Gate 9: Upstream MCP Aggregation (stdio, TCP, Streamable HTTP)", "test_upstream.py"),
 ]
 
 

@@ -3,6 +3,8 @@
 #pragma once
 
 #include "../common/pe_info.h"
+#include "../common/json.h"
+#include <map>
 #include <string>
 #include <vector>
 
@@ -27,10 +29,24 @@ struct Oracle {
     std::string profile_version;
     bool checksum_matched = false;
     bool is_latest_checksum = false;
+    bool hash_overridden = false;
     bool pinned = false;
 
     bool IsV1() const { return dialect == Dialect::V1 || dialect == Dialect::HV1; }
     bool IsH() const { return dialect == Dialect::HV1 || dialect == Dialect::HV2; }
+};
+
+struct HashOverride {
+    std::string sha256;       // normalized lowercase 64-hex
+    std::string version;      // optional user version label
+    std::string upstream_url; // optional URL/note
+};
+
+struct ConfigExtras {
+    std::string rust_ahk;
+    std::string rust_ahk_tcp;
+    std::string rust_ahk_token;
+    json::Value upstreams; // `upstreams` (or `mcpServers` alias) object: {name: spec}
 };
 
 struct ProfileEntry {
@@ -55,8 +71,35 @@ struct RequiresSpec {
 class OracleRouter {
 public:
     void LoadProfiles(const std::wstring &profiles_dir);
+    void ReloadProfiles();
+    void LoadEnvOverrides();
     void DiscoverDefaults(const std::wstring &hub_dir);
+    void RediscoverDefaults();
+
+    bool LoadConfigFile(const std::wstring &config_path, ConfigExtras *extras,
+                        std::string &out_err, bool strict = false);
+    bool SaveConfigFile(const std::wstring &config_path, const std::string &rust_ahk_override,
+                        std::string &out_err) const;
+
     void AddOverride(const std::string &name, const std::wstring &path);
+    bool SetOraclePath(const std::string &name, const std::wstring &raw_path, std::string &out_err);
+    bool ClearOraclePath(const std::string &name);
+    void ClearAllOraclePaths();
+
+    bool SetHashOverride(const std::string &name, const std::string &sha256,
+                         const std::string &version, const std::string &upstream_url,
+                         std::string &out_err);
+    bool ClearHashOverride(const std::string &name);
+    void ClearAllHashOverrides();
+
+    void ReevaluateAll();
+    std::string ExpectedLatestSha256(const std::string &oracle_name, bool *out_overridden = nullptr) const;
+    const std::map<std::string, HashOverride> &HashOverrides() const { return hash_overrides_; }
+    const std::wstring &ProfilesDir() const { return profiles_dir_; }
+    const std::wstring &HubDir() const { return hub_dir_; }
+    const std::wstring &ConfigPath() const { return config_path_; }
+    void SetConfigPath(const std::wstring &p) { config_path_ = p; }
+    const std::vector<std::string> &ConfigWarnings() const { return config_warnings_; }
 
     bool Resolve(const std::string &name_or_path, Oracle &out, std::string &err) const;
     std::vector<Oracle> All() const { return oracles_; }
@@ -66,14 +109,21 @@ public:
     const ProfileEntry *FindLatestProfileForOracle(const std::string &oracle_name) const;
     const std::vector<ProfileEntry> &Profiles() const { return profiles_; }
 
+    static bool NormalizeSha256(const std::string &raw, std::string &out_lower);
+    static std::string CanonicalOracleName(const std::string &name);
     static RequiresSpec ParseRequires(const std::string &source);
     static Dialect InferDialectFromVersion(const std::string &ver, bool is_h_hint = false);
 
 private:
     void RegisterCandidate(const std::string &name, Dialect d, const std::wstring &path, bool pinned = false);
     void ApplyProfileMatch(Oracle &o) const;
+    std::wstring profiles_dir_;
+    std::wstring hub_dir_;
+    std::wstring config_path_;
     std::vector<ProfileEntry> profiles_;
     std::vector<Oracle> oracles_;
+    std::map<std::string, HashOverride> hash_overrides_;
+    std::vector<std::string> config_warnings_;
 };
 
 } // namespace hub

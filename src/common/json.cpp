@@ -475,6 +475,57 @@ void dump_into(const Value &v, std::string &out)
     }
 }
 
+void dump_pretty_into(const Value &v, std::string &out, int indent, int depth)
+{
+    switch (v.type)
+    {
+    case Value::Type::Null:
+    case Value::Type::Bool:
+    case Value::Type::Number:
+    case Value::Type::String:
+        dump_into(v, out);
+        break;
+    case Value::Type::Array:
+        if (v.items.empty())
+        {
+            out += "[]";
+            break;
+        }
+        out += "[\n";
+        for (size_t i = 0; i < v.items.size(); ++i)
+        {
+            out.append((size_t)((depth + 1) * indent), ' ');
+            dump_pretty_into(v.items[i], out, indent, depth + 1);
+            if (i + 1 < v.items.size())
+                out += ',';
+            out += '\n';
+        }
+        out.append((size_t)(depth * indent), ' ');
+        out += ']';
+        break;
+    case Value::Type::Object:
+        if (v.members.empty())
+        {
+            out += "{}";
+            break;
+        }
+        out += "{\n";
+        for (size_t i = 0; i < v.members.size(); ++i)
+        {
+            out.append((size_t)((depth + 1) * indent), ' ');
+            quote_into(v.members[i].first, out);
+            out += ": ";
+            dump_pretty_into(v.members[i].second, out, indent, depth + 1);
+            if (i + 1 < v.members.size())
+                out += ',';
+            out += '\n';
+        }
+        out.append((size_t)(depth * indent), ' ');
+        out += '}';
+        break;
+    }
+}
+
 } // namespace
 
 bool Parse(const std::string &text, Value &out)
@@ -530,6 +581,17 @@ std::string Dump(const Value &v)
     std::string out;
     out.reserve(512);
     dump_into(v, out);
+    return out;
+}
+
+std::string DumpPretty(const Value &v, int indent)
+{
+    if (indent < 0)
+        indent = 0;
+    std::string out;
+    out.reserve(512);
+    dump_pretty_into(v, out, indent, 0);
+    out += '\n';
     return out;
 }
 

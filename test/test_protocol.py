@@ -15,13 +15,22 @@ HUB = os.path.join(ROOT, "bin", "ahk-mcp-hub.exe")
 
 
 class HubClient:
-    def __init__(self, extra_args=None):
+    def __init__(self, extra_args=None, env=None):
         argv = [HUB] + (extra_args or [])
+        merged_env = None
+        if env is not None:
+            merged_env = os.environ.copy()
+            for k, v in env.items():
+                if v is None:
+                    merged_env.pop(k, None)
+                else:
+                    merged_env[k] = v
         self.proc = subprocess.Popen(
             argv,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            env=merged_env,
         )
         self.lines = queue.Queue()
         self.reader = threading.Thread(target=self._read, daemon=True)

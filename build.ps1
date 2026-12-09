@@ -63,6 +63,7 @@ $hubSrc = @(
     'src\hub\session.cpp',
     'src\hub\ghydra_client.cpp',
     'src\hub\rust_ahk_client.cpp',
+    'src\hub\upstream.cpp',
     'src\hub\tools.cpp'
 ) -join ' '
 

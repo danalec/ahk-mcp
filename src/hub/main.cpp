@@ -11,13 +11,36 @@
 #include "rust_ahk_client.h"
 #include "session.h"
 #include "tools.h"
+#include "upstream.h"
 
 #include <winsock2.h>
 #include <windows.h>
+#include <atomic>
 #include <cstring>
+#include <mutex>
 #include <string>
 
 namespace {
+
+std::wstring EnvW(const wchar_t *name)
+{
+    DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
+    if (!n)
+        return std::wstring();
+    std::wstring buf(n, L'\0');
+    DWORD got = GetEnvironmentVariableW(name, &buf[0], n);
+    if (got && got < n)
+        buf.resize(got);
+    else
+        buf.clear();
+    return buf;
+}
+
+bool FileExistsW(const std::wstring &p)
+{
+    DWORD attr = GetFileAttributesW(p.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+}
 
 std::wstring SelfExe()
 {
@@ -81,15 +104,38 @@ private:
     size_t len_ = 0;
 };
 
+std::mutex g_stdout_mu;
+
 void WriteLineStdout(const std::string &line)
 {
     HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
     if (!h || h == INVALID_HANDLE_VALUE)
         return;
     std::string out = line + "\n";
+    std::lock_guard<std::mutex> lock(g_stdout_mu);
     DWORD written = 0;
     WriteFile(h, out.data(), (DWORD)out.size(), &written, nullptr);
     FlushFileBuffers(h);
+}
+
+// Converts a `--upstream name=<value>` value into an upstream spec object.
+json::Value UpstreamSpecFromCli(const std::string &value)
+{
+    json::Value spec = json::Value::Object();
+    if (!value.empty() && value[0] == '{')
+    {
+        json::Value parsed;
+        if (json::Parse(value, parsed) && parsed.IsObject())
+            return parsed;
+    }
+    std::string low = enc::ToLowerAscii(value);
+    if (low.rfind("http://", 0) == 0 || low.rfind("https://", 0) == 0)
+        spec.Set("url", json::Value::String(value));
+    else if (low.rfind("tcp://", 0) == 0)
+        spec.Set("tcp", json::Value::String(value.substr(6)));
+    else
+        spec.Set("commandLine", json::Value::String(value));
+    return spec;
 }
 
 } // namespace
@@ -101,18 +147,81 @@ int wmain(int argc, wchar_t **argv)
 
     std::wstring hub_dir = DirOf(SelfExe());
     std::wstring profiles_dir = hub_dir + L"\\..\\profiles";
+    std::wstring config_path;
+    bool explicit_config = false;
     for (int i = 1; i + 1 < argc; ++i)
     {
-        if (std::wstring(argv[i]) == L"--profiles-dir")
+        std::wstring a = argv[i];
+        if (a == L"--profiles-dir")
             profiles_dir = argv[++i];
+        else if (a == L"--config")
+        {
+            config_path = argv[++i];
+            explicit_config = true;
+        }
+    }
+    if (!explicit_config)
+    {
+        std::wstring env_cfg = EnvW(L"AHK_MCP_CONFIG");
+        if (!env_cfg.empty())
+        {
+            config_path = env_cfg;
+            explicit_config = true;
+        }
+        else
+        {
+            std::wstring auto_cfg = hub_dir + L"\\..\\oracles.json";
+            if (FileExistsW(auto_cfg))
+                config_path = auto_cfg;
+        }
     }
 
     hub::OracleRouter router;
     router.LoadProfiles(profiles_dir);
+
+    hub::ConfigExtras cfg_extras;
+    if (!config_path.empty())
+    {
+        std::string cfg_err;
+        if (!router.LoadConfigFile(config_path, &cfg_extras, cfg_err, false))
+        {
+            router.SetConfigPath(config_path);
+        }
+    }
+    else
+    {
+        router.SetConfigPath(hub_dir + L"\\..\\oracles.json");
+    }
+
+    // Environment overrides take priority over config file
+    router.LoadEnvOverrides();
+
+    // CLI --hash flags take priority over config file & env, before DiscoverDefaults
+    for (int i = 1; i + 1 < argc; ++i)
+    {
+        if (std::wstring(argv[i]) == L"--hash")
+        {
+            std::wstring spec = argv[++i];
+            size_t eq = spec.find(L'=');
+            if (eq != std::wstring::npos && eq > 0)
+            {
+                std::string name = enc::WideToUtf8(spec.substr(0, eq));
+                std::string sha = enc::WideToUtf8(spec.substr(eq + 1));
+                std::string herr;
+                router.SetHashOverride(name, sha, "", "", herr);
+            }
+        }
+    }
+
     router.DiscoverDefaults(hub_dir);
+
     hub::GhydraClient ghydra;
     hub::RustAhkClient rust_ahk;
     rust_ahk.AutoDiscover(hub_dir);
+    if (!cfg_extras.rust_ahk_tcp.empty())
+        rust_ahk.ConfigureTcp(cfg_extras.rust_ahk_tcp, cfg_extras.rust_ahk_token);
+    else if (!cfg_extras.rust_ahk.empty())
+        rust_ahk.ConfigureStdio(enc::Utf8ToWide(cfg_extras.rust_ahk));
 
     std::string rust_tcp;
     std::string rust_token;
@@ -130,7 +239,7 @@ int wmain(int argc, wchar_t **argv)
                 router.AddOverride(name, path);
             }
         }
-        else if (a == L"--profiles-dir" && i + 1 < argc)
+        else if ((a == L"--profiles-dir" || a == L"--config" || a == L"--hash" || a == L"--upstream") && i + 1 < argc)
         {
             ++i;
         }
@@ -155,7 +264,66 @@ int wmain(int argc, wchar_t **argv)
         rust_ahk.ConfigureTcp(rust_tcp, rust_token);
 
     hub::SessionManager sessions(hub_dir, profiles_dir);
-    hub::ToolRegistry registry(router, sessions, &ghydra, &rust_ahk);
+
+    // Upstream MCP servers (aggregated as `<prefix>__<tool>`). AHK_MCP_HUB_DEPTH guards
+    // against recursive hub -> hub -> hub spawning.
+    int hub_depth = _wtoi(EnvW(L"AHK_MCP_HUB_DEPTH").c_str());
+    std::atomic<bool> client_ready{false};
+    hub::UpstreamManager upstreams;
+    upstreams.SetHubDepth(hub_depth);
+
+    hub::ToolRegistry registry(router, sessions, &ghydra, &rust_ahk, &upstreams);
+    {
+        std::vector<std::string> reserved;
+        json::Value tl = registry.ToolsList();
+        if (const json::Value *arr = tl.find("tools"))
+            for (const auto &t : arr->items)
+                if (const json::Value *n = t.find("name"))
+                    reserved.push_back(n->AsString());
+        upstreams.SetReservedNames(std::move(reserved));
+    }
+
+    const int kMaxHubDepth = 2;
+    std::vector<std::pair<std::string, json::Value>> cli_upstreams;
+    for (int i = 1; i + 1 < argc; ++i)
+    {
+        if (std::wstring(argv[i]) == L"--upstream")
+        {
+            std::string spec = enc::WideToUtf8(argv[++i]);
+            size_t eq = spec.find('=');
+            if (eq == std::string::npos || eq == 0)
+            {
+                upstreams.AddWarning("invalid --upstream (expected name=<command|http(s)://url|tcp://host:port|{json}>): " + spec);
+                continue;
+            }
+            cli_upstreams.emplace_back(spec.substr(0, eq), UpstreamSpecFromCli(spec.substr(eq + 1)));
+        }
+    }
+    bool has_upstreams = !cfg_extras.upstreams.IsNull() || !cli_upstreams.empty();
+    if (has_upstreams && hub_depth >= kMaxHubDepth)
+    {
+        upstreams.AddWarning("upstreams disabled: AHK_MCP_HUB_DEPTH=" + std::to_string(hub_depth) +
+                             " reached recursion limit " + std::to_string(kMaxHubDepth));
+    }
+    else if (has_upstreams)
+    {
+        std::vector<std::string> warns;
+        if (!cfg_extras.upstreams.IsNull())
+            upstreams.LoadFromJson(cfg_extras.upstreams, warns);
+        for (const auto &cu : cli_upstreams)
+        {
+            std::string err;
+            if (!upstreams.Add(cu.first, cu.second, false, err))
+                warns.push_back("upstream '" + cu.first + "': " + err);
+        }
+        for (const auto &w : warns)
+            upstreams.AddWarning(w);
+    }
+    upstreams.SetToolsChangedNotifier([&client_ready] {
+        if (client_ready.load())
+            WriteLineStdout("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}");
+    });
+    upstreams.StartAllAsync();
 
     BufferedStdinReader stdin_reader;
     for (;;)
@@ -177,11 +345,14 @@ int wmain(int argc, wchar_t **argv)
         bool has_id = false;
         std::string raw_id;
         json::ExtractRawId(line, has_id, raw_id);
-        if (!has_id)
-            continue; // Notifications MUST NOT produce any reply or execute tools.
-
         const json::Value *mv = req.find("method");
         std::string method = (mv && mv->IsString()) ? mv->AsString() : std::string();
+        if (!has_id)
+        {
+            // Notifications MUST NOT produce any reply or execute tools. tools/list_changed is
+            // only emitted after the host has fetched tools/list at least once (client_ready).
+            continue;
+        }
 
         std::string result_json;
         if (method == "initialize")
@@ -189,7 +360,9 @@ int wmain(int argc, wchar_t **argv)
             json::Value init = json::Value::Object();
             init.Set("protocolVersion", json::Value::String("2025-03-26"));
             json::Value caps = json::Value::Object();
-            caps.Set("tools", json::Value::Object());
+            json::Value tcaps = json::Value::Object();
+            tcaps.Set("listChanged", json::Value::Bool(true));
+            caps.Set("tools", std::move(tcaps));
             init.Set("capabilities", std::move(caps));
             json::Value si = json::Value::Object();
             si.Set("name", json::Value::String("ahk-mcp-injector"));
@@ -203,7 +376,12 @@ int wmain(int argc, wchar_t **argv)
         }
         else if (method == "tools/list")
         {
-            result_json = json::Dump(registry.ToolsList());
+            upstreams.WaitInitial(25000);
+            json::Value tl = registry.ToolsList();
+            if (json::Value *arr = tl.find_mut("tools"))
+                upstreams.AppendTools(*arr);
+            result_json = json::Dump(tl);
+            client_ready = true;
         }
         else if (method == "tools/call")
         {
@@ -211,9 +389,18 @@ int wmain(int argc, wchar_t **argv)
             const json::Value *tname = params ? params->find("name") : nullptr;
             const json::Value *targs = params ? params->find("arguments") : nullptr;
             json::Value empty_obj = json::Value::Object();
-            json::Value tool_res = registry.CallTool(
-                tname ? tname->AsString() : std::string(),
-                (targs && targs->IsObject()) ? *targs : empty_obj);
+            std::string tool_name = tname ? tname->AsString() : std::string();
+            const json::Value &tool_args = (targs && targs->IsObject()) ? *targs : empty_obj;
+
+            if (upstreams.IsUpstreamTool(tool_name))
+            {
+                // Forward verbatim: content / structuredContent / isError are the upstream's own.
+                result_json = json::Dump(upstreams.CallExposed(tool_name, tool_args));
+                WriteLineStdout("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":" + result_json + "}");
+                continue;
+            }
+
+            json::Value tool_res = registry.CallTool(tool_name, tool_args);
 
             json::Value content_item = json::Value::Object();
             content_item.Set("type", json::Value::String("text"));
@@ -236,5 +423,6 @@ int wmain(int argc, wchar_t **argv)
         WriteLineStdout("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":" + result_json + "}");
     }
 
+    upstreams.StopAll();
     return 0;
 }

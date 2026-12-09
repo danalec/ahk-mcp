@@ -179,8 +179,17 @@ def analyze_binary(label, path, meta=None):
         ptr_sz = 8 if is64 else 4
         stride = ptr_sz * 2
         pat = struct.pack("<Q" if is64 else "<I", bp_va)
-        tbl_off = data.find(pat)
-        if tbl_off != -1:
+        search_pos = 0
+        while True:
+            tbl_off = data.find(pat, search_pos)
+            if tbl_off == -1:
+                break
+            search_pos = tbl_off + 1
+            if tbl_off + stride > len(data):
+                continue
+            _, hit_fn_va = struct.unpack_from("<QQ" if is64 else "<II", data, tbl_off)
+            if not (img_base + t_va <= hit_fn_va < img_base + t_va + t_rs):
+                continue
             start = tbl_off
             while start >= stride:
                 prev_va = struct.unpack_from("<Q" if is64 else "<I", data, start - stride)[0]
@@ -189,13 +198,19 @@ def analyze_binary(label, path, meta=None):
                     break
                 start -= stride
             cur = start
+            cand_cmds = {}
             for _ in range(40):
+                if cur + stride > len(data):
+                    break
                 n_va, fn_va = struct.unpack_from("<QQ" if is64 else "<II", data, cur)
                 s = read_cstr(n_va)
                 if not s or not s.replace("_", "").isalnum():
                     break
-                cmds[s] = fn_va - img_base
+                cand_cmds[s] = fn_va - img_base
                 cur += stride
+            if "run" in cand_cmds and len(cand_cmds) >= 5:
+                cmds = cand_cmds
+                break
 
     rvas = {}
     if "run" in cmds:
@@ -375,13 +390,13 @@ def analyze_binary(label, path, meta=None):
     return prof
 
 
-def verify_paths(paths):
+def verify_paths(paths, profiles_dir=PROFILES_DIR):
     profiles = []
-    if os.path.isdir(PROFILES_DIR):
-        for fn in sorted(os.listdir(PROFILES_DIR)):
+    if os.path.isdir(profiles_dir):
+        for fn in sorted(os.listdir(profiles_dir)):
             if not fn.endswith(".json"):
                 continue
-            p = os.path.join(PROFILES_DIR, fn)
+            p = os.path.join(profiles_dir, fn)
             try:
                 with open(p, "r", encoding="utf-8") as f:
                     profiles.append((fn, json.load(f)))
@@ -408,8 +423,96 @@ def verify_paths(paths):
     return rc
 
 
+def normalize_sha256(raw):
+    s = raw.strip().lower()
+    if s.startswith("sha256:"):
+        s = s[7:].strip()
+    if len(s) != 64 or any(c not in "0123456789abcdef" for c in s):
+        return None
+    return s
+
+
+def apply_set_hashes(specs, profiles_dir):
+    if not os.path.isdir(profiles_dir):
+        print(f"MISSING PROFILES DIR: {profiles_dir}")
+        return 1
+    entries = []
+    for fn in sorted(os.listdir(profiles_dir)):
+        if not fn.endswith(".json"):
+            continue
+        p = os.path.join(profiles_dir, fn)
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            entries.append((fn, p, data))
+        except Exception:
+            pass
+
+    for spec in specs:
+        if "=" not in spec:
+            print(f"Invalid --set-hash spec (expected TARGET=SHA256): {spec}")
+            return 1
+        target, raw_hash = spec.split("=", 1)
+        target = target.strip()
+        sha = normalize_sha256(raw_hash)
+        if not sha:
+            print(f"Invalid SHA-256 hash for {target}: {raw_hash}")
+            return 1
+
+        chosen = None
+        for fn, p, data in entries:
+            stem = fn[:-5] if fn.endswith(".json") else fn
+            if target == fn or target == stem or data.get("name") == target:
+                chosen = (fn, p, data)
+                break
+        if not chosen:
+            tlow = target.lower()
+            for fn, p, data in entries:
+                if data.get("oracle", "").lower() == tlow and data.get("isLatest"):
+                    chosen = (fn, p, data)
+                    break
+        if not chosen:
+            print(f"Profile target not found in {profiles_dir}: {target}")
+            return 1
+
+        fn, p, data = chosen
+        old_sha = data.get("sha256", "")
+        data["sha256"] = sha
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+        print(f"HASH  {fn} (oracle={data.get('oracle')}): {old_sha[:12]} -> {sha[:12]}")
+    return 0
+
+
+def demote_existing_latest(profiles_dir, oracle_name, keep_filename):
+    if not oracle_name or not os.path.isdir(profiles_dir):
+        return
+    olow = oracle_name.lower()
+    for fn in sorted(os.listdir(profiles_dir)):
+        if not fn.endswith(".json") or fn == keep_filename:
+            continue
+        p = os.path.join(profiles_dir, fn)
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if data.get("oracle", "").lower() == olow and data.get("isLatest"):
+                data["isLatest"] = False
+                with open(p, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2)
+                    f.write("\n")
+        except Exception:
+            pass
+
+
 def main():
     ap = argparse.ArgumentParser(description="Clean-room AutoHotkey PE checksum & RVA profiler")
+    ap.add_argument(
+        "--profiles-dir",
+        default=PROFILES_DIR,
+        metavar="PATH",
+        help="Target profiles directory (default: profiles/)",
+    )
     ap.add_argument(
         "--binary",
         action="append",
@@ -424,12 +527,41 @@ def main():
         metavar="PATH",
         help="Verify whether PATH matches an existing SHA-256 profile in profiles/",
     )
+    ap.add_argument(
+        "--set-hash",
+        action="append",
+        default=[],
+        metavar="TARGET=SHA256",
+        help="Swap sha256 in an existing profile JSON matched by profile name or oracle (isLatest=true)",
+    )
+    ap.add_argument("--oracle", default="", help="Metadata 'oracle' name when using --binary (e.g. v2, v2.1)")
+    ap.add_argument("--dialect", default="", help="Metadata 'dialect' when using --binary (e.g. v2, v2.1)")
+    ap.add_argument("--version", default="", help="Metadata 'version' label when using --binary")
+    ap.add_argument("--upstream-url", default="", help="Metadata 'upstreamUrl' when using --binary")
+    ap.add_argument("--latest", action="store_true", help="Mark generated --binary profile as isLatest=true")
     args = ap.parse_args()
 
-    if args.verify:
-        raise SystemExit(verify_paths(args.verify))
+    profiles_dir = os.path.abspath(args.profiles_dir)
 
-    os.makedirs(PROFILES_DIR, exist_ok=True)
+    if args.verify:
+        raise SystemExit(verify_paths(args.verify, profiles_dir))
+
+    if args.set_hash:
+        raise SystemExit(apply_set_hashes(args.set_hash, profiles_dir))
+
+    os.makedirs(profiles_dir, exist_ok=True)
+    meta_override = {}
+    if args.oracle:
+        meta_override["oracle"] = args.oracle
+    if args.dialect:
+        meta_override["dialect"] = args.dialect
+    if args.version:
+        meta_override["version"] = args.version
+    if args.upstream_url:
+        meta_override["upstreamUrl"] = args.upstream_url
+    if args.latest:
+        meta_override["isLatest"] = True
+
     if args.binary:
         targets = []
         for spec in args.binary:
@@ -456,10 +588,14 @@ def main():
         if not os.path.isfile(path):
             print(f"SKIP  {label} (missing {path})")
             continue
-        prof = analyze_binary(label, path)
-        out_path = os.path.join(PROFILES_DIR, f"{label}.json")
+        prof = analyze_binary(label, path, meta=meta_override or None)
+        out_name = f"{label}.json"
+        if prof.get("isLatest") and prof.get("oracle"):
+            demote_existing_latest(profiles_dir, prof["oracle"], out_name)
+        out_path = os.path.join(profiles_dir, out_name)
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump(prof, f, indent=2)
+            f.write("\n")
         r = prof["rvas"]
         print(
             f"OK    {label}: oracle={prof['oracle']} ver={prof['version']} latest={prof['isLatest']} "

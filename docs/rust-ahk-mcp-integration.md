@@ -16,7 +16,7 @@
                          v                              v
 +----------------------------------------+   +----------------------------------------+
 | ahk-mcp-hub.exe (ahk-mcp-injector)     |   | ahk.exe (Rust clean-room AHK)          |
-| - 37 tools (check/run/DBGp/trace/VEH)  |<->| - 5 tools (check/run/surface/v1/diff)  |
+| - 40 tools + upstream aggregator      |<->| - 5 tools (check/run/surface/v1/diff)  |
 | - Isolated Win32 Desktop + IAT Shield  |   | - Built-in MCP (--mcp / --serve)       |
 | - Direct RustAhkClient MCP bridge      |   | - Posture: AHK_MCP_DIALOGS/TIMEOUT     |
 +--------------------+-------------------+   +----------------------------------------+
@@ -43,11 +43,11 @@
 | Dimension | `ahk-mcp-injector` (`ahk-mcp-hub.exe`) | Rust `ahk` (`ahk --mcp` / `ahk --serve`) |
 |---|---|---|
 | **Stdio launch** | `ahk-mcp-hub.exe` (directly enters stdio MCP loop; **no `--mcp` flag**) | `ahk --mcp` (or `ahk --dialect=<d> --debug=127.0.0.1:<port> script.ahk` for DBGp) |
-| **CLI options** | `--oracle <name=path>`, `--profiles-dir <dir>`, `--ghydra-url <url>`, `--rust-ahk <exe>`, `--rust-ahk-tcp <host:port>`, `--rust-ahk-token <tok>` | `--mcp`, `--serve[=addr]` (default `127.0.0.1:7739`), `--dialect=<d>`, `--debug=<host:port>` / `/Debug=<host:port>`, `--auto-ok` |
+| **CLI options** | `--config <path>`, `--oracle <name=path>`, `--hash <name=sha256>`, `--upstream <name=spec>`, `--profiles-dir <dir>`, `--ghydra-url <url>`, `--rust-ahk <exe>`, `--rust-ahk-tcp <host:port>`, `--rust-ahk-token <tok>` | `--mcp`, `--serve[=addr]` (default `127.0.0.1:7739`), `--dialect=<d>`, `--debug=<host:port>` / `/Debug=<host:port>`, `--auto-ok` |
 | **Network transport** | Stdio MCP server; outbound WinHTTP client (`GhydraClient`), TCP/stdio MCP client (`RustAhkClient`), loopback `DbgpServer` | Optional TCP `--serve` (`AHK_MCP_TOKEN`), loopback DBGp TCP client (`--debug`), optional `AHK_REFERENCE_MCP` stdio MCP delegation |
 | **MCP `protocolVersion`** | `2025-03-26` | Negotiates client request against `2025-06-18`, `2025-03-26`, `2024-11-05` |
 | **JSON-RPC methods** | `initialize`, `ping`, `tools/list`, `tools/call` | `initialize`, `ping`, `tools/list`, `tools/call` |
-| **Exposed tools (count)** | **37**: routing (`version`, `check`, `run`, `probe_matrix`), DBGp debug/attach (`debug_*`, `breakpoint_*`, `stack_get`, `vars_get`, `var_set`), tracer/profiler (`trace_*`, `profile_get`), live inspect/memory/COM (`symbols_list`, `runtime_inspect`, `modules_list`, `memory_read`, `eval`, `call`), hardware watchpoints, diff & Rust bridge (`watchpoint_*`, `diff_trace`, `rust_ahk_surface`), GhydraMCP (`ghydra_*`) | **5**: `check`, `run` (supports `trace`, `trace_capacity`), `surface`, `v1`, `diff` |
+| **Exposed tools (count)** | **40 built-in** (+ aggregated `<prefix>__<tool>` upstream tools): routing & config (`version`, `oracle_config`, `check`, `run`, `probe_matrix`), upstream aggregation (`upstream_config`, `upstream_call`), DBGp debug/attach (`debug_*`, `breakpoint_*`, `stack_get`, `vars_get`, `var_set`), tracer/profiler (`trace_*`, `profile_get`), live inspect/memory/COM (`symbols_list`, `runtime_inspect`, `modules_list`, `memory_read`, `eval`, `call`), hardware watchpoints, diff & Rust bridge (`watchpoint_*`, `diff_trace`, `rust_ahk_surface`), GhydraMCP (`ghydra_*`) | **5**: `check`, `run` (supports `trace`, `trace_capacity`), `surface`, `v1`, `diff` |
 | **Dialect selector** | `interpreter`: `auto`, `v1`, `v1-x86`, `v2`, `v2-x86`, `v2.1`, `v2.1-x86`, `h-v1`, `h-v1-x86`, `h-v2`, `h-v2-x86`, `rust-v1`, `rust-v2`, `rust-v2.1`, `rust-h1`, `rust-h2`, `rust-ks`, `rust-ks20`, or exe path | `dialect`: `v1`, `v2`, `v2.1`, `h1`, `h2`, `ks`, `ks20` (optional; falls back to `#Requires` or `v2`) |
 | **Script input & rejected args** | Accepts `source` or `file`, plus optional `cwd`, `env`, `args`, `stdin`, `timeout_ms`, `trace`, `trace_capacity`, `win32_categories` | Accepts inline `source` (plus `dialect`, `args`, `trace`, `trace_capacity` on `run`); explicitly rejects `path`, `auto_ok`, and `timeout` with JSON-RPC `-32602` |
 | **Dialog & timeout posture** | Per-call `timeout_ms` + isolated Win32 desktop (`ahk-mcp-os` / `ahk-mcp-dbg`) + IAT dialog suppression (`MessageBox*`, `DialogBox*`, `TaskDialogIndirect`) | Process-wide server posture read once from `AHK_MCP_DIALOGS` (`wait` vs auto-dismiss) and `AHK_MCP_TIMEOUT` (default `10` s) |
@@ -57,8 +57,9 @@
 ### Key Gotchas When Calling Both Servers
 1. **Do not pass `path`, `auto_ok`, or `timeout` to Rust `ahk`**: `crates/ahk-cli/src/mcp.rs` records those three keys in `taken_away` and fails the call with JSON-RPC error `-32602` (`Invalid params`) so callers cannot silently override server posture. When running files from disk across both servers, read the file content in the client/host and pass inline `source` to both.
 2. **`interpreter` vs. `dialect`**: `ahk-mcp-injector` names targets via `interpreter` (`"v1"`, `"v2"`, `"v2.1"`, `"h-v2"`, etc.), whereas Rust `ahk` uses `dialect` (`"v1"`, `"v2"`, `"v2.1"`, `"ks"`, `"ks20"`).
-3. **Zero `--mcp` flag on `ahk-mcp-hub.exe`**: `ahk-mcp-hub.exe` is exclusively an MCP server and expects `--oracle`, `--profiles-dir`, `--ghydra-url`, `--rust-ahk`, `--rust-ahk-tcp`, or `--rust-ahk-token` only.
+3. **Zero `--mcp` flag on `ahk-mcp-hub.exe`**: `ahk-mcp-hub.exe` is exclusively an MCP server and expects `--config`, `--oracle`, `--hash`, `--upstream`, `--profiles-dir`, `--ghydra-url`, `--rust-ahk`, `--rust-ahk-tcp`, or `--rust-ahk-token` only.
 4. **Solving Rust `ahk`'s `v1` modal-dialog limit**: As noted in `../ahk/docs/mcp.md`, Rust `ahk`'s built-in `v1` tool opens a real desktop dialog if a v1 script invokes `MsgBox`. Routing the vanilla reference run through `ahk-mcp-injector` runs unmodified AutoHotkey inside an isolated Win32 desktop with synchronous IAT dialog capture (`dialogs` array in `run` result).
+5. **Rust `ahk` as a generic upstream**: besides the dedicated `RustAhkClient` bridge (`rust-v2` interpreters, `diff_trace`, `probe_matrix`), Rust `ahk` can also be aggregated verbatim with `{"upstreams": {"ahkrs": {"command": "...\\ahk.exe", "args": ["--mcp"]}}}` (or `{"tcp": "127.0.0.1:7739", "token": "..."}` for `--serve`), exposing `ahkrs__check`, `ahkrs__run`, `ahkrs__surface`, `ahkrs__v1`, `ahkrs__diff` through a single host connection.
 
 ---
 

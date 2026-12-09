@@ -224,12 +224,21 @@ void RunTier2Scanner(BYTE *base, TargetLayout &out)
         if (bp_str)
         {
             uintptr_t target_va = (uintptr_t)bp_str;
-            const BYTE *tbl_hit = FindBytes(rdata_begin, rdata_size, &target_va, sizeof(target_va));
-            if (!tbl_hit)
-                tbl_hit = FindBytes(base, out.image_size, &target_va, sizeof(target_va));
-            if (tbl_hit)
+            const size_t stride = sizeof(void *) * 2;
+            const BYTE *scan_cur = base;
+            const BYTE *scan_end = base + out.image_size;
+            while (scan_cur < scan_end)
             {
-                const size_t stride = sizeof(void *) * 2;
+                const BYTE *tbl_hit = FindBytes(scan_cur, (size_t)(scan_end - scan_cur), &target_va, sizeof(target_va));
+                if (!tbl_hit)
+                    break;
+                scan_cur = tbl_hit + 1;
+                if (tbl_hit + stride > scan_end)
+                    continue;
+                uintptr_t hit_fn = *(const uintptr_t *)(tbl_hit + sizeof(void *));
+                if (hit_fn < (uintptr_t)text_begin || hit_fn >= (uintptr_t)(text_begin + text_size))
+                    continue;
+
                 const BYTE *cur = tbl_hit;
                 while (cur >= base + stride)
                 {
@@ -240,8 +249,11 @@ void RunTier2Scanner(BYTE *base, TargetLayout &out)
                         break;
                     cur -= stride;
                 }
+                std::map<std::string, void *> cand;
                 for (int k = 0; k < 40; ++k)
                 {
+                    if (cur + (k + 1) * stride > scan_end)
+                        break;
                     uintptr_t n_ptr = *(const uintptr_t *)(cur + k * stride);
                     uintptr_t f_ptr = *(const uintptr_t *)(cur + k * stride + sizeof(void *));
                     if (n_ptr < (uintptr_t)base || n_ptr >= (uintptr_t)base + out.image_size)
@@ -249,7 +261,12 @@ void RunTier2Scanner(BYTE *base, TargetLayout &out)
                     const char *cname = (const char *)n_ptr;
                     if (!IsSimpleAsciiIdent(cname))
                         break;
-                    out.dbgp_commands[cname] = (void *)f_ptr;
+                    cand[cname] = (void *)f_ptr;
+                }
+                if (cand.find("run") != cand.end() && cand.size() >= 5)
+                {
+                    out.dbgp_commands = std::move(cand);
+                    break;
                 }
             }
         }
@@ -371,6 +388,37 @@ void RunTier2Scanner(BYTE *base, TargetLayout &out)
     }
 #else
     // x86 Tier-2 discovery
+    if (!out.addr_g_script)
+    {
+        auto it = out.dbgp_commands.find("stop");
+        if (it != out.dbgp_commands.end() && IsReadableRange(it->second, 48))
+        {
+            const BYTE *p = (const BYTE *)it->second;
+            for (int j = 0; j < 48; ++j)
+            {
+                if (p[j] == 0xB9)
+                {
+                    uintptr_t addr = *(const uintptr_t *)(p + j + 1);
+                    if (addr >= (uintptr_t)(text_begin + text_size) && addr < (uintptr_t)(base + out.image_size))
+                    {
+                        out.addr_g_script = (void *)addr;
+                        out.g_script_is_ptr = false;
+                        break;
+                    }
+                }
+                if (p[j] == 0x8B && p[j + 1] == 0x0D)
+                {
+                    uintptr_t addr = *(const uintptr_t *)(p + j + 2);
+                    if (addr >= (uintptr_t)(text_begin + text_size) && addr < (uintptr_t)(base + out.image_size))
+                    {
+                        out.addr_g_script = (void *)addr;
+                        out.g_script_is_ptr = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
     if (!out.fn_pre_exec_line)
     {
         std::map<uintptr_t, std::vector<const BYTE *>> sock_sites;

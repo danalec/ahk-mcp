@@ -96,3 +96,15 @@ Additional Win32 Job protections enabled by default:
 ```
 
 Inspect active effective policy and host telemetry at runtime via `version` -> `"security"`.
+
+---
+
+## 7. Memory-Only GUI & Zero-Popup Debugging (`suppress_dialogs`, `render_gui`, `gui_render`)
+
+- **`debug_launch` defaults**: `suppress_dialogs: true` and `render_gui: false` (decoupled from `headless: true`, so even `headless: false` sessions suppress `MsgBox`, `FileSelect`, and error dialogs into `dialogs` and build top-level `Gui` + child controls in memory without rendering them). Pass `render_gui: true` only when you want automatic desktop rendering on launch (note: `debug_attach` defaults to `render_gui: true` so attaching does not hide existing app windows).
+- **`gui_render` MCP tool (`list | inspect | show | hide | configure`)**:
+  - `list`: enumerates script windows (`visible`, `suppressedShow`, `rect`, `dialogs`) without drawing anything.
+  - `inspect`: reads child control classes, IDs, coordinates, and text directly from memory while the GUI remains hidden.
+  - `show` / `hide`: renders or hides a specific `hwnd` (or all tracked script GUIs) on demand via `ShowWindowAsync(..., SW_SHOWNOACTIVATE | SW_HIDE)` without focus stealing or cross-thread breakpoint deadlocks.
+  - `configure`: updates live `render_gui` and `suppress_dialogs` flags.
+- **Rust `ahk` (`--headless-gui` / `--render-gui`)**: under `--debug`, `LaunchRustDebug` passes `--headless-gui` (unless `render_gui: true`) and `--auto-ok` (when `suppress_dialogs: true`). Rust `ahk-box` keeps all `Gui` + `ToolTip` state in memory and suppresses `the_gui_error` popups during debugging.

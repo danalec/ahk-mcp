@@ -93,6 +93,8 @@ std::string BuiltinDomainTags(const std::string &name)
         name == "eval" || name == "call" || name == "symbols_list" ||
         name == "runtime_inspect" || name == "memory_read" || name == "modules_list")
         return "debug dbgp debugger breakpoint step pause stack variables evaluate inspect memory modules attach";
+    if (name == "gui_render")
+        return "gui window render popup dialog msgbox show hide headless";
     if (name == "artifact_query")
         return "artifact spill slice path search regex rag large output handle";
     if (name == "pipeline_run")

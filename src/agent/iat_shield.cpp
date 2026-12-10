@@ -4,7 +4,9 @@
 
 #include <commctrl.h>
 #include <tlhelp32.h>
+#include <atomic>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace iat_shield {
@@ -17,9 +19,14 @@ struct IatBackup {
 };
 
 std::mutex g_mu;
+std::mutex g_wnd_mu;
 std::vector<IatBackup> g_backups;
+std::vector<TrackedWindow> g_tracked_windows;
+std::unordered_map<HWND, std::wstring> g_cached_texts;
 bool g_installed = false;
-bool g_suppress_all = true;
+std::atomic<bool> g_suppress_all{true};
+std::atomic<bool> g_render_gui{false};
+thread_local int tls_in_render_override = 0;
 DialogCallback g_cb = nullptr;
 void *g_cb_ctx = nullptr;
 ExitCallback g_exit_cb = nullptr;
@@ -40,6 +47,14 @@ typedef INT_PTR(WINAPI *DialogBoxParamAFn)(HINSTANCE, LPCSTR, HWND, DLGPROC, LPA
 typedef INT_PTR(WINAPI *DialogBoxIndirectParamWFn)(HINSTANCE, LPCDLGTEMPLATEW, HWND, DLGPROC, LPARAM);
 typedef INT_PTR(WINAPI *DialogBoxIndirectParamAFn)(HINSTANCE, LPCDLGTEMPLATEA, HWND, DLGPROC, LPARAM);
 typedef HRESULT(WINAPI *TaskDialogIndirectFn)(const TASKDIALOGCONFIG *, int *, int *, BOOL *);
+typedef HWND(WINAPI *CreateWindowExWFn)(DWORD, LPCWSTR, LPCWSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+typedef HWND(WINAPI *CreateWindowExAFn)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+typedef BOOL(WINAPI *ShowWindowFn)(HWND, int);
+typedef BOOL(WINAPI *ShowWindowAsyncFn)(HWND, int);
+typedef BOOL(WINAPI *SetWindowPosFn)(HWND, HWND, int, int, int, int, UINT);
+typedef BOOL(WINAPI *SetWindowTextWFn)(HWND, LPCWSTR);
+typedef BOOL(WINAPI *SetWindowTextAFn)(HWND, LPCSTR);
+typedef BOOL(WINAPI *GetFileNameFn)(void *);
 
 MessageBoxWFn g_orig_MessageBoxW = nullptr;
 MessageBoxAFn g_orig_MessageBoxA = nullptr;
@@ -50,6 +65,87 @@ DialogBoxParamAFn g_orig_DialogBoxParamA = nullptr;
 DialogBoxIndirectParamWFn g_orig_DialogBoxIndirectParamW = nullptr;
 DialogBoxIndirectParamAFn g_orig_DialogBoxIndirectParamA = nullptr;
 TaskDialogIndirectFn g_orig_TaskDialogIndirect = nullptr;
+CreateWindowExWFn g_orig_CreateWindowExW = nullptr;
+CreateWindowExAFn g_orig_CreateWindowExA = nullptr;
+ShowWindowFn g_orig_ShowWindow = nullptr;
+ShowWindowAsyncFn g_orig_ShowWindowAsync = nullptr;
+SetWindowPosFn g_orig_SetWindowPos = nullptr;
+SetWindowTextWFn g_orig_SetWindowTextW = nullptr;
+SetWindowTextAFn g_orig_SetWindowTextA = nullptr;
+GetFileNameFn g_orig_GetOpenFileNameW = nullptr;
+GetFileNameFn g_orig_GetSaveFileNameW = nullptr;
+GetFileNameFn g_orig_GetOpenFileNameA = nullptr;
+GetFileNameFn g_orig_GetSaveFileNameA = nullptr;
+
+bool IsIgnoredSystemWindowClass(const wchar_t *cls)
+{
+    if (!cls || !*cls)
+        return true;
+    return _wcsicmp(cls, L"AutoHotkey") == 0 ||
+           _wcsicmp(cls, L"IME") == 0 ||
+           _wcsicmp(cls, L"MSCTFIME UI") == 0;
+}
+
+void RecordTrackedWindow(HWND hwnd, bool suppressed_show, int show_cmd, const wchar_t *hint_cls = nullptr,
+                         const wchar_t *hint_title = nullptr)
+{
+    if (!hwnd || !IsWindow(hwnd))
+        return;
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if (style & WS_CHILD)
+        return;
+
+    wchar_t cls_buf[128]{};
+    GetClassNameW(hwnd, cls_buf, _countof(cls_buf));
+    const wchar_t *cls = cls_buf[0] ? cls_buf : (hint_cls ? hint_cls : L"");
+    if (IsIgnoredSystemWindowClass(cls))
+        return;
+
+    wchar_t title_buf[512]{};
+    if (!GetWindowTextW(hwnd, title_buf, _countof(title_buf)) && hint_title)
+        wcsncpy_s(title_buf, hint_title, _TRUNCATE);
+
+    std::lock_guard<std::mutex> lock(g_wnd_mu);
+    for (auto &w : g_tracked_windows)
+    {
+        if (w.hwnd == hwnd)
+        {
+            w.cls = cls;
+            if (title_buf[0]) w.title = title_buf;
+            if (suppressed_show) w.suppressed_show = true;
+            if (show_cmd > 0) w.last_show_cmd = show_cmd;
+            return;
+        }
+    }
+    TrackedWindow tw;
+    tw.hwnd = hwnd;
+    tw.cls = cls;
+    tw.title = title_buf;
+    tw.suppressed_show = suppressed_show;
+    tw.last_show_cmd = show_cmd > 0 ? show_cmd : SW_SHOW;
+    g_tracked_windows.push_back(std::move(tw));
+}
+
+void ClearSuppressedFlag(HWND hwnd)
+{
+    std::lock_guard<std::mutex> lock(g_wnd_mu);
+    for (auto &w : g_tracked_windows)
+    {
+        if (w.hwnd == hwnd)
+        {
+            w.suppressed_show = false;
+            break;
+        }
+    }
+}
+
+void CacheWindowText(HWND hwnd, const std::wstring &txt)
+{
+    if (!hwnd)
+        return;
+    std::lock_guard<std::mutex> lock(g_wnd_mu);
+    g_cached_texts[hwnd] = txt;
+}
 
 std::wstring AcpToWide(const char *s)
 {
@@ -109,7 +205,7 @@ int WINAPI Hook_MessageBoxW(HWND hWnd, LPCWSTR lpText, LPCWSTR lpCaption, UINT u
     std::wstring msg = lpText ? lpText : L"";
     std::wstring title = lpCaption ? lpCaption : L"";
     bool is_interp = LooksLikeInterpreterMessage(msg);
-    if (is_interp || g_suppress_all)
+    if (is_interp || g_suppress_all.load(std::memory_order_relaxed))
     {
         int btn = ChooseMessageBoxButton(uType);
         EmitDialog(title, msg, is_interp, btn);
@@ -123,7 +219,7 @@ int WINAPI Hook_MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uTy
     std::wstring msg = AcpToWide(lpText);
     std::wstring title = AcpToWide(lpCaption);
     bool is_interp = LooksLikeInterpreterMessage(msg);
-    if (is_interp || g_suppress_all)
+    if (is_interp || g_suppress_all.load(std::memory_order_relaxed))
     {
         int btn = ChooseMessageBoxButton(uType);
         EmitDialog(title, msg, is_interp, btn);
@@ -137,7 +233,7 @@ int WINAPI Hook_MessageBoxExW(HWND hWnd, LPCWSTR lpText, LPCWSTR lpCaption, UINT
     std::wstring msg = lpText ? lpText : L"";
     std::wstring title = lpCaption ? lpCaption : L"";
     bool is_interp = LooksLikeInterpreterMessage(msg);
-    if (is_interp || g_suppress_all)
+    if (is_interp || g_suppress_all.load(std::memory_order_relaxed))
     {
         int btn = ChooseMessageBoxButton(uType);
         EmitDialog(title, msg, is_interp, btn);
@@ -151,7 +247,7 @@ int WINAPI Hook_MessageBoxExA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT u
     std::wstring msg = AcpToWide(lpText);
     std::wstring title = AcpToWide(lpCaption);
     bool is_interp = LooksLikeInterpreterMessage(msg);
-    if (is_interp || g_suppress_all)
+    if (is_interp || g_suppress_all.load(std::memory_order_relaxed))
     {
         int btn = ChooseMessageBoxButton(uType);
         EmitDialog(title, msg, is_interp, btn);
@@ -256,7 +352,7 @@ INT_PTR CALLBACK ProxyDlgProc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp)
         std::wstring title = ReadControlText(hDlg);
 
         bool is_interp = LooksLikeInterpreterMessage(scan.longest_text);
-        if (is_interp || g_suppress_all)
+        if (is_interp || g_suppress_all.load(std::memory_order_relaxed))
         {
             int btn = scan.best_btn_id ? scan.best_btn_id : (scan.fallback_btn_id ? scan.fallback_btn_id : IDCANCEL);
             EmitDialog(title, scan.longest_text, is_interp, btn);
@@ -337,7 +433,7 @@ HRESULT WINAPI Hook_TaskDialogIndirect(const TASKDIALOGCONFIG *pTaskConfig, int 
         }
         std::wstring title = pTaskConfig->pszWindowTitle ? pTaskConfig->pszWindowTitle : L"";
         bool is_interp = LooksLikeInterpreterMessage(msg);
-        if (is_interp || g_suppress_all)
+        if (is_interp || g_suppress_all.load(std::memory_order_relaxed))
         {
             int btn = IDOK;
             if (pTaskConfig->dwCommonButtons & TDCBF_YES_BUTTON)
@@ -377,6 +473,158 @@ void WINAPI Hook_ExitProcess(UINT uExitCode)
     if (g_orig_ExitProcess)
         g_orig_ExitProcess(uExitCode);
     TerminateProcess(GetCurrentProcess(), uExitCode);
+}
+
+HWND WINAPI Hook_CreateWindowExW(DWORD dwExStyle, LPCWSTR lpClassName, LPCWSTR lpWindowName,
+                                 DWORD dwStyle, int X, int Y, int nWidth, int nHeight,
+                                 HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, LPVOID lpParam)
+{
+    bool top_level = !(dwStyle & WS_CHILD);
+    bool orig_visible = (dwStyle & WS_VISIBLE) != 0;
+    if (top_level && orig_visible && !g_render_gui.load(std::memory_order_relaxed) &&
+        tls_in_render_override == 0)
+    {
+        dwStyle &= ~WS_VISIBLE;
+    }
+    HWND ret = g_orig_CreateWindowExW
+                   ? g_orig_CreateWindowExW(dwExStyle, lpClassName, lpWindowName, dwStyle,
+                                            X, Y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam)
+                   : nullptr;
+    if (ret)
+    {
+        if (lpWindowName)
+            CacheWindowText(ret, lpWindowName);
+        if (top_level)
+        {
+            const wchar_t *hint_cls = ((ULONG_PTR)lpClassName > 0xFFFFu) ? lpClassName : nullptr;
+            RecordTrackedWindow(ret, orig_visible && !g_render_gui.load(std::memory_order_relaxed) && tls_in_render_override == 0,
+                                SW_SHOW, hint_cls, lpWindowName);
+        }
+    }
+    return ret;
+}
+
+HWND WINAPI Hook_CreateWindowExA(DWORD dwExStyle, LPCSTR lpClassName, LPCSTR lpWindowName,
+                                 DWORD dwStyle, int X, int Y, int nWidth, int nHeight,
+                                 HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, LPVOID lpParam)
+{
+    bool top_level = !(dwStyle & WS_CHILD);
+    bool orig_visible = (dwStyle & WS_VISIBLE) != 0;
+    if (top_level && orig_visible && !g_render_gui.load(std::memory_order_relaxed) &&
+        tls_in_render_override == 0)
+    {
+        dwStyle &= ~WS_VISIBLE;
+    }
+    HWND ret = g_orig_CreateWindowExA
+                   ? g_orig_CreateWindowExA(dwExStyle, lpClassName, lpWindowName, dwStyle,
+                                            X, Y, nWidth, nHeight, hWndParent, hMenu, hInstance, lpParam)
+                   : nullptr;
+    if (ret)
+    {
+        std::wstring hint_title = AcpToWide(lpWindowName);
+        if (lpWindowName)
+            CacheWindowText(ret, hint_title);
+        if (top_level)
+        {
+            std::wstring hint_cls = ((ULONG_PTR)lpClassName > 0xFFFFu) ? AcpToWide(lpClassName) : std::wstring();
+            RecordTrackedWindow(ret, orig_visible && !g_render_gui.load(std::memory_order_relaxed) && tls_in_render_override == 0,
+                                SW_SHOW, hint_cls.empty() ? nullptr : hint_cls.c_str(),
+                                hint_title.empty() ? nullptr : hint_title.c_str());
+        }
+    }
+    return ret;
+}
+
+BOOL WINAPI Hook_ShowWindow(HWND hWnd, int nCmdShow)
+{
+    LONG_PTR style = hWnd ? GetWindowLongPtrW(hWnd, GWL_STYLE) : 0;
+    if (hWnd && !(style & WS_CHILD) && nCmdShow != SW_HIDE &&
+        !g_render_gui.load(std::memory_order_relaxed) && tls_in_render_override == 0)
+    {
+        RecordTrackedWindow(hWnd, true, nCmdShow);
+        return FALSE;
+    }
+    return g_orig_ShowWindow ? g_orig_ShowWindow(hWnd, nCmdShow) : FALSE;
+}
+
+BOOL WINAPI Hook_ShowWindowAsync(HWND hWnd, int nCmdShow)
+{
+    LONG_PTR style = hWnd ? GetWindowLongPtrW(hWnd, GWL_STYLE) : 0;
+    if (hWnd && !(style & WS_CHILD) && nCmdShow != SW_HIDE &&
+        !g_render_gui.load(std::memory_order_relaxed) && tls_in_render_override == 0)
+    {
+        RecordTrackedWindow(hWnd, true, nCmdShow);
+        return FALSE;
+    }
+    return g_orig_ShowWindowAsync ? g_orig_ShowWindowAsync(hWnd, nCmdShow) : FALSE;
+}
+
+BOOL WINAPI Hook_SetWindowPos(HWND hWnd, HWND hWndInsertAfter, int X, int Y, int cx, int cy, UINT uFlags)
+{
+    LONG_PTR style = hWnd ? GetWindowLongPtrW(hWnd, GWL_STYLE) : 0;
+    if (hWnd && !(style & WS_CHILD) && (uFlags & SWP_SHOWWINDOW) &&
+        !g_render_gui.load(std::memory_order_relaxed) && tls_in_render_override == 0)
+    {
+        RecordTrackedWindow(hWnd, true, SW_SHOW);
+        uFlags &= ~SWP_SHOWWINDOW;
+    }
+    return g_orig_SetWindowPos
+               ? g_orig_SetWindowPos(hWnd, hWndInsertAfter, X, Y, cx, cy, uFlags)
+               : FALSE;
+}
+
+BOOL WINAPI Hook_SetWindowTextW(HWND hWnd, LPCWSTR lpString)
+{
+    if (hWnd)
+        CacheWindowText(hWnd, lpString ? lpString : L"");
+    return g_orig_SetWindowTextW ? g_orig_SetWindowTextW(hWnd, lpString) : FALSE;
+}
+
+BOOL WINAPI Hook_SetWindowTextA(HWND hWnd, LPCSTR lpString)
+{
+    if (hWnd)
+        CacheWindowText(hWnd, AcpToWide(lpString));
+    return g_orig_SetWindowTextA ? g_orig_SetWindowTextA(hWnd, lpString) : FALSE;
+}
+
+BOOL WINAPI Hook_GetOpenFileNameW(void *ofn)
+{
+    if (g_suppress_all.load(std::memory_order_relaxed))
+    {
+        EmitDialog(L"FileSelect", L"[FileSelect suppressed]", false, IDCANCEL);
+        return FALSE;
+    }
+    return g_orig_GetOpenFileNameW ? g_orig_GetOpenFileNameW(ofn) : FALSE;
+}
+
+BOOL WINAPI Hook_GetSaveFileNameW(void *ofn)
+{
+    if (g_suppress_all.load(std::memory_order_relaxed))
+    {
+        EmitDialog(L"FileSave", L"[FileSave suppressed]", false, IDCANCEL);
+        return FALSE;
+    }
+    return g_orig_GetSaveFileNameW ? g_orig_GetSaveFileNameW(ofn) : FALSE;
+}
+
+BOOL WINAPI Hook_GetOpenFileNameA(void *ofn)
+{
+    if (g_suppress_all.load(std::memory_order_relaxed))
+    {
+        EmitDialog(L"FileSelect", L"[FileSelect suppressed]", false, IDCANCEL);
+        return FALSE;
+    }
+    return g_orig_GetOpenFileNameA ? g_orig_GetOpenFileNameA(ofn) : FALSE;
+}
+
+BOOL WINAPI Hook_GetSaveFileNameA(void *ofn)
+{
+    if (g_suppress_all.load(std::memory_order_relaxed))
+    {
+        EmitDialog(L"FileSave", L"[FileSave suppressed]", false, IDCANCEL);
+        return FALSE;
+    }
+    return g_orig_GetSaveFileNameA ? g_orig_GetSaveFileNameA(ofn) : FALSE;
 }
 
 void __cdecl Hook_CrtExit(int status)
@@ -436,11 +684,12 @@ void PatchModuleIat(HMODULE mod)
         const char *dll = (const char *)(base + imp->Name);
         bool is_user32 = _stricmp(dll, "user32.dll") == 0;
         bool is_comctl = _stricmp(dll, "comctl32.dll") == 0;
+        bool is_comdlg = _stricmp(dll, "comdlg32.dll") == 0;
         bool is_kernel32 = _stricmp(dll, "kernel32.dll") == 0;
         bool is_crt = (_strnicmp(dll, "api-ms-win-crt-runtime-", 23) == 0 ||
                        _strnicmp(dll, "ucrtbase", 8) == 0 ||
                        _strnicmp(dll, "msvcr", 5) == 0);
-        if (!is_user32 && !is_comctl && !is_kernel32 && !is_crt)
+        if (!is_user32 && !is_comctl && !is_comdlg && !is_kernel32 && !is_crt)
             continue;
 
         auto *oft = (IMAGE_THUNK_DATA *)(base + (imp->OriginalFirstThunk ? imp->OriginalFirstThunk : imp->FirstThunk));
@@ -471,11 +720,36 @@ void PatchModuleIat(HMODULE mod)
                     PatchSlot(slot, (void *)&Hook_DialogBoxIndirectParamW, (void **)&g_orig_DialogBoxIndirectParamW);
                 else if (strcmp(fn, "DialogBoxIndirectParamA") == 0)
                     PatchSlot(slot, (void *)&Hook_DialogBoxIndirectParamA, (void **)&g_orig_DialogBoxIndirectParamA);
+                else if (strcmp(fn, "CreateWindowExW") == 0)
+                    PatchSlot(slot, (void *)&Hook_CreateWindowExW, (void **)&g_orig_CreateWindowExW);
+                else if (strcmp(fn, "CreateWindowExA") == 0)
+                    PatchSlot(slot, (void *)&Hook_CreateWindowExA, (void **)&g_orig_CreateWindowExA);
+                else if (strcmp(fn, "ShowWindow") == 0)
+                    PatchSlot(slot, (void *)&Hook_ShowWindow, (void **)&g_orig_ShowWindow);
+                else if (strcmp(fn, "ShowWindowAsync") == 0)
+                    PatchSlot(slot, (void *)&Hook_ShowWindowAsync, (void **)&g_orig_ShowWindowAsync);
+                else if (strcmp(fn, "SetWindowPos") == 0)
+                    PatchSlot(slot, (void *)&Hook_SetWindowPos, (void **)&g_orig_SetWindowPos);
+                else if (strcmp(fn, "SetWindowTextW") == 0)
+                    PatchSlot(slot, (void *)&Hook_SetWindowTextW, (void **)&g_orig_SetWindowTextW);
+                else if (strcmp(fn, "SetWindowTextA") == 0)
+                    PatchSlot(slot, (void *)&Hook_SetWindowTextA, (void **)&g_orig_SetWindowTextA);
             }
             else if (is_comctl)
             {
                 if (strcmp(fn, "TaskDialogIndirect") == 0)
                     PatchSlot(slot, (void *)&Hook_TaskDialogIndirect, (void **)&g_orig_TaskDialogIndirect);
+            }
+            else if (is_comdlg)
+            {
+                if (strcmp(fn, "GetOpenFileNameW") == 0)
+                    PatchSlot(slot, (void *)&Hook_GetOpenFileNameW, (void **)&g_orig_GetOpenFileNameW);
+                else if (strcmp(fn, "GetSaveFileNameW") == 0)
+                    PatchSlot(slot, (void *)&Hook_GetSaveFileNameW, (void **)&g_orig_GetSaveFileNameW);
+                else if (strcmp(fn, "GetOpenFileNameA") == 0)
+                    PatchSlot(slot, (void *)&Hook_GetOpenFileNameA, (void **)&g_orig_GetOpenFileNameA);
+                else if (strcmp(fn, "GetSaveFileNameA") == 0)
+                    PatchSlot(slot, (void *)&Hook_GetSaveFileNameA, (void **)&g_orig_GetSaveFileNameA);
             }
             else if (is_kernel32)
             {
@@ -516,11 +790,12 @@ bool LooksLikeInterpreterMessage(const std::wstring &message)
     return false;
 }
 
-bool Install(bool suppress_all_dialogs, DialogCallback cb, void *ctx,
+bool Install(bool suppress_all_dialogs, bool render_gui, DialogCallback cb, void *ctx,
              ExitCallback exit_cb, void *exit_ctx)
 {
     std::lock_guard<std::mutex> lock(g_mu);
-    g_suppress_all = suppress_all_dialogs;
+    g_suppress_all.store(suppress_all_dialogs, std::memory_order_relaxed);
+    g_render_gui.store(render_gui, std::memory_order_relaxed);
     g_cb = cb;
     g_cb_ctx = ctx;
     g_exit_cb = exit_cb;
@@ -571,6 +846,11 @@ void Uninstall()
         }
     }
     g_backups.clear();
+    {
+        std::lock_guard<std::mutex> wlock(g_wnd_mu);
+        g_tracked_windows.clear();
+        g_cached_texts.clear();
+    }
     g_installed = false;
     g_cb = nullptr;
     g_cb_ctx = nullptr;
@@ -580,8 +860,114 @@ void Uninstall()
 
 void SetSuppressAll(bool suppress_all)
 {
-    std::lock_guard<std::mutex> lock(g_mu);
-    g_suppress_all = suppress_all;
+    g_suppress_all.store(suppress_all, std::memory_order_relaxed);
+}
+
+bool GetSuppressAll()
+{
+    return g_suppress_all.load(std::memory_order_relaxed);
+}
+
+void SetRenderGui(bool render_gui)
+{
+    g_render_gui.store(render_gui, std::memory_order_relaxed);
+}
+
+bool GetRenderGui()
+{
+    return g_render_gui.load(std::memory_order_relaxed);
+}
+
+bool WasShowSuppressed(HWND hwnd)
+{
+    if (!hwnd)
+        return false;
+    std::lock_guard<std::mutex> lock(g_wnd_mu);
+    for (const auto &w : g_tracked_windows)
+    {
+        if (w.hwnd == hwnd)
+            return w.suppressed_show;
+    }
+    return false;
+}
+
+bool GetCachedWindowText(HWND hwnd, std::wstring &out)
+{
+    out.clear();
+    if (!hwnd)
+        return false;
+    std::lock_guard<std::mutex> lock(g_wnd_mu);
+    auto it = g_cached_texts.find(hwnd);
+    if (it == g_cached_texts.end())
+        return false;
+    out = it->second;
+    return true;
+}
+
+std::vector<TrackedWindow> SnapshotTrackedWindows()
+{
+    std::lock_guard<std::mutex> lock(g_wnd_mu);
+    std::vector<TrackedWindow> out;
+    out.reserve(g_tracked_windows.size());
+    for (const auto &w : g_tracked_windows)
+    {
+        if (w.hwnd && IsWindow(w.hwnd))
+            out.push_back(w);
+    }
+    return out;
+}
+
+namespace {
+struct RenderOverrideGuard {
+    RenderOverrideGuard() { ++tls_in_render_override; }
+    ~RenderOverrideGuard() { --tls_in_render_override; }
+};
+} // namespace
+
+bool RenderWindow(HWND hwnd, bool visible)
+{
+    std::vector<HWND> targets;
+    if (hwnd)
+    {
+        if (!IsWindow(hwnd))
+            return false;
+        targets.push_back(hwnd);
+    }
+    else
+    {
+        std::lock_guard<std::mutex> lock(g_wnd_mu);
+        for (const auto &w : g_tracked_windows)
+        {
+            if (w.hwnd && IsWindow(w.hwnd))
+                targets.push_back(w.hwnd);
+        }
+    }
+    if (targets.empty())
+        return false;
+
+    RenderOverrideGuard guard;
+    ShowWindowAsyncFn sw_async = g_orig_ShowWindowAsync;
+    if (!sw_async)
+    {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        if (u32)
+            sw_async = (ShowWindowAsyncFn)GetProcAddress(u32, "ShowWindowAsync");
+    }
+    ShowWindowFn sw_sync = g_orig_ShowWindow ? g_orig_ShowWindow : &ShowWindow;
+
+    bool any = false;
+    for (HWND h : targets)
+    {
+        int cmd = visible ? SW_SHOWNOACTIVATE : SW_HIDE;
+        BOOL ok = sw_async ? sw_async(h, cmd) : sw_sync(h, cmd);
+        if (ok || IsWindow(h))
+        {
+            any = true;
+            if (visible)
+                ClearSuppressedFlag(h);
+        }
+    }
+    return any;
 }
 
 } // namespace iat_shield

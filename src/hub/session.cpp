@@ -205,6 +205,9 @@ json::Value DebugSession::SnapshotSummary() const
     s.Set("version", json::Value::String(oracle.pe.file_version));
     s.Set("bits", json::Value::Int(oracle.pe.bits));
     s.Set("state", json::Value::String(state));
+    s.Set("headless", json::Value::Bool(headless));
+    s.Set("suppressDialogs", json::Value::Bool(suppress_dialogs));
+    s.Set("renderGui", json::Value::Bool(render_gui));
     if (!stop_reason.empty())
         s.Set("reason", json::Value::String(stop_reason));
     s.Set("script", json::Value::String(enc::WideToUtf8(script_path)));
@@ -375,6 +378,7 @@ OneShotResult SessionManager::RunOneShot(const Oracle &oracle, const OneShotRequ
     spec.Set("cwd", json::Value::String(req.cwd));
     spec.Set("desktop", json::Value::String(enc::WideToUtf8(desk.name())));
     spec.Set("suppressAllDialogs", json::Value::Bool(true));
+    spec.Set("renderGui", json::Value::Bool(req.render_gui));
     spec.Set("validateOnly", json::Value::Bool(req.is_check));
     spec.Set("traceEnabled", json::Value::Bool(req.trace));
     spec.Set("traceCapacity", json::Value::Int((int64_t)req.trace_capacity));
@@ -698,6 +702,8 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
     sess->id = "dbg-" + std::to_string((long)dseq);
     sess->oracle = oracle;
     sess->headless = req.headless;
+    sess->suppress_dialogs = req.suppress_dialogs;
+    sess->render_gui = req.render_gui;
 
     if (!req.file.empty())
     {
@@ -822,7 +828,8 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
     spec.Set("cmdLine", json::Value::String(enc::WideToUtf8(cmd)));
     spec.Set("cwd", json::Value::String(req.cwd));
     spec.Set("desktop", json::Value::String(req.headless ? enc::WideToUtf8(sess->desk.name()) : std::string()));
-    spec.Set("suppressAllDialogs", json::Value::Bool(req.headless));
+    spec.Set("suppressAllDialogs", json::Value::Bool(req.suppress_dialogs));
+    spec.Set("renderGui", json::Value::Bool(req.render_gui));
     spec.Set("validateOnly", json::Value::Bool(false));
     spec.Set("traceEnabled", json::Value::Bool(req.trace_enabled));
     spec.Set("traceCapacity", json::Value::Int((int64_t)req.trace_capacity));
@@ -1088,6 +1095,8 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
     sess->oracle.pe.file_version = "rust-ahk";
     sess->oracle.pe.bits = 64;
     sess->headless = req.headless;
+    sess->suppress_dialogs = req.suppress_dialogs;
+    sess->render_gui = req.render_gui;
 
     if (!req.file.empty())
     {
@@ -1172,8 +1181,9 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
 
     std::wstring cmd = L"\"" + rust_exe + L"\" --dialect=" + enc::Utf8ToWide(dialect) +
                        L" --debug=127.0.0.1:" + std::to_wstring((unsigned)dbg_port);
-    if (req.headless)
+    if (req.suppress_dialogs)
         cmd += L" --auto-ok";
+    cmd += req.render_gui ? L" --render-gui" : L" --headless-gui";
     cmd += L" \"" + sess->script_path + L"\"";
     for (const std::string &a : req.args)
     {
@@ -1394,6 +1404,8 @@ bool SessionManager::AttachDebug(const DebugAttachRequest &req,
     sess->id = "dbg-" + std::to_string((long)dseq);
     sess->attached = true;
     sess->headless = false;
+    sess->suppress_dialogs = req.suppress_dialogs;
+    sess->render_gui = req.render_gui;
     sess->pid = req.pid;
     sess->target_proc = proc;
     sess->stop_wait_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -1449,6 +1461,7 @@ bool SessionManager::AttachDebug(const DebugAttachRequest &req,
     spec.Set("mode", json::Value::String("attach"));
     spec.Set("pid", json::Value::Int((int64_t)req.pid));
     spec.Set("suppressAllDialogs", json::Value::Bool(req.suppress_dialogs));
+    spec.Set("renderGui", json::Value::Bool(req.render_gui));
     spec.Set("validateOnly", json::Value::Bool(false));
     spec.Set("traceEnabled", json::Value::Bool(req.trace_enabled));
     spec.Set("traceCapacity", json::Value::Int((int64_t)req.trace_capacity));

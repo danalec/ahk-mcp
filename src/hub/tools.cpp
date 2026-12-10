@@ -322,6 +322,7 @@ json::Value ToolRegistry::AllToolsList() const
         json::Value wc = Prop("array", "Opt-in Win32/COM/DllCall categories to capture with trace: file | window | registry | dll | process | com | all | none");
         wc.Set("items", Prop("string", "Category name"));
         props.Set("win32_categories", std::move(wc));
+        props.Set("render_gui", Prop("boolean", "Render script GUI windows on the target desktop instead of keeping them in memory (default false)"));
         list.Push(MakeTool("run", "Execute an AutoHotkey script in an isolated desktop with synchronous dialog capture.", std::move(props), {}));
     }
     {
@@ -335,7 +336,9 @@ json::Value ToolRegistry::AllToolsList() const
         props.Set("cwd", Prop("string", "Optional working directory"));
         props.Set("env", Prop("object", "Optional environment variable overrides"));
         props.Set("stop_on_entry", Prop("boolean", "Pause before executing line 1 (default true)"));
-        props.Set("headless", Prop("boolean", "Run on isolated desktop and suppress dialogs (default true)"));
+        props.Set("headless", Prop("boolean", "Run on isolated desktop (default true)"));
+        props.Set("suppress_dialogs", Prop("boolean", "Capture and suppress MsgBox, FileSelect, and error dialogs in memory (default true)"));
+        props.Set("render_gui", Prop("boolean", "Render script GUIs on screen immediately; when false (default), GUIs stay in memory until gui_render(action='show')"));
         props.Set("trace", Prop("boolean", "Enable in-memory trace ring buffer"));
         list.Push(MakeTool("debug_launch", "Launch an AutoHotkey script under an unmodified oracle in live debug mode.", std::move(props), {}));
     }
@@ -455,6 +458,7 @@ json::Value ToolRegistry::AllToolsList() const
         props.Set("trace", Prop("boolean", "Enable execution tracer on attach (default false)"));
         props.Set("trace_capacity", Prop("integer", "Optional ring buffer size (power of 2)"));
         props.Set("suppress_dialogs", Prop("boolean", "Enable IAT dialog shield on attached target (default true)"));
+        props.Set("render_gui", Prop("boolean", "Keep existing GUI windows rendered on attach (default true; false suppresses subsequent shows)"));
         list.Push(MakeTool("debug_attach", "Attach non-invasively to a running AutoHotkey process and open an interactive debug session.", std::move(props), {"pid"}));
     }
     {
@@ -473,6 +477,15 @@ json::Value ToolRegistry::AllToolsList() const
         props.Set("session_id", Prop("string", "Debug session ID"));
         props.Set("aspect", Prop("string", "Aspect to inspect: all | threads | hotkeys | timers | messages | guis | key_history | list_lines | dialogs"));
         list.Push(MakeTool("runtime_inspect", "Inspect live AutoHotkey runtime state (OS/AHK threads, GUIs, timers, list-lines, messages, dialogs).", std::move(props), {"session_id"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("session_id", Prop("string", "Debug session ID"));
+        props.Set("action", Prop("string", "Action: list (default) | inspect (with child controls) | show | hide | configure"));
+        props.Set("hwnd", Prop("string", "Optional target window handle (hex string e.g. '0x1234' or integer); omitted targets all tracked script GUIs"));
+        props.Set("render_gui", Prop("boolean", "For action='configure': enable or disable automatic GUI rendering"));
+        props.Set("suppress_dialogs", Prop("boolean", "For action='configure': enable or disable dialog/popup capture"));
+        list.Push(MakeTool("gui_render", "Inspect in-memory script GUIs/controls without showing windows, or render/hide a GUI on demand during debugging.", std::move(props), {"session_id"}));
     }
     {
         json::Value props = json::Value::Object();
@@ -1348,6 +1361,8 @@ json::Value ToolRegistry::ToolRun(const json::Value &args)
     if (envv && envv->IsObject()) req.env = *envv;
     if (tov && tov->IsNumber() && tov->AsInt64(0) > 0) req.timeout_ms = (DWORD)tov->AsInt64(60000);
     if (trv && trv->IsBool()) req.trace = trv->AsBool(false);
+    if (const json::Value *rgv = args.find("render_gui"))
+        if (rgv->IsBool()) req.render_gui = rgv->AsBool(false);
     req.win32_categories_mask = ParseWin32MaskArg(args.find("win32_categories"));
     if (req.win32_categories_mask != 0)
         req.trace = true;
@@ -1464,6 +1479,10 @@ json::Value ToolRegistry::ToolDebugLaunch(const json::Value &args)
     if (envv && envv->IsObject()) req.env = *envv;
     if (sev && sev->IsBool()) req.stop_on_entry = sev->AsBool(true);
     if (hdv && hdv->IsBool()) req.headless = hdv->AsBool(true);
+    if (const json::Value *sdv = args.find("suppress_dialogs"))
+        if (sdv->IsBool()) req.suppress_dialogs = sdv->AsBool(true);
+    if (const json::Value *rgv = args.find("render_gui"))
+        if (rgv->IsBool()) req.render_gui = rgv->AsBool(false);
     if (trv && trv->IsBool()) req.trace_enabled = trv->AsBool(false);
 
     std::string interp = (iv && iv->IsString() && !iv->AsString().empty()) ? iv->AsString() : "auto";
@@ -1999,6 +2018,8 @@ json::Value ToolRegistry::ToolDebugAttach(const json::Value &args)
         req.trace_capacity = (uint32_t)args.find("trace_capacity")->AsInt64(0);
     if (args.find("suppress_dialogs"))
         req.suppress_dialogs = args.find("suppress_dialogs")->AsBool(true);
+    if (args.find("render_gui"))
+        req.render_gui = args.find("render_gui")->AsBool(true);
 
     std::shared_ptr<DebugSession> sess;
     std::string err;
@@ -2080,6 +2101,66 @@ json::Value ToolRegistry::ToolRuntimeInspect(const json::Value &args)
     json::Value reply;
     if (!s->PayloadRpc(cmd, reply, 5000))
         return ErrJson("payload did not answer runtime_inspect");
+    return reply;
+}
+
+json::Value ToolRegistry::ToolGuiRender(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    std::string action = args.find("action") ? enc::ToLowerAscii(args.find("action")->AsString()) : "list";
+    if (action.empty())
+        action = "list";
+    if (action != "list" && action != "inspect" && action != "show" && action != "hide" && action != "configure")
+        return ErrJson("invalid action '" + action + "': expected list | inspect | show | hide | configure");
+
+    if (s->pipe_srv == INVALID_HANDLE_VALUE)
+    {
+        json::Value out = json::Value::Object();
+        out.Set("ok", json::Value::Bool(true));
+        out.Set("sessionId", json::Value::String(s->id));
+        out.Set("interpreter", json::Value::String(s->oracle.name));
+        out.Set("action", json::Value::String(action));
+        {
+            std::lock_guard<std::mutex> lock(s->mu);
+            out.Set("headless", json::Value::Bool(s->headless));
+            out.Set("renderGui", json::Value::Bool(s->render_gui));
+            out.Set("suppressDialogs", json::Value::Bool(s->suppress_dialogs));
+            json::Value dlgs = json::Value::Array();
+            dlgs.items = s->dialogs;
+            out.Set("dialogs", std::move(dlgs));
+        }
+        out.Set("windows", json::Value::Array());
+        out.Set("note", json::Value::String("Rust debug session keeps GUI state in memory when render_gui=false; live ShowWindow toggle applies to injected vanilla sessions."));
+        return out;
+    }
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("gui_render"));
+    cmd.Set("action", json::Value::String(action));
+    if (const json::Value *hv = args.find("hwnd"))
+        cmd.Set("hwnd", *hv);
+    if (const json::Value *rv = args.find("render_gui"))
+        if (rv->IsBool())
+            cmd.Set("renderGui", *rv);
+    if (const json::Value *sdv = args.find("suppress_dialogs"))
+        if (sdv->IsBool())
+            cmd.Set("suppressDialogs", *sdv);
+
+    json::Value reply;
+    if (!s->PayloadRpc(cmd, reply, 5000))
+        return ErrJson("payload did not answer gui_render");
+
+    if (action == "configure")
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        if (const json::Value *rv = reply.find("renderGui"))
+            s->render_gui = rv->AsBool(s->render_gui);
+        if (const json::Value *sdv = reply.find("suppressDialogs"))
+            s->suppress_dialogs = sdv->AsBool(s->suppress_dialogs);
+    }
     return reply;
 }
 
@@ -2901,6 +2982,7 @@ json::Value ToolRegistry::CallTool(const std::string &name, const json::Value &a
     if (name == "debug_detach") return ToolDebugDetach(args);
     if (name == "symbols_list") return ToolSymbolsList(args);
     if (name == "runtime_inspect") return ToolRuntimeInspect(args);
+    if (name == "gui_render") return ToolGuiRender(args);
     if (name == "eval") return ToolEval(args);
     if (name == "call") return ToolCall(args);
     if (name == "watchpoint_set") return ToolWatchpointSet(args);

@@ -31,6 +31,7 @@ struct OneShotRequest {
     bool trace = false;
     uint32_t trace_capacity = 0;
     uint32_t win32_categories_mask = 0;
+    bool render_gui = false;
 };
 
 struct OneShotResult {
@@ -65,6 +66,8 @@ struct DebugLaunchRequest {
     json::Value env;
     bool stop_on_entry = true;
     bool headless = true;
+    bool suppress_dialogs = true;
+    bool render_gui = false;
     bool trace_enabled = false;
     uint32_t trace_capacity = 0;
 };
@@ -73,6 +76,7 @@ struct DebugAttachRequest {
     DWORD pid = 0;
     bool pause_on_attach = true;
     bool suppress_dialogs = true;
+    bool render_gui = true;
     bool trace_enabled = false;
     uint32_t trace_capacity = 0;
 };
@@ -84,6 +88,8 @@ struct DebugSession {
     std::wstring script_path;
     bool temp_script = false;
     bool headless = true;
+    bool suppress_dialogs = true;
+    bool render_gui = false;
     bool attached = false;
 
     isolation::ScopedDesktop desk;

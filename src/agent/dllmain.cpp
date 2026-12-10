@@ -252,6 +252,65 @@ json::Value HandleCommand(const json::Value &req)
         resp.Set("ok", json::Value::Bool(true));
         return resp;
     }
+    if (cmd == "gui_render")
+    {
+        std::string action = req.find("action") ? enc::ToLowerAscii(req.find("action")->AsString()) : "list";
+        if (action.empty())
+            action = "list";
+        HWND target_hwnd = nullptr;
+        if (const json::Value *hv = req.find("hwnd"))
+        {
+            if (hv->IsNumber())
+                target_hwnd = (HWND)(uintptr_t)hv->AsInt64(0);
+            else if (hv->IsString() && !hv->AsString().empty())
+                target_hwnd = (HWND)(uintptr_t)strtoull(hv->AsString().c_str(), nullptr, 0);
+        }
+
+        std::vector<json::Value> dlgs;
+        {
+            std::lock_guard<std::mutex> lock(g_dialogs_mu);
+            dlgs = g_dialogs;
+        }
+
+        json::Value data = json::Value::Object();
+        if (action == "configure")
+        {
+            if (const json::Value *rv = req.find("renderGui"))
+            {
+                bool rg = rv->AsBool(false);
+                g_cfg.render_gui = rg ? 1u : 0u;
+                iat_shield::SetRenderGui(rg);
+            }
+            if (const json::Value *sv = req.find("suppressDialogs"))
+            {
+                bool sd = sv->AsBool(true);
+                g_cfg.suppress_all_dialogs = sd ? 1u : 0u;
+                iat_shield::SetSuppressAll(sd);
+            }
+            data = inspector::InspectGuiWindows(target_hwnd, false, dlgs);
+        }
+        else if (action == "show" || action == "hide")
+        {
+            bool vis = (action == "show");
+            bool rendered = iat_shield::RenderWindow(target_hwnd, vis);
+            data = inspector::InspectGuiWindows(target_hwnd, false, dlgs);
+            data.Set("rendered", json::Value::Bool(rendered));
+            data.Set("requestedVisible", json::Value::Bool(vis));
+        }
+        else if (action == "inspect")
+        {
+            data = inspector::InspectGuiWindows(target_hwnd, true, dlgs);
+        }
+        else
+        {
+            data = inspector::InspectGuiWindows(target_hwnd, false, dlgs);
+        }
+        data.Set("action", json::Value::String(action));
+        data.Set("type", json::Value::String("reply"));
+        if (const json::Value *id_v = req.find("id"))
+            data.Set("id", *id_v);
+        return data;
+    }
     if (cmd == "trace_control")
     {
         bool enabled = req.find("enabled") ? req.find("enabled")->AsBool(true) : true;
@@ -528,6 +587,7 @@ __declspec(dllexport) int __stdcall Start(const ipc::InjectConfig *cfg)
     if (g_cfg.install_hooks)
     {
         iat_shield::Install(g_cfg.suppress_all_dialogs != 0,
+                            g_cfg.render_gui != 0,
                             OnDialogEvent, nullptr,
                             OnProcessExit, nullptr);
         discovery::Initialize(g_cfg.profiles_dir, g_pe_info, g_layout, g_caps);

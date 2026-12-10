@@ -36,6 +36,11 @@ json::Value InspectRuntime(const discovery::TargetLayout &layout,
                            const std::string &aspect,
                            const std::vector<json::Value> &dialogs);
 
+// Lists script GUI windows and optionally enumerates child controls from memory without rendering.
+json::Value InspectGuiWindows(HWND filter_hwnd,
+                              bool include_controls,
+                              const std::vector<json::Value> &dialogs);
+
 // Resolves a callable function IDispatch* (UserFunc / BuiltInFunc) by name.
 IDispatch *FindCallableByName(const discovery::TargetLayout &layout, const std::string &name);
 

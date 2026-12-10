@@ -6,7 +6,7 @@ In-memory MCP debugger, flight recorder, profiler, hardware watchpoint, crash te
 - **`bin/ahk-mcp.exe` (x64)**: MCP JSON-RPC 2.0 stdio server and **upstream MCP aggregator** (`--upstream` / `upstreams` / `upstream_config`: stdio, Streamable HTTP, TCP), **context & orchestration layer** (`--tool-profile full|compact`, `ToolIndex` BM25 + optional WinHTTP semantic rerank via `tool_search`/`tool_call`, LRU RAM `ArtifactStore` + `--max-inline-bytes`/`--artifacts-dir` via `artifact_query`, and parallel `DagExecutor` via `pipeline_run` + config `pipelines` presets), multi-oracle router (`auto`, `v1`, `v1-x86`, `v2`, `v2.1`, `v2.1-x86`, `h-v1`, `h-v2`, `rust-v1`, `rust-v2`, `rust-v2.1`, `rust-h1`, `rust-h2`, plus `--config` / `AHK_MCP_CONFIG` / `oracles.json`, `--oracle` / `AHK_MCP_ORACLE_*`, `--hash` / `AHK_MCP_HASH_*`, and live `oracle_config`), isolated Win32 Desktop + Job Object supervisor, embedded loopback `127.0.0.1:0` DBGp server (supporting both vanilla AHK and Rust `ahk --debug`), diff-trace & matrix comparator (`diff_trace`, `probe_matrix`), optional WinHTTP GhydraMCP REST client (`--ghydra-url` / `GHYDRA_MCP_URL` / auto-discovery `127.0.0.1:8192..8207`), and built-in `RustAhkClient` MCP bridge (`--rust-ahk` / `--rust-ahk-tcp` / `rust_ahk_surface`).
 - **`bin/ahk-mcp-launch-x64.exe` & `bin/ahk-mcp-launch-x86.exe`**: Architecture-matched launchers & live-process attachers spawning suspended targets or opening running AutoHotkey PIDs and injecting the matching payload DLL.
 - **`bin/ahk-mcp-agent-x64.dll` & `bin/ahk-mcp-agent-x86.dll`**: Clean-room in-process payload providing:
-  - Synchronous IAT dialog suppression & CRT/kernel exit trace flush (`MessageBox*`, `DialogBox*`, `TaskDialogIndirect`, `ExitProcess`, `exit`, `_exit`)
+  - Synchronous IAT dialog suppression, memory-only GUI interception (`CreateWindowEx*`/`ShowWindow*`/`SetWindowPos`/`GetOpenFileName*`/`GetSaveFileName*`) with on-demand `gui_render`, & CRT/kernel exit trace flush (`MessageBox*`, `DialogBox*`, `TaskDialogIndirect`, `ExitProcess`, `exit`, `_exit`)
   - 3-tier memory discovery (SHA-256 JSON profile in `profiles/` -> `.rdata`/`.text` XRef scanner -> capability bitmap)
   - Clean-room x64 & x86 instruction-length decoder & inline prologue hooks on `Debugger::PreExecLine` and x64 `PreThrow` (SPSC ring flight recorder, `call_enter`/`call_leave` edges, exclusive + inclusive `callHotspots` QPC profiler, conditional/hit-count/logpoint rules)
   - Opt-in Enter+Exit Win32/COM/`DllCall` boundary IAT tracing (`file`, `window`, `registry`, `dll`, `process`, `com`) capturing `ret`, `lastError` (`A_LastError`-preserving), and `durationUs`
@@ -130,17 +130,17 @@ Copy [`oracles.example.json`](./oracles.example.json) to `oracles.json` (gitigno
 }
 ```
 
-### Exposed MCP Tools (44 built-in + upstream tools)
+### Exposed MCP Tools (45 built-in + upstream tools)
 
 | Category | Tools |
 |---|---|
-| Routing, Config & Validation | `version`, `oracle_config`, `check`, `run`, `probe_matrix` |
+| Routing, Config & Validation | `version`, `oracle_config`, `check`, `run` (`render_gui?`), `probe_matrix` |
 | Context RAG, Artifacts & DAG | `tool_search`, `tool_call`, `artifact_query`, `pipeline_run` |
 | Upstream MCP Aggregation | `upstream_config`, `upstream_call`, plus every aggregated `<prefix>__<tool>` |
-| DBGp Debug Control | `debug_launch`, `debug_attach`, `debug_detach`, `debug_terminate`, `debug_sessions`, `debug_continue`, `debug_pause`, `debug_step` |
+| DBGp Debug Control | `debug_launch` (`suppress_dialogs?`, `render_gui?`), `debug_attach`, `debug_detach`, `debug_terminate`, `debug_sessions`, `debug_continue`, `debug_pause`, `debug_step` |
 | Breakpoints & Stack | `breakpoint_set` (line, exception, `condition`, `hit_condition`/`hit_value`, `log_message`), `breakpoint_list`, `breakpoint_remove`, `breakpoint_update`, `stack_get`, `vars_get`, `var_set` |
 | Flight Recorder & Profiler | `trace_control` (`win32_categories`: `file|window|registry|dll|process|com`, `trace_calls`), `trace_read`, `profile_get` (`hotspots` + `callHotspots`) |
-| Runtime Inspection, Memory & Eval | `symbols_list`, `runtime_inspect`, `modules_list`, `memory_read`, `eval`, `call` |
+| Runtime Inspection, Memory & Eval | `symbols_list`, `runtime_inspect`, `gui_render`, `modules_list`, `memory_read`, `eval`, `call` |
 | Hardware Watchpoints & Diff | `watchpoint_set`, `watchpoint_remove`, `diff_trace`, `rust_ahk_surface` |
 | Optional GhydraMCP Bridge | `ghydra_status`, `ghydra_decompile`, `ghydra_xrefs`, `ghydra_sync_crash`, `ghydra_discover_profile` |
 
@@ -162,3 +162,4 @@ Test suites:
 - `test/test_artifacts.py` — Ephemeral RAM `ArtifactStore` spilling (`--max-inline-bytes`, `compact` default 12 KiB), `artifact_query` (`list`, `stats`, `path`, `slice`, `search` BM25 + regex), `inline: true` bypass, LRU `maxTotalBytes` eviction, and cross-process `--artifacts-dir` persistence
 - `test/test_dag.py` — Declarative `pipeline_run` pre-flight cycle/ref/recursion validation with zero side effects, typed object interpolation (`run` crashReport -> `ghydra_sync_crash`), `when` conditionals, `on_error` (`fail`|`continue`), parallel speedup across independent upstreams, per-`session_id` DBGp serialization, `return_nodes` + `select` projection, `save_artifacts`, and config `pipelines` presets
 - `test/test_security_3lite.py` — Gate 13: Security 3-Lite elastic RAM policy (`auto`, `50%`, `4G`, `unlimited`), `--lock-config` mutation blocking, secret environment variable sanitization (`v2.1` + `rust-v2.1`), `--rust-ahk-sha256` pinning, `--low-integrity` desktop containment, and `--token-file` + Rust `--serve` token scrubbing
+- `test/test_headless_gui.py` — Gate 14: Memory-only GUI & zero-popup debugging across vanilla `v2.1` and Rust `rust-v2.1` (`suppress_dialogs=true` + `render_gui=false` decoupled from `headless`), `gui_render` (`list`, `inspect` child controls in memory, `show`, `hide`, `configure`), throw/error popup suppression, and `compact` `tool_search` discovery

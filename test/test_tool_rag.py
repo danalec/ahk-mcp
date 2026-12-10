@@ -90,12 +90,12 @@ def main():
     }
 
     try:
-        # 1. --tool-profile full exposes all 44 built-in tools
+        # 1. --tool-profile full exposes all 45 built-in tools
         c_full = AggClient(["--config", empty_cfg, "--tool-profile", "full"])
         try:
             names, _ = c_full.tool_names()
-            check("--tool-profile full exposes >= 42 built-ins (44)",
-                  len(names) == 44 and {"tool_search", "tool_call", "artifact_query", "pipeline_run"}.issubset(names),
+            check("--tool-profile full exposes >= 42 built-ins (45)",
+                  len(names) == 45 and {"tool_search", "tool_call", "artifact_query", "pipeline_run", "gui_render"}.issubset(names),
                   f"count={len(names)}")
         finally:
             c_full.close()

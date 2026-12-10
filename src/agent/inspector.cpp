@@ -1,6 +1,7 @@
 // In-process runtime & symbol inspector and main-thread safepoint dispatcher.
 
 #include "inspector.h"
+#include "iat_shield.h"
 #include "trampoline.h"
 #include "../common/encoding.h"
 
@@ -139,15 +140,24 @@ BOOL CALLBACK EnumThreadWndCb(HWND hwnd, LPARAM lParam)
     if (ctx->guis)
     {
         wchar_t title[512]{};
+        std::wstring title_w;
         if (ctx->tid == GetCurrentThreadId())
         {
             GetWindowTextW(hwnd, title, _countof(title));
+            title_w = title;
         }
         else
         {
             DWORD_PTR len = 0;
-            SendMessageTimeoutW(hwnd, WM_GETTEXT, (WPARAM)_countof(title), (LPARAM)title,
-                                SMTO_ABORTIFHUNG | SMTO_BLOCK, 40, &len);
+            if (SendMessageTimeoutW(hwnd, WM_GETTEXT, (WPARAM)_countof(title), (LPARAM)title,
+                                    SMTO_ABORTIFHUNG | SMTO_BLOCK, 20, &len))
+            {
+                title_w = title;
+            }
+            else
+            {
+                iat_shield::GetCachedWindowText(hwnd, title_w);
+            }
         }
         RECT rc{};
         GetWindowRect(hwnd, &rc);
@@ -158,8 +168,9 @@ BOOL CALLBACK EnumThreadWndCb(HWND hwnd, LPARAM lParam)
         w.Set("hwnd", json::Value::String(hex_hwnd));
         w.Set("tid", json::Value::Int((int64_t)ctx->tid));
         w.Set("class", json::Value::String(enc::WideToUtf8(cls)));
-        w.Set("title", json::Value::String(enc::WideToUtf8(title)));
+        w.Set("title", json::Value::String(enc::WideToUtf8(title_w)));
         w.Set("visible", json::Value::Bool(IsWindowVisible(hwnd) != FALSE));
+        w.Set("suppressedShow", json::Value::Bool(iat_shield::WasShowSuppressed(hwnd)));
         w.Set("enabled", json::Value::Bool(IsWindowEnabled(hwnd) != FALSE));
         w.Set("isMainWindow", json::Value::Bool(is_main));
         json::Value r = json::Value::Object();
@@ -838,6 +849,113 @@ json::Value InspectRuntime(const discovery::TargetLayout &layout,
         out.Set("dialogs", std::move(dlgs));
     }
 
+    return out;
+}
+
+struct EnumChildCtrlCtx {
+    DWORD owner_tid = 0;
+    std::vector<json::Value> *controls = nullptr;
+};
+
+BOOL CALLBACK EnumChildCtrlCb(HWND child, LPARAM lParam)
+{
+    auto *cctx = (EnumChildCtrlCtx *)lParam;
+    if (!cctx || !cctx->controls)
+        return FALSE;
+
+    wchar_t cls[128]{};
+    GetClassNameW(child, cls, _countof(cls));
+
+    wchar_t text[1024]{};
+    std::wstring text_w;
+    if (cctx->owner_tid == GetCurrentThreadId())
+    {
+        GetWindowTextW(child, text, _countof(text));
+        text_w = text;
+    }
+    else
+    {
+        DWORD_PTR copied = 0;
+        if (SendMessageTimeoutW(child, WM_GETTEXT, (WPARAM)_countof(text), (LPARAM)text,
+                                SMTO_ABORTIFHUNG | SMTO_BLOCK, 20, &copied))
+        {
+            text_w = text;
+        }
+        else
+        {
+            iat_shield::GetCachedWindowText(child, text_w);
+        }
+    }
+
+    RECT rc{};
+    GetWindowRect(child, &rc);
+
+    char hex_hwnd[32];
+    snprintf(hex_hwnd, sizeof(hex_hwnd), "0x%llX", (unsigned long long)(uintptr_t)child);
+
+    json::Value ctrl = json::Value::Object();
+    ctrl.Set("hwnd", json::Value::String(hex_hwnd));
+    ctrl.Set("ctrlId", json::Value::Int((int64_t)GetDlgCtrlID(child)));
+    ctrl.Set("class", json::Value::String(enc::WideToUtf8(cls)));
+    ctrl.Set("text", json::Value::String(enc::WideToUtf8(text_w)));
+    ctrl.Set("visible", json::Value::Bool(IsWindowVisible(child) != FALSE));
+    ctrl.Set("enabled", json::Value::Bool(IsWindowEnabled(child) != FALSE));
+    json::Value r = json::Value::Object();
+    r.Set("left", json::Value::Int(rc.left));
+    r.Set("top", json::Value::Int(rc.top));
+    r.Set("right", json::Value::Int(rc.right));
+    r.Set("bottom", json::Value::Int(rc.bottom));
+    ctrl.Set("rect", std::move(r));
+    cctx->controls->push_back(std::move(ctrl));
+    return TRUE;
+}
+
+json::Value InspectGuiWindows(HWND filter_hwnd,
+                              bool include_controls,
+                              const std::vector<json::Value> &dialogs)
+{
+    EnumThreadCtx wctx;
+    std::vector<json::Value> guis_vec;
+    wctx.guis = &guis_vec;
+    EnumerateProcessWindows(wctx);
+
+    char filter_hex[32]{};
+    if (filter_hwnd)
+        snprintf(filter_hex, sizeof(filter_hex), "0x%llX", (unsigned long long)(uintptr_t)filter_hwnd);
+
+    json::Value windows = json::Value::Array();
+    for (auto &w : guis_vec)
+    {
+        const json::Value *hwv = w.find("hwnd");
+        std::string hw_str = hwv ? hwv->AsString() : std::string();
+        if (filter_hwnd && hw_str != filter_hex)
+            continue;
+        if (include_controls && !hw_str.empty())
+        {
+            HWND h = (HWND)(uintptr_t)strtoull(hw_str.c_str(), nullptr, 0);
+            DWORD tid = (DWORD)(w.find("tid") ? w.find("tid")->AsInt64(0) : 0);
+            std::vector<json::Value> ctrls_vec;
+            EnumChildCtrlCtx cctx;
+            cctx.owner_tid = tid;
+            cctx.controls = &ctrls_vec;
+            if (h && IsWindow(h))
+                EnumChildWindows(h, EnumChildCtrlCb, (LPARAM)&cctx);
+            json::Value ctrls = json::Value::Array();
+            ctrls.items = std::move(ctrls_vec);
+            w.Set("controls", std::move(ctrls));
+        }
+        windows.Push(std::move(w));
+    }
+
+    json::Value dlgs = json::Value::Array();
+    dlgs.items = dialogs;
+
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("renderGui", json::Value::Bool(iat_shield::GetRenderGui()));
+    out.Set("suppressDialogs", json::Value::Bool(iat_shield::GetSuppressAll()));
+    out.Set("windows", std::move(windows));
+    out.Set("dialogs", std::move(dlgs));
     return out;
 }
 

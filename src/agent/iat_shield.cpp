@@ -4,6 +4,7 @@
 
 #include <commctrl.h>
 #include <tlhelp32.h>
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <unordered_map>
@@ -52,6 +53,7 @@ typedef HWND(WINAPI *CreateWindowExAFn)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, 
 typedef BOOL(WINAPI *ShowWindowFn)(HWND, int);
 typedef BOOL(WINAPI *ShowWindowAsyncFn)(HWND, int);
 typedef BOOL(WINAPI *SetWindowPosFn)(HWND, HWND, int, int, int, int, UINT);
+typedef BOOL(WINAPI *DestroyWindowFn)(HWND);
 typedef BOOL(WINAPI *SetWindowTextWFn)(HWND, LPCWSTR);
 typedef BOOL(WINAPI *SetWindowTextAFn)(HWND, LPCSTR);
 typedef BOOL(WINAPI *GetFileNameFn)(void *);
@@ -70,6 +72,7 @@ CreateWindowExAFn g_orig_CreateWindowExA = nullptr;
 ShowWindowFn g_orig_ShowWindow = nullptr;
 ShowWindowAsyncFn g_orig_ShowWindowAsync = nullptr;
 SetWindowPosFn g_orig_SetWindowPos = nullptr;
+DestroyWindowFn g_orig_DestroyWindow = nullptr;
 SetWindowTextWFn g_orig_SetWindowTextW = nullptr;
 SetWindowTextAFn g_orig_SetWindowTextA = nullptr;
 GetFileNameFn g_orig_GetOpenFileNameW = nullptr;
@@ -84,6 +87,26 @@ bool IsIgnoredSystemWindowClass(const wchar_t *cls)
     return _wcsicmp(cls, L"AutoHotkey") == 0 ||
            _wcsicmp(cls, L"IME") == 0 ||
            _wcsicmp(cls, L"MSCTFIME UI") == 0;
+}
+
+void PruneDeadWindowsLocked(HWND also_remove = nullptr)
+{
+    g_tracked_windows.erase(
+        std::remove_if(g_tracked_windows.begin(), g_tracked_windows.end(),
+                       [also_remove](const TrackedWindow &w) {
+                           return !w.hwnd || w.hwnd == also_remove || !IsWindow(w.hwnd);
+                       }),
+        g_tracked_windows.end());
+
+    if (also_remove)
+        g_cached_texts.erase(also_remove);
+    for (auto it = g_cached_texts.begin(); it != g_cached_texts.end();)
+    {
+        if (!it->first || !IsWindow(it->first))
+            it = g_cached_texts.erase(it);
+        else
+            ++it;
+    }
 }
 
 void RecordTrackedWindow(HWND hwnd, bool suppressed_show, int show_cmd, const wchar_t *hint_cls = nullptr,
@@ -106,6 +129,7 @@ void RecordTrackedWindow(HWND hwnd, bool suppressed_show, int show_cmd, const wc
         wcsncpy_s(title_buf, hint_title, _TRUNCATE);
 
     std::lock_guard<std::mutex> lock(g_wnd_mu);
+    PruneDeadWindowsLocked();
     for (auto &w : g_tracked_windows)
     {
         if (w.hwnd == hwnd)
@@ -141,9 +165,11 @@ void ClearSuppressedFlag(HWND hwnd)
 
 void CacheWindowText(HWND hwnd, const std::wstring &txt)
 {
-    if (!hwnd)
+    if (!hwnd || !IsWindow(hwnd))
         return;
     std::lock_guard<std::mutex> lock(g_wnd_mu);
+    if (g_cached_texts.size() > 128)
+        PruneDeadWindowsLocked();
     g_cached_texts[hwnd] = txt;
 }
 
@@ -587,6 +613,17 @@ BOOL WINAPI Hook_SetWindowTextA(HWND hWnd, LPCSTR lpString)
     return g_orig_SetWindowTextA ? g_orig_SetWindowTextA(hWnd, lpString) : FALSE;
 }
 
+BOOL WINAPI Hook_DestroyWindow(HWND hWnd)
+{
+    BOOL ok = g_orig_DestroyWindow ? g_orig_DestroyWindow(hWnd) : DestroyWindow(hWnd);
+    if (ok || (hWnd && !IsWindow(hWnd)))
+    {
+        std::lock_guard<std::mutex> lock(g_wnd_mu);
+        PruneDeadWindowsLocked(hWnd);
+    }
+    return ok;
+}
+
 BOOL WINAPI Hook_GetOpenFileNameW(void *ofn)
 {
     if (g_suppress_all.load(std::memory_order_relaxed))
@@ -734,6 +771,8 @@ void PatchModuleIat(HMODULE mod)
                     PatchSlot(slot, (void *)&Hook_SetWindowTextW, (void **)&g_orig_SetWindowTextW);
                 else if (strcmp(fn, "SetWindowTextA") == 0)
                     PatchSlot(slot, (void *)&Hook_SetWindowTextA, (void **)&g_orig_SetWindowTextA);
+                else if (strcmp(fn, "DestroyWindow") == 0)
+                    PatchSlot(slot, (void *)&Hook_DestroyWindow, (void **)&g_orig_DestroyWindow);
             }
             else if (is_comctl)
             {
@@ -907,14 +946,8 @@ bool GetCachedWindowText(HWND hwnd, std::wstring &out)
 std::vector<TrackedWindow> SnapshotTrackedWindows()
 {
     std::lock_guard<std::mutex> lock(g_wnd_mu);
-    std::vector<TrackedWindow> out;
-    out.reserve(g_tracked_windows.size());
-    for (const auto &w : g_tracked_windows)
-    {
-        if (w.hwnd && IsWindow(w.hwnd))
-            out.push_back(w);
-    }
-    return out;
+    PruneDeadWindowsLocked();
+    return g_tracked_windows;
 }
 
 namespace {
@@ -936,11 +969,9 @@ bool RenderWindow(HWND hwnd, bool visible)
     else
     {
         std::lock_guard<std::mutex> lock(g_wnd_mu);
+        PruneDeadWindowsLocked();
         for (const auto &w : g_tracked_windows)
-        {
-            if (w.hwnd && IsWindow(w.hwnd))
-                targets.push_back(w.hwnd);
-        }
+            targets.push_back(w.hwnd);
     }
     if (targets.empty())
         return false;

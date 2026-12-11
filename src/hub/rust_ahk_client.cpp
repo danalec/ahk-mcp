@@ -14,31 +14,14 @@ namespace hub {
 
 namespace {
 
-bool FileExistsW(const std::wstring &p)
-{
-    DWORD attr = GetFileAttributesW(p.c_str());
-    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
-}
+using enc::EnvW;
+using enc::FileExistsW;
 
 std::wstring NormalizeFull(const std::wstring &p)
 {
     wchar_t buf[MAX_PATH * 4];
     DWORD n = GetFullPathNameW(p.c_str(), (DWORD)_countof(buf), buf, nullptr);
     return n ? std::wstring(buf, (size_t)n) : p;
-}
-
-std::wstring EnvW(const wchar_t *name)
-{
-    DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
-    if (!n)
-        return std::wstring();
-    std::wstring buf(n, L'\0');
-    DWORD got = GetEnvironmentVariableW(name, &buf[0], n);
-    if (got && got < n)
-        buf.resize(got);
-    else
-        buf.clear();
-    return buf;
 }
 
 } // namespace

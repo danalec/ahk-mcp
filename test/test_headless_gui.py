@@ -190,8 +190,87 @@ def main():
             check("Rust debug session finishes without popup and captures output",
                   rterm.get("ok") is True and "done=rust-mem" in rterm.get("output", ""),
                   repr(rterm))
+
+            # 3b. Live Rust ahk gui_render over DBGp (list / inspect / show / hide / configure)
+            live_src = (
+                'g := Gui(, "RustLiveGui")\n'
+                'g.Add("Edit", "w180", "rust-box-text")\n'
+                'g.Add("Button", "w80", "RustGo")\n'
+                'g.Show("w260 h140")\n'
+                'x := 1\n'
+            )
+            rdl2 = c.tool("debug_launch", {
+                "source": live_src,
+                "interpreter": "rust-v2",
+                "stop_on_entry": True,
+                "headless": True,
+                "suppress_dialogs": True,
+                "render_gui": False,
+            })
+            rsid2 = rdl2.get("sessionId", "")
+            c.tool("breakpoint_set", {"session_id": rsid2, "line": 5})
+            rcont = c.tool("debug_continue", {"session_id": rsid2, "wait_ms": 5000})
+            rgl = c.tool("gui_render", {"session_id": rsid2, "action": "list"})
+            rwins = [w for w in rgl.get("windows", []) if w.get("title") == "RustLiveGui"]
+            rhwnd = rwins[0].get("hwnd", "") if rwins else ""
+            check("Rust debug gui_render list reads hidden GUI in memory",
+                  rcont.get("ok") is True and rcont.get("state") == "paused"
+                  and rgl.get("ok") is True and len(rwins) == 1
+                  and rwins[0].get("visible") is False
+                  and rwins[0].get("shownInMemory") is True,
+                  repr((rcont, rgl)))
+
+            rgi = c.tool("gui_render", {"session_id": rsid2, "action": "inspect", "hwnd": rhwnd})
+            r_iwins = rgi.get("windows", [])
+            r_ctrls = r_iwins[0].get("controls", []) if r_iwins else []
+            r_texts = {ct.get("text", "") for ct in r_ctrls}
+            check("Rust debug gui_render inspect returns live child controls",
+                  rgi.get("ok") is True and len(r_iwins) == 1
+                  and "rust-box-text" in r_texts and "RustGo" in r_texts,
+                  repr(rgi))
+
+            rgs = c.tool("gui_render", {"session_id": rsid2, "action": "show", "hwnd": rhwnd})
+            r_shown = any(w.get("hwnd") == rhwnd and w.get("visible") is True for w in rgs.get("windows", []))
+            rgh = c.tool("gui_render", {"session_id": rsid2, "action": "hide", "hwnd": rhwnd})
+            r_hidden = any(w.get("hwnd") == rhwnd and w.get("visible") is False for w in rgh.get("windows", []))
+            rgc = c.tool("gui_render", {"session_id": rsid2, "action": "configure", "render_gui": True, "suppress_dialogs": False})
+            check("Rust debug gui_render show/hide/configure toggle live state",
+                  rgs.get("ok") is True and r_shown and rgs.get("toggledCount") == 1
+                  and rgh.get("ok") is True and r_hidden
+                  and rgc.get("ok") is True and rgc.get("renderGui") is True and rgc.get("suppressDialogs") is False,
+                  repr((rgs, rgh, rgc)))
+
+            c.tool("debug_terminate", {"session_id": rsid2})
         else:
             print("SKIP  Rust ahk binary not built for Gate 14 Rust check")
+
+        # 3c. iat_shield prunes destroyed HWNDs from tracked windows
+        prune_src = (
+            'g1 := Gui(, "DestroyedWin")\n'
+            'g1.Show("w180 h100")\n'
+            'g1.Destroy()\n'
+            'g2 := Gui(, "SurvivingWin")\n'
+            'g2.Add("Text", , "alive")\n'
+            'g2.Show("w180 h100")\n'
+            'Sleep(50)\n'
+        )
+        pdl = c.tool("debug_launch", {
+            "source": prune_src,
+            "interpreter": "v2.1",
+            "stop_on_entry": True,
+            "headless": True,
+            "suppress_dialogs": True,
+            "render_gui": False,
+        })
+        psid = pdl.get("sessionId", "")
+        c.tool("breakpoint_set", {"session_id": psid, "line": 7})
+        pcont = c.tool("debug_continue", {"session_id": psid, "wait_ms": 5000})
+        pgl = c.tool("gui_render", {"session_id": psid, "action": "list"})
+        ptitles = {w.get("title", "") for w in pgl.get("windows", [])}
+        check("iat_shield DestroyWindow pruning excludes DestroyedWin and keeps SurvivingWin",
+              pcont.get("ok") is True and "SurvivingWin" in ptitles and "DestroyedWin" not in ptitles,
+              repr((pcont, pgl)))
+        c.tool("debug_terminate", {"session_id": psid})
 
     finally:
         c.close()

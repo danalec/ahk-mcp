@@ -81,6 +81,7 @@ private:
     uint64_t embed_cache_hash_ = 0;
     std::string embed_cache_key_;
     std::vector<std::vector<float>> doc_embeddings_;
+    uint64_t embed_backoff_until_ms_ = 0;
 };
 
 } // namespace hub

@@ -24,6 +24,12 @@
 
 namespace hub {
 
+struct UpstreamSecurityConfig {
+    isolation::JobPolicy job;
+    bool sanitize_env = true;
+    size_t max_frame_bytes = 16ULL * 1024 * 1024;
+};
+
 struct UpstreamTool {
     std::string exposed;   // "<prefix>__<tool>"
     std::string original;  // upstream tool name
@@ -42,7 +48,9 @@ class UpstreamClient {
 public:
     // Parses a spec object (mcpServers-compatible). Returns nullptr + err on failure.
     static std::unique_ptr<UpstreamClient> Create(const std::string &name, const json::Value &spec,
-                                                  int hub_depth, std::string &err);
+                                                  int hub_depth, std::string &err,
+                                                  const UpstreamSecurityConfig &sec = UpstreamSecurityConfig{});
+    void SetSecurityConfig(const UpstreamSecurityConfig &sec) { sec_ = sec; }
     ~UpstreamClient();
 
     UpstreamClient(const UpstreamClient &) = delete;
@@ -104,6 +112,7 @@ private:
     bool enabled_ = true;
     int hub_depth_ = 0;
     std::string exposure_; // "" (inherit) | "direct" | "deferred"
+    UpstreamSecurityConfig sec_;
 
     // stdio spec
     std::wstring command_line_;
@@ -170,6 +179,7 @@ public:
     int HubDepth() const { return hub_depth_; }
     void SetCompactProfile(bool compact);
     bool CompactProfile() const;
+    void SetSecurityConfig(const UpstreamSecurityConfig &sec);
     void SetReservedNames(std::vector<std::string> names) { reserved_ = std::move(names); }
     void SetToolsChangedNotifier(std::function<void()> fn) { notifier_ = std::move(fn); }
     void SetCatalogChangedCallback(std::function<void()> cb) { catalog_cb_ = std::move(cb); }
@@ -218,6 +228,7 @@ private:
     bool compact_profile_ = false;
     std::vector<std::string> reserved_;
     std::vector<std::string> warnings_;
+    UpstreamSecurityConfig sec_;
     std::function<void()> notifier_;
     std::function<void()> catalog_cb_;
     std::string last_signature_;

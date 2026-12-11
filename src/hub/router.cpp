@@ -13,11 +13,9 @@ namespace hub {
 
 namespace {
 
-bool FileExistsW(const std::wstring &p)
-{
-    DWORD attr = GetFileAttributesW(p.c_str());
-    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
-}
+using enc::EnvW;
+using enc::FileExistsW;
+using enc::TrimAscii;
 
 bool ReadFileStrMax(const std::wstring &path, std::string &out)
 {
@@ -67,17 +65,6 @@ bool WriteFileStr(const std::wstring &path, const std::string &content, std::str
     return true;
 }
 
-std::string TrimAscii(const std::string &s)
-{
-    size_t a = 0;
-    while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n'))
-        ++a;
-    size_t b = s.size();
-    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n'))
-        --b;
-    return s.substr(a, b - a);
-}
-
 Dialect ParseDialectStr(const std::string &s)
 {
     std::string low = enc::ToLowerAscii(s);
@@ -107,20 +94,6 @@ std::wstring NormalizeFull(const std::wstring &p)
     wchar_t buf[MAX_PATH * 4];
     DWORD n = GetFullPathNameW(p.c_str(), (DWORD)_countof(buf), buf, nullptr);
     return n ? std::wstring(buf, (size_t)n) : p;
-}
-
-std::wstring EnvW(const wchar_t *name)
-{
-    DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
-    if (!n)
-        return std::wstring();
-    std::wstring buf(n, L'\0');
-    DWORD got = GetEnvironmentVariableW(name, &buf[0], n);
-    if (got && got < n)
-        buf.resize(got);
-    else
-        buf.clear();
-    return buf;
 }
 
 } // namespace

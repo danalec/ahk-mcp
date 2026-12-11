@@ -130,6 +130,8 @@ void *AllocNear(void *target, size_t size)
             if (p) return p;
         }
     }
+#else
+    (void)target;
 #endif
     return VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
 }

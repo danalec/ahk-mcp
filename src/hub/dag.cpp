@@ -18,13 +18,7 @@ namespace hub {
 
 namespace {
 
-std::string TrimAscii(const std::string &s)
-{
-    size_t a = 0, b = s.size();
-    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
-    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
-    return s.substr(a, b - a);
-}
+using enc::TrimAscii;
 
 bool IsValidNodeId(const std::string &id)
 {

@@ -25,4 +25,16 @@ std::wstring QuoteWin32Arg(const std::wstring &arg);
 // Lowercase ASCII helper.
 std::string ToLowerAscii(std::string s);
 
+// Trim leading/trailing ASCII whitespace (' ', '\t', '\r', '\n').
+std::string TrimAscii(const std::string &s);
+
+// Environment variable lookup (empty if unset or empty).
+std::wstring EnvW(const wchar_t *name);
+
+// True if `p` exists and is not a directory.
+bool FileExistsW(const std::wstring &p);
+
+// Parent directory component of `p` (before last '\' or '/'), or empty.
+std::wstring DirOf(const std::wstring &p);
+
 } // namespace enc

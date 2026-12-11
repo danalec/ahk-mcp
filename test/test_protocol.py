@@ -1,4 +1,5 @@
 """Gate 1 protocol, pipe-capacity, args-fidelity, and multi-oracle parity tests."""
+import atexit
 import ctypes
 from ctypes import wintypes as wt
 import json
@@ -6,6 +7,7 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -13,18 +15,37 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 HUB = os.path.join(ROOT, "bin", "ahk-mcp.exe")
 
+_EMPTY_CFG_PATH = None
+
+
+def _get_empty_cfg():
+    global _EMPTY_CFG_PATH
+    if _EMPTY_CFG_PATH and os.path.isfile(_EMPTY_CFG_PATH):
+        return _EMPTY_CFG_PATH
+    fd, path = tempfile.mkstemp(prefix="ahk-mcp-test-empty-", suffix=".json")
+    os.write(fd, b"{}")
+    os.close(fd)
+    _EMPTY_CFG_PATH = path
+    atexit.register(lambda: os.path.exists(path) and os.remove(path))
+    return _EMPTY_CFG_PATH
+
 
 class HubClient:
     def __init__(self, extra_args=None, env=None):
         argv = [HUB] + (extra_args or [])
+        has_cfg_arg = "--config" in argv
+        has_env_cfg = (env is not None and "AHK_MCP_CONFIG" in env)
         merged_env = None
-        if env is not None:
+        if env is not None or (not has_cfg_arg and not has_env_cfg):
             merged_env = os.environ.copy()
-            for k, v in env.items():
-                if v is None:
-                    merged_env.pop(k, None)
-                else:
-                    merged_env[k] = v
+            if env is not None:
+                for k, v in env.items():
+                    if v is None:
+                        merged_env.pop(k, None)
+                    else:
+                        merged_env[k] = v
+            if not has_cfg_arg and not has_env_cfg and "AHK_MCP_CONFIG" not in merged_env:
+                merged_env["AHK_MCP_CONFIG"] = _get_empty_cfg()
         self.proc = subprocess.Popen(
             argv,
             stdin=subprocess.PIPE,

@@ -1,0 +1,1205 @@
+// Interactive debugger, tracer, inspector, GUI render, and diff-trace handlers for ToolRegistry.
+
+#include "tools_internal.h"
+#include <cctype>
+#include <cstdlib>
+
+namespace hub {
+
+using detail::ErrJson;
+using detail::FrameToJson;
+using detail::ParseWin32MaskArg;
+using detail::PropertyToJson;
+using detail::ReadFileUtf8ForInline;
+
+json::Value ToolRegistry::ToolDebugLaunch(const json::Value &args)
+{
+    const json::Value *sv = args.find("source");
+    const json::Value *fv = args.find("file");
+    const json::Value *iv = args.find("interpreter");
+    const json::Value *av = args.find("args");
+    const json::Value *cwdv = args.find("cwd");
+    const json::Value *envv = args.find("env");
+    const json::Value *sev = args.find("stop_on_entry");
+    const json::Value *hdv = args.find("headless");
+    const json::Value *trv = args.find("trace");
+
+    DebugLaunchRequest req;
+    req.source = sv ? sv->AsString() : std::string();
+    req.file = fv ? fv->AsString() : std::string();
+    if (req.source.empty() && req.file.empty())
+        return ErrJson("either 'source' or 'file' is required");
+
+    if (av && av->IsArray())
+        for (const auto &item : av->items)
+            if (item.IsString())
+                req.args.push_back(item.AsString());
+    if (cwdv && cwdv->IsString()) req.cwd = cwdv->AsString();
+    if (envv && envv->IsObject()) req.env = *envv;
+    if (sev && sev->IsBool()) req.stop_on_entry = sev->AsBool(true);
+    if (hdv && hdv->IsBool()) req.headless = hdv->AsBool(true);
+    if (const json::Value *sdv = args.find("suppress_dialogs"))
+        if (sdv->IsBool()) req.suppress_dialogs = sdv->AsBool(true);
+    if (const json::Value *rgv = args.find("render_gui"))
+        if (rgv->IsBool()) req.render_gui = rgv->AsBool(false);
+    if (trv && trv->IsBool()) req.trace_enabled = trv->AsBool(false);
+
+    std::string interp = (iv && iv->IsString() && !iv->AsString().empty()) ? iv->AsString() : "auto";
+    {
+        std::string rust_dialect;
+        if (RustAhkClient::ParseRustOracleName(interp, rust_dialect))
+        {
+            if (!rust_ahk_)
+                return ErrJson("RustAhkClient not initialized");
+            std::wstring exe = rust_ahk_->ExePath();
+            if (exe.empty())
+                return ErrJson("debug_launch requires local Rust ahk executable (--rust-ahk or auto-discovered), not TCP-only mode");
+            std::shared_ptr<DebugSession> sess;
+            std::string err;
+            if (!sessions_.LaunchRustDebug(exe, interp, rust_dialect, req, sess, err))
+                return ErrJson(err);
+            json::Value out = sess->SnapshotSummary();
+            out.Set("ok", json::Value::Bool(true));
+            if (req.stop_on_entry && sess->dbgp)
+            {
+                std::vector<DbgpStackFrame> frames;
+                std::string serr;
+                if (sess->dbgp->GetStack(frames, serr) && !frames.empty())
+                    out.Set("frame", FrameToJson(frames[0]));
+            }
+            return out;
+        }
+    }
+    Oracle chosen;
+    if (interp == "auto")
+    {
+        std::vector<Oracle> cands = router_.PrimaryAutoOrder();
+        if (cands.empty())
+            return ErrJson("no AutoHotkey oracles found");
+        chosen = cands[0];
+        if (!req.source.empty())
+        {
+            RequiresSpec rspec = OracleRouter::ParseRequires(req.source);
+            if (rspec.found)
+            {
+                for (const auto &o : cands)
+                {
+                    if ((rspec.is_v1 && o.IsV1()) ||
+                        (rspec.is_v21_alpha && o.dialect == Dialect::V21) ||
+                        (rspec.is_v2 && !o.IsV1()))
+                    {
+                        chosen = o;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    else
+    {
+        std::string err;
+        if (!router_.Resolve(interp, chosen, err))
+            return ErrJson(err);
+    }
+
+    std::shared_ptr<DebugSession> sess;
+    std::string err;
+    if (!sessions_.LaunchDebug(chosen, req, sess, err))
+        return ErrJson(err);
+
+    json::Value out = sess->SnapshotSummary();
+    out.Set("ok", json::Value::Bool(true));
+
+    if (req.stop_on_entry && sess->dbgp)
+    {
+        std::vector<DbgpStackFrame> frames;
+        std::string serr;
+        if (sess->dbgp->GetStack(frames, serr) && !frames.empty())
+            out.Set("frame", FrameToJson(frames[0]));
+    }
+    return out;
+}
+
+json::Value ToolRegistry::ToolDebugTerminate(const json::Value &args)
+{
+    const json::Value *sidv = args.find("session_id");
+    std::string sid = sidv ? sidv->AsString() : std::string();
+    if (sid.empty())
+        return ErrJson("session_id is required");
+    json::Value summary;
+    std::string err;
+    if (!sessions_.TerminateSession(sid, summary, err))
+        return ErrJson(err);
+    summary.Set("ok", json::Value::Bool(true));
+    return summary;
+}
+
+json::Value ToolRegistry::ToolDebugSessions(const json::Value &)
+{
+    json::Value arr = json::Value::Array();
+    for (const auto &s : sessions_.ListSessions())
+        arr.Push(s->SnapshotSummary());
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("sessions", std::move(arr));
+    return out;
+}
+
+json::Value ToolRegistry::ToolDebugContinue(const json::Value &args)
+{
+    const json::Value *sidv = args.find("session_id");
+    std::string sid = sidv ? sidv->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+    if (!s->dbgp || !s->dbgp->IsConnected())
+        return ErrJson("debugger is not connected (session state: " + s->state + ")");
+
+    DWORD wait_ms = 5000;
+    if (const json::Value *wv = args.find("wait_ms"))
+        if (wv->IsNumber() && wv->AsInt64(5000) >= 0)
+            wait_ms = (DWORD)wv->AsInt64(5000);
+
+    bool paused = false;
+    std::string status, reason, err;
+    if (!s->dbgp->Continue("run", wait_ms, paused, status, reason, err))
+        return ErrJson(err);
+
+    json::Value out = s->SnapshotSummary();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("paused", json::Value::Bool(paused));
+    if (!status.empty()) out.Set("dbgpStatus", json::Value::String(status));
+    if (!reason.empty()) out.Set("reason", json::Value::String(reason));
+
+    if (paused && (status == "break"))
+    {
+        std::vector<DbgpStackFrame> frames;
+        std::string serr;
+        if (s->dbgp->GetStack(frames, serr) && !frames.empty())
+            out.Set("frame", FrameToJson(frames[0]));
+    }
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        out.Set("output", json::Value::String(s->stdout_buf));
+        out.Set("stderr", json::Value::String(s->stderr_buf));
+    }
+    return out;
+}
+
+json::Value ToolRegistry::ToolDebugPause(const json::Value &args)
+{
+    const json::Value *sidv = args.find("session_id");
+    std::string sid = sidv ? sidv->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+    if (!s->dbgp || !s->dbgp->IsConnected())
+        return ErrJson("debugger is not connected");
+
+    if (!s->dbgp->Pause(5000))
+        return ErrJson("break command timed out");
+
+    json::Value out = s->SnapshotSummary();
+    out.Set("ok", json::Value::Bool(true));
+    std::vector<DbgpStackFrame> frames;
+    std::string serr;
+    if (s->dbgp->GetStack(frames, serr) && !frames.empty())
+        out.Set("frame", FrameToJson(frames[0]));
+    return out;
+}
+
+json::Value ToolRegistry::ToolDebugStep(const json::Value &args)
+{
+    const json::Value *sidv = args.find("session_id");
+    std::string sid = sidv ? sidv->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+    if (!s->dbgp || !s->dbgp->IsConnected())
+        return ErrJson("debugger is not connected");
+
+    const json::Value *mv = args.find("mode");
+    std::string mode = (mv && mv->IsString() && !mv->AsString().empty()) ? mv->AsString() : "over";
+    std::string dbgp_cmd = "step_over";
+    if (mode == "into" || mode == "step_into") dbgp_cmd = "step_into";
+    else if (mode == "out" || mode == "step_out") dbgp_cmd = "step_out";
+    else if (mode != "over" && mode != "step_over")
+        return ErrJson("invalid step mode: " + mode);
+
+    DWORD wait_ms = 10000;
+    if (const json::Value *wv = args.find("wait_ms"))
+        if (wv->IsNumber() && wv->AsInt64(10000) > 0)
+            wait_ms = (DWORD)wv->AsInt64(10000);
+
+    bool paused = false;
+    std::string status, reason, err;
+    if (!s->dbgp->Continue(dbgp_cmd, wait_ms, paused, status, reason, err))
+        return ErrJson(err);
+
+    json::Value out = s->SnapshotSummary();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("paused", json::Value::Bool(paused));
+    if (paused && status == "break")
+    {
+        std::vector<DbgpStackFrame> frames;
+        std::string serr;
+        if (s->dbgp->GetStack(frames, serr) && !frames.empty())
+            out.Set("frame", FrameToJson(frames[0]));
+    }
+    return out;
+}
+
+json::Value ToolRegistry::ToolBreakpointSet(const json::Value &args)
+{
+    const json::Value *sidv = args.find("session_id");
+    std::string sid = sidv ? sidv->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+    if (!s->dbgp || !s->dbgp->IsConnected())
+        return ErrJson("debugger is not connected");
+
+    const json::Value *tv = args.find("type");
+    std::string type = (tv && tv->IsString() && !tv->AsString().empty()) ? tv->AsString() : "line";
+    bool enabled = args.find("enabled") ? args.find("enabled")->AsBool(true) : true;
+    bool temporary = args.find("temporary") ? args.find("temporary")->AsBool(false) : false;
+
+    int bp_id = 0;
+    std::string err;
+    if (type == "exception")
+    {
+        if (!s->dbgp->SetExceptionBreakpoint(temporary, enabled, bp_id, err))
+            return ErrJson(err);
+    }
+    else if (type == "line")
+    {
+        const json::Value *lv = args.find("line");
+        int line = lv ? (int)lv->AsInt64(0) : 0;
+        if (line < 1)
+            return ErrJson("line must be >= 1");
+        std::string file = args.find("file") ? args.find("file")->AsString() : std::string();
+        if (file.empty())
+            file = enc::WideToUtf8(s->script_path);
+        if (!s->dbgp->SetLineBreakpoint(file, line, temporary, enabled, bp_id, err))
+            return ErrJson(err);
+
+        std::string cond = args.find("condition") ? args.find("condition")->AsString() : std::string();
+        std::string hc = args.find("hit_condition") ? args.find("hit_condition")->AsString() : std::string();
+        int64_t hv = args.find("hit_value") ? args.find("hit_value")->AsInt64(0) : 0;
+        std::string logmsg = args.find("log_message") ? args.find("log_message")->AsString() : std::string();
+        if (!cond.empty() || !hc.empty() || !logmsg.empty())
+        {
+            json::Value rule = json::Value::Object();
+            rule.Set("cmd", json::Value::String("bp_rule_set"));
+            rule.Set("id_bp", json::Value::Int(bp_id));
+            rule.Set("file", json::Value::String(file));
+            rule.Set("line", json::Value::Int(line));
+            rule.Set("condition", json::Value::String(cond));
+            rule.Set("hitCondition", json::Value::String(hc));
+            rule.Set("hitValue", json::Value::Int(hv));
+            rule.Set("logMessage", json::Value::String(logmsg));
+            json::Value reply;
+            s->PayloadRpc(rule, reply, 3000);
+        }
+    }
+    else
+    {
+        return ErrJson("unsupported breakpoint type: " + type);
+    }
+
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("id", json::Value::Int(bp_id));
+    out.Set("type", json::Value::String(type));
+    out.Set("state", json::Value::String(enabled ? "enabled" : "disabled"));
+    return out;
+}
+
+json::Value ToolRegistry::ToolBreakpointList(const json::Value &args)
+{
+    const json::Value *sidv = args.find("session_id");
+    std::string sid = sidv ? sidv->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+    if (!s->dbgp || !s->dbgp->IsConnected())
+        return ErrJson("debugger is not connected");
+
+    std::vector<DbgpBreakpoint> bps;
+    std::string err;
+    if (!s->dbgp->ListBreakpoints(bps, err))
+        return ErrJson(err);
+
+    json::Value arr = json::Value::Array();
+    for (const auto &b : bps)
+    {
+        json::Value item = json::Value::Object();
+        item.Set("id", json::Value::Int(b.id));
+        item.Set("type", json::Value::String(b.type));
+        item.Set("state", json::Value::String(b.state));
+        if (!b.filename.empty()) item.Set("file", json::Value::String(b.filename));
+        if (b.lineno > 0) item.Set("line", json::Value::Int(b.lineno));
+        arr.Push(std::move(item));
+    }
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("breakpoints", std::move(arr));
+    return out;
+}
+
+json::Value ToolRegistry::ToolBreakpointRemove(const json::Value &args)
+{
+    const json::Value *sidv = args.find("session_id");
+    std::string sid = sidv ? sidv->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+    if (!s->dbgp || !s->dbgp->IsConnected())
+        return ErrJson("debugger is not connected");
+
+    int id = args.find("id") ? (int)args.find("id")->AsInt64(0) : 0;
+    std::string err;
+    if (!s->dbgp->RemoveBreakpoint(id, err))
+        return ErrJson(err);
+
+    json::Value rcmd = json::Value::Object();
+    rcmd.Set("cmd", json::Value::String("bp_rule_remove"));
+    rcmd.Set("id_bp", json::Value::Int(id));
+    json::Value rrep;
+    s->PayloadRpc(rcmd, rrep, 2000);
+
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("id", json::Value::Int(id));
+    return out;
+}
+
+json::Value ToolRegistry::ToolBreakpointUpdate(const json::Value &args)
+{
+    const json::Value *sidv = args.find("session_id");
+    std::string sid = sidv ? sidv->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+    if (!s->dbgp || !s->dbgp->IsConnected())
+        return ErrJson("debugger is not connected");
+
+    int id = args.find("id") ? (int)args.find("id")->AsInt64(0) : 0;
+    std::string state = args.find("state") ? args.find("state")->AsString() : std::string();
+    int line = args.find("line") ? (int)args.find("line")->AsInt64(0) : 0;
+    std::string err;
+    if (!s->dbgp->UpdateBreakpoint(id, state, line, err))
+        return ErrJson(err);
+
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("id", json::Value::Int(id));
+    return out;
+}
+
+json::Value ToolRegistry::ToolStackGet(const json::Value &args)
+{
+    const json::Value *sidv = args.find("session_id");
+    std::string sid = sidv ? sidv->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+    if (!s->dbgp || !s->dbgp->IsConnected())
+        return ErrJson("debugger is not connected");
+
+    std::vector<DbgpStackFrame> frames;
+    std::string err;
+    if (!s->dbgp->GetStack(frames, err))
+        return ErrJson(err);
+
+    json::Value arr = json::Value::Array();
+    for (const auto &f : frames)
+        arr.Push(FrameToJson(f));
+
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("frames", std::move(arr));
+    return out;
+}
+
+json::Value ToolRegistry::ToolVarsGet(const json::Value &args)
+{
+    const json::Value *sidv = args.find("session_id");
+    std::string sid = sidv ? sidv->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+    if (!s->dbgp || !s->dbgp->IsConnected())
+        return ErrJson("debugger is not connected");
+
+    std::string ctx = args.find("context") ? args.find("context")->AsString() : "local";
+    int depth = args.find("depth") ? (int)args.find("depth")->AsInt64(0) : 0;
+    std::string name = args.find("name") ? args.find("name")->AsString() : std::string();
+
+    if (!name.empty())
+    {
+        int ctx_id = (ctx == "global") ? 1 : 0;
+        DbgpProperty prop;
+        std::string err;
+        if (!s->dbgp->GetProperty(name, ctx_id, depth, prop, err))
+            return ErrJson(err);
+        json::Value out = json::Value::Object();
+        out.Set("ok", json::Value::Bool(true));
+        out.Set("variable", PropertyToJson(prop));
+        return out;
+    }
+
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    if (ctx == "local" || ctx == "all")
+    {
+        std::vector<DbgpProperty> locals;
+        std::string err;
+        if (!s->dbgp->GetContext(0, depth, locals, err))
+            return ErrJson(err);
+        json::Value arr = json::Value::Array();
+        for (const auto &p : locals) arr.Push(PropertyToJson(p));
+        out.Set("locals", std::move(arr));
+    }
+    if (ctx == "global" || ctx == "all")
+    {
+        std::vector<DbgpProperty> globals;
+        std::string err;
+        if (!s->dbgp->GetContext(1, depth, globals, err))
+            return ErrJson(err);
+        json::Value arr = json::Value::Array();
+        for (const auto &p : globals) arr.Push(PropertyToJson(p));
+        out.Set("globals", std::move(arr));
+    }
+    return out;
+}
+
+json::Value ToolRegistry::ToolVarSet(const json::Value &args)
+{
+    const json::Value *sidv = args.find("session_id");
+    std::string sid = sidv ? sidv->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+    if (!s->dbgp || !s->dbgp->IsConnected())
+        return ErrJson("debugger is not connected");
+
+    std::string name = args.find("name") ? args.find("name")->AsString() : std::string();
+    std::string value = args.find("value") ? args.find("value")->AsString() : std::string();
+    std::string type = args.find("type") ? args.find("type")->AsString() : "string";
+    if (type.empty()) type = "string";
+    std::string ctx = args.find("context") ? args.find("context")->AsString() : "local";
+    int ctx_id = (ctx == "global") ? 1 : 0;
+    int depth = args.find("depth") ? (int)args.find("depth")->AsInt64(0) : 0;
+
+    std::string err;
+    if (!s->dbgp->SetProperty(name, ctx_id, depth, type, value, err))
+        return ErrJson(err);
+
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("name", json::Value::String(name));
+    out.Set("value", json::Value::String(value));
+    out.Set("type", json::Value::String(type));
+    return out;
+}
+
+json::Value ToolRegistry::ToolTraceControl(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("trace_control"));
+    if (const json::Value *v = args.find("enabled")) cmd.Set("enabled", *v);
+    if (const json::Value *v = args.find("clear")) cmd.Set("clear", *v);
+    if (const json::Value *v = args.find("capacity")) cmd.Set("capacity", *v);
+    if (const json::Value *v = args.find("trace_calls")) cmd.Set("traceCalls", *v);
+    if (const json::Value *v = args.find("win32_categories")) cmd.Set("win32Categories", *v);
+    json::Value reply;
+    if (!s->PayloadRpc(cmd, reply, 5000))
+        return ErrJson("payload did not answer trace_control");
+    return reply;
+}
+
+json::Value ToolRegistry::ToolTraceRead(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("trace_read"));
+    if (const json::Value *v = args.find("since_seq")) cmd.Set("sinceSeq", *v);
+    if (const json::Value *v = args.find("max_events")) cmd.Set("maxEvents", *v);
+    if (const json::Value *v = args.find("file_filter")) cmd.Set("fileFilter", *v);
+    if (const json::Value *v = args.find("kind_filter")) cmd.Set("kindFilter", *v);
+    json::Value reply;
+    if (s->PayloadRpc(cmd, reply, 5000))
+        return reply;
+
+    for (int wait_try = 0; wait_try < 25; ++wait_try)
+    {
+        {
+            std::lock_guard<std::mutex> lock(s->mu);
+            if (!s->final_trace.IsNull())
+                return s->final_trace;
+        }
+        Sleep(10);
+    }
+    return ErrJson("payload did not answer trace_read");
+}
+
+json::Value ToolRegistry::ToolProfileGet(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("profile_get"));
+    json::Value reply;
+    if (s->PayloadRpc(cmd, reply, 5000))
+        return reply;
+
+    for (int wait_try = 0; wait_try < 25; ++wait_try)
+    {
+        {
+            std::lock_guard<std::mutex> lock(s->mu);
+            if (!s->final_profile.IsNull())
+                return s->final_profile;
+        }
+        Sleep(10);
+    }
+    return ErrJson("payload did not answer profile_get");
+}
+
+json::Value ToolRegistry::ToolDebugAttach(const json::Value &args)
+{
+    DebugAttachRequest req;
+    req.pid = args.find("pid") ? (DWORD)args.find("pid")->AsInt64(0) : 0;
+    if (args.find("pause_on_attach"))
+        req.pause_on_attach = args.find("pause_on_attach")->AsBool(true);
+    if (args.find("trace"))
+        req.trace_enabled = args.find("trace")->AsBool(false);
+    if (args.find("trace_capacity"))
+        req.trace_capacity = (uint32_t)args.find("trace_capacity")->AsInt64(0);
+    if (args.find("suppress_dialogs"))
+        req.suppress_dialogs = args.find("suppress_dialogs")->AsBool(true);
+    if (args.find("render_gui"))
+        req.render_gui = args.find("render_gui")->AsBool(true);
+
+    std::shared_ptr<DebugSession> sess;
+    std::string err;
+    if (!sessions_.AttachDebug(req, sess, err))
+        return ErrJson(err);
+
+    json::Value out = sess->SnapshotSummary();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("attached", json::Value::Bool(true));
+    out.Set("dbgpConnected", json::Value::Bool(sess->dbgp && sess->dbgp->IsConnected()));
+    if (sess->dbgp && sess->dbgp->IsConnected())
+    {
+        std::vector<DbgpStackFrame> frames;
+        std::string serr;
+        if (sess->dbgp->GetStack(frames, serr) && !frames.empty())
+            out.Set("frame", FrameToJson(frames[0]));
+    }
+    return out;
+}
+
+json::Value ToolRegistry::ToolDebugDetach(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    json::Value summary;
+    std::string err;
+    if (!sessions_.DetachSession(sid, summary, err))
+        return ErrJson(err);
+    summary.Set("ok", json::Value::Bool(true));
+    return summary;
+}
+
+json::Value ToolRegistry::ToolSymbolsList(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("symbols_list"));
+    json::Value reply;
+    if (!s->PayloadRpc(cmd, reply, 5000))
+        return ErrJson("payload did not answer symbols_list");
+
+    std::string filter = args.find("filter") ? enc::ToLowerAscii(args.find("filter")->AsString()) : std::string();
+    if (!filter.empty())
+    {
+        auto filter_arr = [&](const char *key) {
+            if (const json::Value *arr = reply.find(key))
+            {
+                if (arr->IsArray())
+                {
+                    json::Value kept = json::Value::Array();
+                    for (const auto &item : arr->items)
+                    {
+                        const json::Value *nv = item.find("name");
+                        if (nv && enc::ToLowerAscii(nv->AsString()).find(filter) != std::string::npos)
+                            kept.Push(item);
+                    }
+                    reply.Set(key, std::move(kept));
+                }
+            }
+        };
+        filter_arr("functions");
+        filter_arr("globals");
+    }
+    return reply;
+}
+
+json::Value ToolRegistry::ToolRuntimeInspect(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("runtime_inspect"));
+    std::string aspect = args.find("aspect") ? args.find("aspect")->AsString() : "all";
+    cmd.Set("aspect", json::Value::String(aspect));
+    json::Value reply;
+    if (!s->PayloadRpc(cmd, reply, 5000))
+        return ErrJson("payload did not answer runtime_inspect");
+    return reply;
+}
+
+json::Value ToolRegistry::ToolGuiRender(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    std::string action = args.find("action") ? enc::ToLowerAscii(args.find("action")->AsString()) : "list";
+    if (action.empty())
+        action = "list";
+    if (action != "list" && action != "inspect" && action != "show" && action != "hide" && action != "configure")
+        return ErrJson("invalid action '" + action + "': expected list | inspect | show | hide | configure");
+
+    if (s->pipe_srv == INVALID_HANDLE_VALUE)
+    {
+        if (s->dbgp && s->dbgp->IsConnected())
+        {
+            std::string dbgp_cmd = "ahk_gui -a " + action;
+            if (const json::Value *hv = args.find("hwnd"))
+            {
+                if (hv->IsNumber())
+                    dbgp_cmd += " -h " + std::to_string((unsigned long long)hv->AsInt64(0));
+                else if (hv->IsString() && !enc::TrimAscii(hv->AsString()).empty())
+                    dbgp_cmd += " -h " + enc::TrimAscii(hv->AsString());
+            }
+            if (const json::Value *rv = args.find("render_gui"))
+                if (rv->IsBool())
+                    dbgp_cmd += std::string(" -r ") + (rv->AsBool(false) ? "1" : "0");
+            if (const json::Value *sdv = args.find("suppress_dialogs"))
+                if (sdv->IsBool())
+                    dbgp_cmd += std::string(" -d ") + (sdv->AsBool(true) ? "1" : "0");
+
+            XmlNode resp;
+            if (s->dbgp->Command(dbgp_cmd, resp, 5000))
+            {
+                std::string raw_json = (resp.attr("encoding") == "base64")
+                                           ? DbgpServer::Base64Decode(resp.text)
+                                           : resp.text;
+                json::Value parsed;
+                if (json::Parse(raw_json, parsed) && parsed.IsObject() &&
+                    parsed.find("ok") && parsed.find("ok")->AsBool(false))
+                {
+                    parsed.Set("sessionId", json::Value::String(s->id));
+                    parsed.Set("interpreter", json::Value::String(s->oracle.name));
+                    {
+                        std::lock_guard<std::mutex> lock(s->mu);
+                        parsed.Set("headless", json::Value::Bool(s->headless));
+                        json::Value dlgs = json::Value::Array();
+                        dlgs.items = s->dialogs;
+                        parsed.Set("dialogs", std::move(dlgs));
+                        if (action == "configure")
+                        {
+                            if (const json::Value *rv = parsed.find("renderGui"))
+                                s->render_gui = rv->AsBool(s->render_gui);
+                            if (const json::Value *sdv = parsed.find("suppressDialogs"))
+                                s->suppress_dialogs = sdv->AsBool(s->suppress_dialogs);
+                        }
+                    }
+                    return parsed;
+                }
+            }
+        }
+
+        json::Value out = json::Value::Object();
+        out.Set("ok", json::Value::Bool(true));
+        out.Set("sessionId", json::Value::String(s->id));
+        out.Set("interpreter", json::Value::String(s->oracle.name));
+        out.Set("action", json::Value::String(action));
+        {
+            std::lock_guard<std::mutex> lock(s->mu);
+            out.Set("headless", json::Value::Bool(s->headless));
+            out.Set("renderGui", json::Value::Bool(s->render_gui));
+            out.Set("suppressDialogs", json::Value::Bool(s->suppress_dialogs));
+            json::Value dlgs = json::Value::Array();
+            dlgs.items = s->dialogs;
+            out.Set("dialogs", std::move(dlgs));
+        }
+        out.Set("windows", json::Value::Array());
+        out.Set("note", json::Value::String("Rust debug session is not paused on DBGp (session exited or running); returning session metadata."));
+        return out;
+    }
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("gui_render"));
+    cmd.Set("action", json::Value::String(action));
+    if (const json::Value *hv = args.find("hwnd"))
+        cmd.Set("hwnd", *hv);
+    if (const json::Value *rv = args.find("render_gui"))
+        if (rv->IsBool())
+            cmd.Set("renderGui", *rv);
+    if (const json::Value *sdv = args.find("suppress_dialogs"))
+        if (sdv->IsBool())
+            cmd.Set("suppressDialogs", *sdv);
+
+    json::Value reply;
+    if (!s->PayloadRpc(cmd, reply, 5000))
+        return ErrJson("payload did not answer gui_render");
+
+    if (action == "configure")
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        if (const json::Value *rv = reply.find("renderGui"))
+            s->render_gui = rv->AsBool(s->render_gui);
+        if (const json::Value *sdv = reply.find("suppressDialogs"))
+            s->suppress_dialogs = sdv->AsBool(s->suppress_dialogs);
+    }
+    return reply;
+}
+
+json::Value ToolRegistry::ToolEval(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    std::string expr = args.find("expr") ? args.find("expr")->AsString() : std::string();
+    if (expr.empty())
+        return ErrJson("expr must not be empty");
+
+    bool paused_dbgp = false;
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        paused_dbgp = (s->state == "paused") && s->dbgp && s->dbgp->IsConnected();
+    }
+
+    auto looks_like_var_or_prop = [](const std::string &e) {
+        if (e.empty()) return false;
+        for (unsigned char c : e)
+        {
+            if (!(isalnum(c) || c == '_' || c == '.' || c == '[' || c == ']'))
+                return false;
+        }
+        return true;
+    };
+
+    if (paused_dbgp && looks_like_var_or_prop(expr))
+    {
+        bool explicit_ctx = (args.find("context") != nullptr);
+        std::string ctx = explicit_ctx ? args.find("context")->AsString() : "local";
+        int depth = args.find("depth") ? (int)args.find("depth")->AsInt64(0) : 0;
+        int ctx_id = (ctx == "global") ? 1 : 0;
+        DbgpProperty prop;
+        std::string perr;
+        bool ok = s->dbgp->GetProperty(expr, ctx_id, depth, prop, perr);
+        if (!ok && !explicit_ctx && ctx_id == 0)
+            ok = s->dbgp->GetProperty(expr, 1, depth, prop, perr);
+        if (ok)
+        {
+            json::Value out = json::Value::Object();
+            out.Set("ok", json::Value::Bool(true));
+            out.Set("expr", json::Value::String(expr));
+            out.Set("type", json::Value::String(prop.type));
+            if (prop.type == "Integer")
+                out.Set("value", json::Value::Int((int64_t)strtoll(prop.value.c_str(), nullptr, 0)));
+            else if (prop.type == "Float")
+                out.Set("value", json::Value::Double(strtod(prop.value.c_str(), nullptr)));
+            else
+                out.Set("value", json::Value::String(prop.value));
+            out.Set("property", PropertyToJson(prop));
+            return out;
+        }
+    }
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("eval"));
+    cmd.Set("expr", json::Value::String(expr));
+    cmd.Set("defer", json::Value::Bool(paused_dbgp));
+
+    json::Value reply;
+    if (!s->PayloadRpc(cmd, reply, 5000))
+        return ErrJson("payload did not answer eval");
+
+    if (paused_dbgp && reply.find("deferred") && reply.find("deferred")->AsBool(false))
+    {
+        int64_t ticket = reply.find("ticket") ? reply.find("ticket")->AsInt64(0) : 0;
+        XmlNode st_resp;
+        s->dbgp->Command("status", st_resp, 4000);
+        json::Value col = json::Value::Object();
+        col.Set("cmd", json::Value::String("safepoint_collect"));
+        col.Set("ticket", json::Value::Int(ticket));
+        if (!s->PayloadRpc(col, reply, 5000))
+            return ErrJson("payload did not answer safepoint_collect for eval");
+    }
+    return reply;
+}
+
+json::Value ToolRegistry::ToolCall(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    std::string func = args.find("func") ? args.find("func")->AsString() : std::string();
+    if (func.empty())
+        return ErrJson("func must not be empty");
+
+    bool paused_dbgp = false;
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        paused_dbgp = (s->state == "paused") && s->dbgp && s->dbgp->IsConnected();
+    }
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("call"));
+    cmd.Set("func", json::Value::String(func));
+    if (const json::Value *av = args.find("args"))
+        cmd.Set("args", *av);
+    cmd.Set("defer", json::Value::Bool(paused_dbgp));
+
+    json::Value reply;
+    if (!s->PayloadRpc(cmd, reply, 5000))
+        return ErrJson("payload did not answer call");
+
+    if (paused_dbgp && reply.find("deferred") && reply.find("deferred")->AsBool(false))
+    {
+        int64_t ticket = reply.find("ticket") ? reply.find("ticket")->AsInt64(0) : 0;
+        XmlNode st_resp;
+        s->dbgp->Command("status", st_resp, 4000);
+        json::Value col = json::Value::Object();
+        col.Set("cmd", json::Value::String("safepoint_collect"));
+        col.Set("ticket", json::Value::Int(ticket));
+        if (!s->PayloadRpc(col, reply, 5000))
+            return ErrJson("payload did not answer safepoint_collect for call");
+    }
+    return reply;
+}
+
+json::Value ToolRegistry::ToolWatchpointSet(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("watchpoint_set"));
+    if (const json::Value *v = args.find("var")) cmd.Set("var", *v);
+    if (const json::Value *v = args.find("address")) cmd.Set("address", *v);
+    if (const json::Value *v = args.find("size")) cmd.Set("size", *v);
+    if (const json::Value *v = args.find("mode")) cmd.Set("mode", *v);
+
+    json::Value reply;
+    if (!s->PayloadRpc(cmd, reply, 5000))
+        return ErrJson("payload did not answer watchpoint_set");
+    return reply;
+}
+
+json::Value ToolRegistry::ToolWatchpointRemove(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("watchpoint_remove"));
+    if (const json::Value *v = args.find("slot")) cmd.Set("slot", *v);
+
+    json::Value reply;
+    if (!s->PayloadRpc(cmd, reply, 5000))
+        return ErrJson("payload did not answer watchpoint_remove");
+    return reply;
+}
+
+json::Value ToolRegistry::ToolDiffTrace(const json::Value &args)
+{
+    std::string ia = args.find("interp_a") ? args.find("interp_a")->AsString() : std::string();
+    std::string ib = args.find("interp_b") ? args.find("interp_b")->AsString() : std::string();
+
+    std::string rust_da, rust_db;
+    bool a_is_rust = RustAhkClient::ParseRustOracleName(ia, rust_da);
+    bool b_is_rust = RustAhkClient::ParseRustOracleName(ib, rust_db);
+
+    Oracle oa, ob;
+    std::string err;
+    if (!a_is_rust && !router_.Resolve(ia, oa, err)) return ErrJson(err);
+    if (!b_is_rust && !router_.Resolve(ib, ob, err)) return ErrJson(err);
+    if ((a_is_rust || b_is_rust) && !rust_ahk_)
+        return ErrJson("RustAhkClient not initialized");
+
+    OneShotRequest req;
+    req.is_check = false;
+    req.trace = true;
+    if (const json::Value *v = args.find("source")) req.source = v->AsString();
+    if (const json::Value *v = args.find("file")) req.file = v->AsString();
+    if (const json::Value *av = args.find("args"))
+    {
+        if (av->IsArray())
+            for (const auto &it : av->items)
+                if (it.IsString()) req.args.push_back(it.AsString());
+    }
+    if (const json::Value *v = args.find("timeout_ms"))
+        req.timeout_ms = (DWORD)v->AsInt64(15000);
+    else
+        req.timeout_ms = 15000;
+    if (const json::Value *v = args.find("trace_capacity"))
+        req.trace_capacity = (uint32_t)v->AsInt64(0);
+    req.win32_categories_mask = ParseWin32MaskArg(args.find("win32_categories"));
+
+    std::string inline_src = req.source;
+    if ((a_is_rust || b_is_rust) && inline_src.empty() && !req.file.empty() &&
+        !ReadFileUtf8ForInline(req.file, inline_src))
+    {
+        return ErrJson("could not read file for Rust ahk diff: " + req.file);
+    }
+
+    auto run_rust_side = [&](const std::string &name, const std::string &dialect, json::Value &out_trace) {
+        json::Value r = rust_ahk_->Run(inline_src, dialect, req.args, true, req.trace_capacity);
+        json::Value s = json::Value::Object();
+        s.Set("interpreter", json::Value::String(name));
+        bool ok = r.find("ok") ? r.find("ok")->AsBool(false) : false;
+        s.Set("started", json::Value::Bool(true));
+        s.Set("ok", json::Value::Bool(ok));
+        s.Set("output", json::Value::String(r.find("output") ? r.find("output")->AsString() : std::string()));
+        s.Set("died", json::Value::Bool(false));
+        s.Set("hung", json::Value::Bool(false));
+        if (const json::Value *ev = r.find("error"))
+        {
+            if (ev->IsString() && !ev->AsString().empty())
+                s.Set("error", *ev);
+        }
+        if (const json::Value *tr = r.find("trace"))
+        {
+            out_trace = *tr;
+            if (const json::Value *evs = tr->find("events"))
+                s.Set("eventCount", json::Value::Int((int64_t)evs->items.size()));
+        }
+        if (const json::Value *pr = r.find("profile"))
+        {
+            if (const json::Value *te = pr->find("totalLineExecutions"))
+                s.Set("totalLineExecutions", *te);
+        }
+        if (const json::Value *st = r.find("steps"))
+            s.Set("steps", *st);
+        return s;
+    };
+
+    auto summarize_vanilla = [](const Oracle &o, const OneShotResult &r) {
+        json::Value s = json::Value::Object();
+        s.Set("interpreter", json::Value::String(o.name));
+        s.Set("started", json::Value::Bool(r.started));
+        s.Set("ok", json::Value::Bool(r.started && !r.died && !r.hung && r.errors.empty()));
+        s.Set("output", json::Value::String(r.output));
+        s.Set("exitCode", json::Value::Int((int64_t)(int)r.exit_code));
+        s.Set("died", json::Value::Bool(r.died));
+        s.Set("hung", json::Value::Bool(r.hung));
+        if (!r.errors.empty()) s.Set("error", json::Value::String(r.errors[0]));
+        if (const json::Value *evs = r.trace.find("events"))
+            s.Set("eventCount", json::Value::Int((int64_t)evs->items.size()));
+        if (const json::Value *te = r.profile.find("totalLineExecutions"))
+            s.Set("totalLineExecutions", *te);
+        return s;
+    };
+
+    auto extract_line_events = [](const json::Value &trace_obj) {
+        std::vector<json::Value> lines;
+        if (const json::Value *evs = trace_obj.find("events"))
+        {
+            if (evs->IsArray())
+            {
+                for (const auto &ev : evs->items)
+                {
+                    const json::Value *kv = ev.find("kind");
+                    if (!kv || kv->AsString() == "line")
+                        lines.push_back(ev);
+                }
+            }
+        }
+        return lines;
+    };
+
+    if (a_is_rust || b_is_rust)
+    {
+        json::Value tr_a = json::Value::Null();
+        json::Value tr_b = json::Value::Null();
+        json::Value sa, sb;
+        if (a_is_rust)
+        {
+            sa = run_rust_side(ia, rust_da, tr_a);
+        }
+        else
+        {
+            OneShotResult ra = sessions_.RunOneShot(oa, req);
+            tr_a = ra.trace;
+            sa = summarize_vanilla(oa, ra);
+        }
+        if (b_is_rust)
+        {
+            sb = run_rust_side(ib, rust_db, tr_b);
+        }
+        else
+        {
+            OneShotResult rb = sessions_.RunOneShot(ob, req);
+            tr_b = rb.trace;
+            sb = summarize_vanilla(ob, rb);
+        }
+
+        std::vector<json::Value> la_evs = extract_line_events(tr_a);
+        std::vector<json::Value> lb_evs = extract_line_events(tr_b);
+        size_t na = la_evs.size(), nb = lb_evs.size();
+        size_t nmin = na < nb ? na : nb;
+        bool trace_div = false;
+        size_t div_idx = 0;
+        json::Value step_a = json::Value::Null();
+        json::Value step_b = json::Value::Null();
+        if (na > 0 && nb > 0)
+        {
+            for (size_t i = 0; i < nmin; ++i)
+            {
+                int64_t la = la_evs[i].find("line") ? la_evs[i].find("line")->AsInt64(0) : 0;
+                int64_t lb = lb_evs[i].find("line") ? lb_evs[i].find("line")->AsInt64(0) : 0;
+                if (la != lb)
+                {
+                    trace_div = true;
+                    div_idx = i;
+                    step_a = la_evs[i];
+                    step_b = lb_evs[i];
+                    break;
+                }
+            }
+            if (!trace_div && na != nb)
+            {
+                trace_div = true;
+                div_idx = nmin;
+                if (nmin < na) step_a = la_evs[nmin];
+                if (nmin < nb) step_b = lb_evs[nmin];
+            }
+        }
+
+        bool eq_out = (sa.find("output")->AsString() == sb.find("output")->AsString());
+        std::string ea = sa.find("error") ? sa.find("error")->AsString() : std::string();
+        std::string eb = sb.find("error") ? sb.find("error")->AsString() : std::string();
+        bool eq_exit = ((sa.find("ok")->AsBool(false) == sb.find("ok")->AsBool(false)) &&
+                        (ea.empty() == eb.empty()));
+        json::Value div = json::Value::Object();
+        div.Set("diverged", json::Value::Bool(trace_div || !eq_out || !eq_exit));
+        div.Set("traceDiverged", json::Value::Bool(trace_div));
+        div.Set("index", json::Value::Int((int64_t)div_idx));
+        if (trace_div)
+            div.Set("firstDivergentEventIndex", json::Value::Int((int64_t)div_idx));
+        if (!step_a.IsNull()) div.Set("stepA", step_a);
+        if (!step_b.IsNull()) div.Set("stepB", step_b);
+
+        json::Value out = json::Value::Object();
+        out.Set("ok", json::Value::Bool(true));
+        out.Set("equivalentOutput", json::Value::Bool(eq_out));
+        out.Set("equivalentOutcome", json::Value::Bool(eq_exit));
+        out.Set("divergence", std::move(div));
+        out.Set("sideA", std::move(sa));
+        out.Set("sideB", std::move(sb));
+        return out;
+    }
+
+    OneShotResult ra = sessions_.RunOneShot(oa, req);
+    OneShotResult rb = sessions_.RunOneShot(ob, req);
+
+    const json::Value *evs_a = ra.trace.find("events");
+    const json::Value *evs_b = rb.trace.find("events");
+    size_t na = (evs_a && evs_a->IsArray()) ? evs_a->items.size() : 0;
+    size_t nb = (evs_b && evs_b->IsArray()) ? evs_b->items.size() : 0;
+    size_t nmin = na < nb ? na : nb;
+
+    bool diverged = false;
+    size_t div_idx = 0;
+    json::Value step_a = json::Value::Null();
+    json::Value step_b = json::Value::Null();
+    for (size_t i = 0; i < nmin; ++i)
+    {
+        const json::Value &ea = evs_a->items[i];
+        const json::Value &eb = evs_b->items[i];
+        int64_t la = ea.find("line") ? ea.find("line")->AsInt64(0) : 0;
+        int64_t lb = eb.find("line") ? eb.find("line")->AsInt64(0) : 0;
+        int64_t fa = ea.find("fileIndex") ? ea.find("fileIndex")->AsInt64(0) : 0;
+        int64_t fb = eb.find("fileIndex") ? eb.find("fileIndex")->AsInt64(0) : 0;
+        if (la != lb || fa != fb)
+        {
+            diverged = true;
+            div_idx = i;
+            step_a = ea;
+            step_b = eb;
+            break;
+        }
+    }
+    if (!diverged && na != nb)
+    {
+        diverged = true;
+        div_idx = nmin;
+        if (nmin < na) step_a = evs_a->items[nmin];
+        if (nmin < nb) step_b = evs_b->items[nmin];
+    }
+
+    bool eq_out = (ra.output == rb.output);
+    bool eq_exit = (ra.exit_code == rb.exit_code && ra.died == rb.died && ra.errors == rb.errors);
+
+    json::Value div = json::Value::Object();
+    div.Set("diverged", json::Value::Bool(diverged || !eq_out || !eq_exit));
+    div.Set("traceDiverged", json::Value::Bool(diverged));
+    div.Set("index", json::Value::Int((int64_t)div_idx));
+    if (!step_a.IsNull()) div.Set("stepA", step_a);
+    if (!step_b.IsNull()) div.Set("stepB", step_b);
+
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("equivalentOutput", json::Value::Bool(eq_out));
+    out.Set("equivalentOutcome", json::Value::Bool(eq_exit));
+    out.Set("divergence", std::move(div));
+    out.Set("sideA", summarize_vanilla(oa, ra));
+    out.Set("sideB", summarize_vanilla(ob, rb));
+    return out;
+}
+
+json::Value ToolRegistry::ToolMemoryRead(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("memory_read"));
+    if (const json::Value *v = args.find("address")) cmd.Set("address", *v);
+    if (const json::Value *v = args.find("size")) cmd.Set("size", *v);
+    if (const json::Value *v = args.find("format")) cmd.Set("format", *v);
+    json::Value reply;
+    if (!s->PayloadRpc(cmd, reply, 5000))
+        return ErrJson("payload did not answer memory_read");
+    return reply;
+}
+
+json::Value ToolRegistry::ToolModulesList(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("modules_list"));
+    json::Value reply;
+    if (!s->PayloadRpc(cmd, reply, 5000))
+        return ErrJson("payload did not answer modules_list");
+    return reply;
+}
+
+} // namespace hub

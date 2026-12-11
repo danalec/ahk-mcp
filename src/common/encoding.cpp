@@ -62,9 +62,9 @@ std::string EnsureUtf8Bom(const std::string &utf8)
     }
     std::string out;
     out.reserve(utf8.size() + 3);
-    out.push_back((char)0xEF);
-    out.push_back((char)0xBB);
-    out.push_back((char)0xBF);
+    out.push_back(static_cast<char>(static_cast<unsigned char>(0xEF)));
+    out.push_back(static_cast<char>(static_cast<unsigned char>(0xBB)));
+    out.push_back(static_cast<char>(static_cast<unsigned char>(0xBF)));
     out.append(utf8);
     return out;
 }
@@ -113,6 +113,42 @@ std::string ToLowerAscii(std::string s)
             c = (char)(c - 'A' + 'a');
     }
     return s;
+}
+
+std::string TrimAscii(const std::string &s)
+{
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n'))
+        ++a;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n'))
+        --b;
+    return s.substr(a, b - a);
+}
+
+std::wstring EnvW(const wchar_t *name)
+{
+    DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
+    if (!n)
+        return std::wstring();
+    std::wstring buf(n, L'\0');
+    DWORD got = GetEnvironmentVariableW(name, &buf[0], n);
+    if (got && got < n)
+        buf.resize(got);
+    else
+        buf.clear();
+    return buf;
+}
+
+bool FileExistsW(const std::wstring &p)
+{
+    DWORD attr = GetFileAttributesW(p.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+std::wstring DirOf(const std::wstring &p)
+{
+    size_t slash = p.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? std::wstring() : p.substr(0, slash);
 }
 
 } // namespace enc

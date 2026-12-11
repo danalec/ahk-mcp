@@ -30,12 +30,6 @@ std::wstring SelfExe()
     return std::wstring(buf, (size_t)n);
 }
 
-std::wstring DirOf(const std::wstring &path)
-{
-    size_t slash = path.find_last_of(L"\\/");
-    return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash);
-}
-
 bool ReadFileBytes(const std::wstring &path, std::string &out)
 {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -249,7 +243,7 @@ int wmain(int argc, wchar_t **argv)
     }
 
     std::wstring self = SelfExe();
-    std::wstring dir = DirOf(self);
+    std::wstring dir = enc::DirOf(self);
 #ifdef _WIN64
     const int kSelfBits = 64;
     std::wstring payload_path = dir + L"\\ahk-mcp-agent-x64.dll";

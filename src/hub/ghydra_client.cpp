@@ -111,6 +111,8 @@ bool HttpRequestRaw(const std::string &base_url, const std::string &method,
         return false;
     }
     WinHttpSetTimeouts(hSess, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+    DWORD retries = 0;
+    WinHttpSetOption(hSess, WINHTTP_OPTION_CONNECT_RETRIES, &retries, sizeof(retries));
 
     HINTERNET hConn = WinHttpConnect(hSess, host.c_str(), port, 0);
     if (!hConn)

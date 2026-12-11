@@ -19,13 +19,7 @@ namespace {
 const char *kClientProtocolVersion = "2025-03-26";
 const size_t kStderrTailMax = 8192;
 
-std::string TrimAscii(const std::string &s)
-{
-    size_t a = 0, b = s.size();
-    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
-    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
-    return s.substr(a, b - a);
-}
+using enc::TrimAscii;
 
 bool IsValidIdent(const std::string &s, size_t max_len)
 {
@@ -87,47 +81,6 @@ bool EndsWithI(const std::wstring &s, const wchar_t *suffix)
     return _wcsicmp(s.c_str() + s.size() - n, suffix) == 0;
 }
 
-std::wstring BuildEnvBlock(const std::vector<std::pair<std::wstring, std::wstring>> &overrides)
-{
-    std::vector<std::pair<std::wstring, std::wstring>> vars;
-    if (wchar_t *blk = GetEnvironmentStringsW())
-    {
-        for (const wchar_t *p = blk; *p; p += wcslen(p) + 1)
-        {
-            std::wstring entry(p);
-            size_t eq = entry.find(L'=', 1); // skip leading '=' of "=C:" entries
-            if (eq == std::wstring::npos) continue;
-            vars.emplace_back(entry.substr(0, eq), entry.substr(eq + 1));
-        }
-        FreeEnvironmentStringsW(blk);
-    }
-    for (const auto &kv : overrides)
-    {
-        bool replaced = false;
-        for (auto &v : vars)
-        {
-            if (_wcsicmp(v.first.c_str(), kv.first.c_str()) == 0)
-            {
-                v.second = kv.second;
-                replaced = true;
-                break;
-            }
-        }
-        if (!replaced)
-            vars.push_back(kv);
-    }
-    std::wstring block;
-    for (const auto &v : vars)
-    {
-        block += v.first;
-        block += L'=';
-        block += v.second;
-        block.push_back(L'\0');
-    }
-    block.push_back(L'\0');
-    return block;
-}
-
 json::Value TextResult(const std::string &text, bool is_error)
 {
     json::Value item = json::Value::Object();
@@ -160,7 +113,8 @@ std::string ErrorMessageOf(const json::Value &msg)
 // ---------------------------------------------------------------------------
 
 std::unique_ptr<UpstreamClient> UpstreamClient::Create(const std::string &name, const json::Value &spec,
-                                                       int hub_depth, std::string &err)
+                                                       int hub_depth, std::string &err,
+                                                       const UpstreamSecurityConfig &sec)
 {
     if (!IsValidIdent(name, 32))
     {
@@ -177,6 +131,7 @@ std::unique_ptr<UpstreamClient> UpstreamClient::Create(const std::string &name, 
     c->name_ = name;
     c->spec_ = spec;
     c->hub_depth_ = hub_depth;
+    c->sec_ = sec;
     c->prefix_ = StrField(spec, "prefix");
     if (c->prefix_.empty())
         c->prefix_ = name;
@@ -460,6 +415,8 @@ void UpstreamClient::ReaderLoop(HANDLE pipe, SOCKET sock)
 {
     std::string buf;
     char tmp[16384];
+    const size_t cap = std::max<size_t>(4096, sec_.max_frame_bytes);
+    bool framed_err = false;
     for (;;)
     {
         int got = 0;
@@ -480,16 +437,28 @@ void UpstreamClient::ReaderLoop(HANDLE pipe, SOCKET sock)
         size_t nl;
         while ((nl = buf.find('\n')) != std::string::npos)
         {
+            if (nl > cap)
+            {
+                framed_err = true;
+                break;
+            }
             std::string line = buf.substr(0, nl);
             buf.erase(0, nl + 1);
             HandleIncoming(line);
+        }
+        if (framed_err || buf.size() > cap)
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            last_error_ = "upstream frame exceeds max_frame_bytes (" + std::to_string(cap) + ")";
+            framed_err = true;
+            break;
         }
     }
     {
         std::lock_guard<std::mutex> lock(mu_);
         dead_ = true;
         connected_ = false;
-        if (!stopping_)
+        if (!stopping_ && !framed_err)
         {
             DWORD code = 0;
             if (child_proc_ && GetExitCodeProcess(child_proc_, &code) && code != STILL_ACTIVE)
@@ -531,7 +500,7 @@ bool UpstreamClient::ConnectLocked(std::string &err)
 
     if (transport_ == Transport::Stdio)
     {
-        if (!job_.Create())
+        if (!job_.Create(sec_.job))
         {
             err = "could not create Job Object for upstream";
             return false;
@@ -570,7 +539,7 @@ bool UpstreamClient::ConnectLocked(std::string &err)
         si.StartupInfo.hStdError = err_w;
         si.lpAttributeList = attrs_ok ? attrs : nullptr;
 
-        std::wstring env_block = BuildEnvBlock(env_);
+        std::wstring env_block = isolation::BuildSanitizedEnvBlock(sec_.sanitize_env, env_);
         std::vector<wchar_t> cmd(command_line_.begin(), command_line_.end());
         cmd.push_back(L'\0');
         PROCESS_INFORMATION pi{};
@@ -655,7 +624,7 @@ bool UpstreamClient::ConnectLocked(std::string &err)
             char ch;
             DWORD to = startup_timeout_ms_;
             setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&to, sizeof(to));
-            while (recv(s, &ch, 1, 0) == 1 && ch != '\n')
+            while (line.size() < 4096 && recv(s, &ch, 1, 0) == 1 && ch != '\n')
                 line.push_back(ch);
             DWORD inf = 0;
             setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&inf, sizeof(inf));
@@ -1307,7 +1276,12 @@ void UpstreamManager::LaunchRefresh(const std::string &name)
 
 bool UpstreamManager::Add(const std::string &name, const json::Value &spec, bool start_now, std::string &err)
 {
-    std::unique_ptr<UpstreamClient> made = UpstreamClient::Create(name, spec, hub_depth_, err);
+    UpstreamSecurityConfig sec_snap;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        sec_snap = sec_;
+    }
+    std::unique_ptr<UpstreamClient> made = UpstreamClient::Create(name, spec, hub_depth_, err, sec_snap);
     if (!made)
         return false;
     std::shared_ptr<UpstreamClient> client(made.release());
@@ -1472,6 +1446,14 @@ bool UpstreamManager::CompactProfile() const
 {
     std::lock_guard<std::mutex> lock(mu_);
     return compact_profile_;
+}
+
+void UpstreamManager::SetSecurityConfig(const UpstreamSecurityConfig &sec)
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    sec_ = sec;
+    for (auto &c : clients_)
+        c->SetSecurityConfig(sec_);
 }
 
 std::string UpstreamManager::ToolSignatureLocked() const

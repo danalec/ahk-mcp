@@ -67,7 +67,12 @@ $hubSrc = @(
     'src\hub\tool_index.cpp',
     'src\hub\artifact_store.cpp',
     'src\hub\dag.cpp',
-    'src\hub\tools.cpp'
+    'src\hub\tools.cpp',
+    'src\hub\tools_schema.cpp',
+    'src\hub\tools_exec.cpp',
+    'src\hub\tools_debug.cpp',
+    'src\hub\tools_ghydra.cpp',
+    'src\hub\tools_context.cpp'
 ) -join ' '
 
 $agentSrc = @(
@@ -81,7 +86,7 @@ $agentSrc = @(
     'src\agent\veh_guard.cpp'
 ) -join ' '
 
-$cflags = '/nologo /O2 /MT /EHsc /std:c++17 /W3 /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX'
+$cflags = '/nologo /O2 /MT /EHsc /std:c++17 /W4 /WX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX'
 
 $bat64 = Join-Path $env:TEMP ("build-ahk64-" + [guid]::NewGuid().ToString('N') + '.cmd')
 @(
@@ -113,6 +118,7 @@ $binDir = Join-Path $root 'bin'
 Get-ChildItem $binDir -Filter 'ahk-mcp.exe.old-*' -File -ErrorAction SilentlyContinue | ForEach-Object {
     Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
 }
+Remove-Item (Join-Path $binDir 'ahk-mcp-hub.exe') -Force -ErrorAction SilentlyContinue
 $targetExe = Join-Path $binDir 'ahk-mcp.exe'
 if (Test-Path $targetExe) {
     $isLocked = $false

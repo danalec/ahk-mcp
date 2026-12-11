@@ -19,6 +19,7 @@
 
 #include <winsock2.h>
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <mutex>
@@ -26,25 +27,10 @@
 
 namespace {
 
-std::wstring EnvW(const wchar_t *name)
-{
-    DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
-    if (!n)
-        return std::wstring();
-    std::wstring buf(n, L'\0');
-    DWORD got = GetEnvironmentVariableW(name, &buf[0], n);
-    if (got && got < n)
-        buf.resize(got);
-    else
-        buf.clear();
-    return buf;
-}
-
-bool FileExistsW(const std::wstring &p)
-{
-    DWORD attr = GetFileAttributesW(p.c_str());
-    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
-}
+using enc::DirOf;
+using enc::EnvW;
+using enc::FileExistsW;
+using enc::TrimAscii;
 
 std::wstring SelfExe()
 {
@@ -53,19 +39,16 @@ std::wstring SelfExe()
     return std::wstring(buf, (size_t)n);
 }
 
-std::wstring DirOf(const std::wstring &p)
-{
-    size_t slash = p.find_last_of(L"\\/");
-    return slash == std::wstring::npos ? std::wstring() : p.substr(0, slash);
-}
-
 class BufferedStdinReader {
 public:
-    BufferedStdinReader() : buf_(65536, '\0') {}
+    explicit BufferedStdinReader(size_t max_frame_bytes = 16ULL * 1024 * 1024)
+        : buf_(65536, '\0'),
+          max_frame_bytes_(std::max<size_t>(4096, max_frame_bytes)) {}
 
-    bool ReadLine(std::string &line)
+    bool ReadLine(std::string &line, bool &oversized)
     {
         line.clear();
+        oversized = false;
         HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
         if (!h || h == INVALID_HANDLE_VALUE)
             return false;
@@ -80,22 +63,44 @@ public:
                 if (nl)
                 {
                     size_t take = (const char *)nl - start;
-                    line.append(start, take);
-                    if (!line.empty() && line.back() == '\r')
-                        line.pop_back();
+                    if (!oversized)
+                    {
+                        if (line.size() + take > max_frame_bytes_)
+                        {
+                            oversized = true;
+                            line.clear();
+                        }
+                        else
+                        {
+                            line.append(start, take);
+                            if (!line.empty() && line.back() == '\r')
+                                line.pop_back();
+                        }
+                    }
                     pos_ += take + 1;
                     return true;
                 }
-                line.append(start, avail);
+                if (!oversized)
+                {
+                    if (line.size() + avail > max_frame_bytes_)
+                    {
+                        oversized = true;
+                        line.clear();
+                    }
+                    else
+                    {
+                        line.append(start, avail);
+                    }
+                }
                 pos_ = len_;
             }
 
             DWORD got = 0;
             if (!ReadFile(h, buf_.data(), (DWORD)buf_.size(), &got, nullptr) || got == 0)
             {
-                if (!line.empty() && line.back() == '\r')
+                if (!oversized && !line.empty() && line.back() == '\r')
                     line.pop_back();
-                return !line.empty();
+                return oversized || !line.empty();
             }
             pos_ = 0;
             len_ = (size_t)got;
@@ -106,6 +111,7 @@ private:
     std::string buf_;
     size_t pos_ = 0;
     size_t len_ = 0;
+    size_t max_frame_bytes_;
 };
 
 std::mutex g_stdout_mu;
@@ -120,14 +126,6 @@ void WriteLineStdout(const std::string &line)
     DWORD written = 0;
     WriteFile(h, out.data(), (DWORD)out.size(), &written, nullptr);
     FlushFileBuffers(h);
-}
-
-std::string TrimAscii(const std::string &s)
-{
-    size_t a = 0, b = s.size();
-    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
-    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
-    return s.substr(a, b - a);
 }
 
 bool ParseBoolStr(const std::string &s, bool def)
@@ -322,8 +320,8 @@ int wmain(int argc, wchar_t **argv)
         if (const json::Value *v = s.find("rustAhkSha256"))
             if (v->IsString()) sec_policy.rust_ahk_sha256 = TrimAscii(v->AsString());
         if (const json::Value *v = s.find("maxFrameBytes"))
-            if (v->IsNumber() && v->AsInt64(0) >= 65536)
-                sec_policy.max_frame_bytes = (size_t)v->AsInt64(16777216);
+            if (v->IsNumber() && v->AsInt64(0) >= 4096)
+                sec_policy.max_frame_bytes = (size_t)std::clamp<int64_t>(v->AsInt64(16777216), 4096, 256LL * 1024 * 1024);
         if (const json::Value *v = s.find("tokenFile"))
             if (v->IsString()) token_file = enc::Utf8ToWide(v->AsString());
     }
@@ -427,6 +425,12 @@ int wmain(int argc, wchar_t **argv)
         {
             sec_policy.isolate_rust_desktop = false;
         }
+        else if (a == L"--max-frame-bytes" && i + 1 < argc)
+        {
+            long long mfb = _wtoi64(argv[++i]);
+            if (mfb > 0)
+                sec_policy.max_frame_bytes = (size_t)std::clamp<long long>(mfb, 4096, 256LL * 1024 * 1024);
+        }
     }
     if (rust_token.empty() && !token_file.empty())
         ReadTrimmedFileW(token_file, rust_token);
@@ -481,6 +485,13 @@ int wmain(int argc, wchar_t **argv)
     hub::UpstreamManager upstreams;
     upstreams.SetHubDepth(hub_depth);
     upstreams.SetCompactProfile(is_compact);
+    {
+        hub::UpstreamSecurityConfig up_sec;
+        up_sec.job = sec_policy.job;
+        up_sec.sanitize_env = sec_policy.sanitize_env;
+        up_sec.max_frame_bytes = sec_policy.max_frame_bytes;
+        upstreams.SetSecurityConfig(up_sec);
+    }
     upstreams.SetCatalogChangedCallback([&tool_index] { tool_index.MarkDirty(); });
 
     hub::ToolRegistry registry(router, sessions, &ghydra, &rust_ahk, &upstreams);
@@ -539,12 +550,19 @@ int wmain(int argc, wchar_t **argv)
     });
     upstreams.StartAllAsync();
 
-    BufferedStdinReader stdin_reader;
+    BufferedStdinReader stdin_reader(sec_policy.max_frame_bytes);
     for (;;)
     {
         std::string line;
-        if (!stdin_reader.ReadLine(line))
+        bool oversized = false;
+        if (!stdin_reader.ReadLine(line, oversized))
             break;
+        if (oversized)
+        {
+            WriteLineStdout("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,"
+                            "\"message\":\"request frame exceeds max_frame_bytes\"}}");
+            continue;
+        }
         if (line.empty())
             continue;
 

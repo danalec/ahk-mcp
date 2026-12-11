@@ -203,6 +203,8 @@ bool PostEmbeddings(const std::string &embed_url, const std::string &model,
         return false;
     DWORD to = std::max<DWORD>(200, timeout_ms);
     WinHttpSetTimeouts(hSess, to, to, to, to);
+    DWORD retries = 0;
+    WinHttpSetOption(hSess, WINHTTP_OPTION_CONNECT_RETRIES, &retries, sizeof(retries));
 
     HINTERNET hConn = WinHttpConnect(hSess, host.c_str(), port, 0);
     if (!hConn)
@@ -344,6 +346,7 @@ void ToolIndex::Configure(const RagConfig &cfg)
         cfg_.top_k = 8;
     if (cfg_.timeout_ms == 0)
         cfg_.timeout_ms = 2500;
+    embed_backoff_until_ms_ = 0;
 }
 
 void ToolIndex::ConfigureFromJson(const json::Value &rag_obj)
@@ -521,6 +524,8 @@ bool ToolIndex::TrySemanticRerank(const std::string &query, const std::vector<si
         cfg = cfg_;
         if (cfg.embed_url.empty() || cfg.mode == "bm25" || docs_.empty())
             return false;
+        if (embed_backoff_until_ms_ != 0 && GetTickCount64() < embed_backoff_until_ms_)
+            return false;
         cat_hash = catalog_hash_;
         cache_key = cfg.embed_url + "|" + cfg.embed_model;
         if (embed_cache_hash_ != cat_hash || embed_cache_key_ != cache_key || doc_embeddings_.size() != docs_.size())
@@ -540,7 +545,11 @@ bool ToolIndex::TrySemanticRerank(const std::string &query, const std::vector<si
     {
         std::vector<std::vector<float>> fresh_vecs;
         if (!PostEmbeddings(cfg.embed_url, cfg.embed_model, catalog_texts, cfg.timeout_ms, fresh_vecs))
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            embed_backoff_until_ms_ = GetTickCount64() + 15000ULL;
             return false;
+        }
         std::lock_guard<std::mutex> lock(mu_);
         if (catalog_hash_ == cat_hash)
         {
@@ -553,7 +562,15 @@ bool ToolIndex::TrySemanticRerank(const std::string &query, const std::vector<si
 
     std::vector<std::vector<float>> q_vecs;
     if (!PostEmbeddings(cfg.embed_url, cfg.embed_model, {query}, cfg.timeout_ms, q_vecs) || q_vecs.empty())
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        embed_backoff_until_ms_ = GetTickCount64() + 15000ULL;
         return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        embed_backoff_until_ms_ = 0;
+    }
     const auto &qv = q_vecs[0];
 
     out_cos_scores.assign(candidate_indices.size(), 0.0);

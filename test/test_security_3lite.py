@@ -239,6 +239,91 @@ def main():
         finally:
             srv_proc.kill()
             srv_proc.wait(timeout=5)
+
+        # 7. Hub stdin --max-frame-bytes cap rejects oversized line & keeps connection alive
+        c_mfb = HubClient(["--config", empty_cfg, "--max-frame-bytes", "8192"])
+        try:
+            oversized = json.dumps({
+                "jsonrpc": "2.0",
+                "id": 901,
+                "method": "ping",
+                "pad": "A" * 10240,
+            })
+            c_mfb.send_raw(oversized)
+            err_line = c_mfb.recv(timeout=10)
+            err_doc = json.loads(err_line)
+            v_after = c_mfb.tool("version")
+            check("hub stdin --max-frame-bytes rejects oversized JSON-RPC line with -32600 and stays healthy",
+                  err_doc.get("error", {}).get("code") == -32600
+                  and "max_frame_bytes" in err_doc.get("error", {}).get("message", "")
+                  and v_after.get("ok") is True,
+                  repr((err_doc, v_after.get("ok"))))
+        finally:
+            c_mfb.close()
+
+        # 8. Stdio upstream 3-Lite: ambient secret stripping + explicit spec.env + max_frame_bytes cap
+        up_mock = os.path.join(tmp, "up_mock.py")
+        with open(up_mock, "w", encoding="utf-8") as f:
+            f.write(
+                "import json, os, sys\n"
+                "for raw in sys.stdin:\n"
+                "    raw = raw.strip()\n"
+                "    if not raw:\n"
+                "        continue\n"
+                "    req = json.loads(raw)\n"
+                "    rid = req.get('id')\n"
+                "    if rid is None:\n"
+                "        continue\n"
+                "    m = req.get('method', '')\n"
+                "    if m == 'initialize':\n"
+                "        res = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'm3', 'version': '1'}}\n"
+                "    elif m == 'tools/list':\n"
+                "        res = {'tools': [\n"
+                "            {'name': 'env_probe', 'description': 'probe', 'inputSchema': {'type': 'object', 'properties': {}}},\n"
+                "            {'name': 'huge', 'description': 'huge', 'inputSchema': {'type': 'object', 'properties': {}}},\n"
+                "        ]}\n"
+                "    elif m == 'tools/call':\n"
+                "        tn = req.get('params', {}).get('name', '')\n"
+                "        if tn == 'env_probe':\n"
+                "            payload = json.dumps({'secret': os.environ.get('OPENAI_API_KEY', ''), 'explicit': os.environ.get('EXPLICIT_UP_VAR', '')})\n"
+                "        else:\n"
+                "            payload = 'Z' * 16384\n"
+                "        res = {'content': [{'type': 'text', 'text': payload}]}\n"
+                "    else:\n"
+                "        res = {}\n"
+                "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': res}) + '\\n')\n"
+                "    sys.stdout.flush()\n"
+            )
+        up_cfg = os.path.join(tmp, "up3.json")
+        with open(up_cfg, "w", encoding="utf-8") as f:
+            json.dump({
+                "security": {"sanitizeEnv": True, "maxFrameBytes": 8192},
+                "upstreams": {
+                    "mock3": {
+                        "command": sys.executable,
+                        "args": ["-I", "-u", up_mock],
+                        "env": {"EXPLICIT_UP_VAR": "keep-explicit"},
+                        "exposure": "direct",
+                    }
+                },
+            }, f)
+        c_up = HubClient(["--config", up_cfg], env={"OPENAI_API_KEY": "sk-ambient-999"})
+        try:
+            c_up.call("tools/list", timeout=20)
+            env_res = c_up.tool("upstream_call", {"upstream": "mock3", "tool": "env_probe"})
+            env_json = env_res.get("json", {})
+            huge_res = c_up.tool("upstream_call", {"upstream": "mock3", "tool": "huge"})
+            check("stdio upstream strips ambient secret while keeping explicit spec.env",
+                  env_res.get("ok") is True
+                  and env_json.get("secret") == ""
+                  and env_json.get("explicit") == "keep-explicit",
+                  repr(env_res))
+            check("stdio upstream rejects response exceeding security.maxFrameBytes",
+                  huge_res.get("ok") is False
+                  and "max_frame_bytes" in huge_res.get("error", ""),
+                  repr(huge_res))
+        finally:
+            c_up.close()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

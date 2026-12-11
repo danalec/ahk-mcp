@@ -87,6 +87,16 @@ def main():
         def log_message(self, fmt, *args):
             return
 
+        def _send_bytes(self, status, content_type, body):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+            self.wfile.flush()
+
         def do_GET(self):
             base = f"http://127.0.0.1:{self.server.server_address[1]}"
             if self.path.startswith("/repos/AutoHotkey/AutoHotkey/releases"):
@@ -110,42 +120,28 @@ def main():
                         "assets": [{"name": "AutoHotkey_1.1.37.02.zip", "browser_download_url": f"{base}/dl/AutoHotkey_1.1.37.02.zip", "size": 100}],
                     },
                 ]).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(body)
+                self._send_bytes(200, "application/json", body)
                 return
 
             if self.path in ("/repos/HotKeyIt/ahkdll-v1-release", "/repos/HotKeyIt/ahkdll-v2-release"):
                 body = json.dumps({"default_branch": "master"}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(body)
+                self._send_bytes(200, "application/json", body)
                 return
 
             if "/commits/" in self.path:
                 body = json.dumps({"sha": "deadbeef1234567890"}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(body)
+                self._send_bytes(200, "application/json", body)
                 return
 
             if self.path in assets:
-                data = assets[self.path]
-                self.send_response(200)
-                self.send_header("Content-Type", "application/zip")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                self._send_bytes(200, "application/zip", assets[self.path])
                 return
 
-            self.send_response(404)
-            self.end_headers()
+            self._send_bytes(404, "text/plain", b"")
 
     class ReusableServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         daemon_threads = True
+        request_queue_size = 32
 
     srv = ReusableServer(("127.0.0.1", 0), MockGitHubHandler)
     port = srv.server_address[1]

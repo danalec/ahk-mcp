@@ -19,6 +19,7 @@ import argparse
 import datetime
 import glob
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -27,6 +28,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -218,6 +220,7 @@ def _github_headers():
     headers = {
         "User-Agent": "ahk-mcp-fetch-oracles/1.0",
         "Accept": "application/vnd.github+json",
+        "Connection": "close",
     }
     tok = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
     if tok.strip():
@@ -225,24 +228,57 @@ def _github_headers():
     return headers
 
 
-def _http_get_json(url, timeout=20):
-    req = urllib.request.Request(url, headers=_github_headers())
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+def _http_get_json(url, timeout=20, retries=3):
+    last_err = None
+    for attempt in range(retries):
+        req = urllib.request.Request(url, headers=_github_headers())
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if 400 <= exc.code < 500:
+                raise
+            last_err = exc
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+            last_err = exc
+        if attempt + 1 < retries:
+            time.sleep(0.15 * (attempt + 1))
+    raise last_err
 
 
-def _http_download(url, dest_file, timeout=120):
-    headers = {"User-Agent": "ahk-mcp-fetch-oracles/1.0"}
+def _http_download(url, dest_file, timeout=120, retries=3):
+    headers = {
+        "User-Agent": "ahk-mcp-fetch-oracles/1.0",
+        "Connection": "close",
+    }
     tok = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
     if tok.strip():
         headers["Authorization"] = f"Bearer {tok.strip()}"
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest_file, "wb") as out:
-        while True:
-            chunk = resp.read(65536)
-            if not chunk:
-                break
-            out.write(chunk)
+    last_err = None
+    for attempt in range(retries):
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest_file, "wb") as out:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+            return
+        except urllib.error.HTTPError as exc:
+            if 400 <= exc.code < 500:
+                raise
+            last_err = exc
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+            last_err = exc
+        try:
+            if os.path.exists(dest_file):
+                os.unlink(dest_file)
+        except OSError:
+            pass
+        if attempt + 1 < retries:
+            time.sleep(0.15 * (attempt + 1))
+    raise last_err
 
 
 def resolve_release_source(family, profiles, api_base="https://api.github.com",

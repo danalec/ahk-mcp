@@ -204,6 +204,7 @@ bool ToolRegistry::IsCompactCoreTool(const std::string &name)
            name == "check" ||
            name == "run" ||
            name == "oracle_config" ||
+           name == "key_history" ||
            name == "tool_search" ||
            name == "tool_call" ||
            name == "artifact_query" ||
@@ -294,6 +295,7 @@ json::Value ToolRegistry::CallTool(const std::string &name, const json::Value &a
     if (name == "symbols_list") return ToolSymbolsList(args);
     if (name == "runtime_inspect") return ToolRuntimeInspect(args);
     if (name == "gui_render") return ToolGuiRender(args);
+    if (name == "key_history") return ToolKeyHistory(args);
     if (name == "eval") return ToolEval(args);
     if (name == "call") return ToolCall(args);
     if (name == "watchpoint_set") return ToolWatchpointSet(args);

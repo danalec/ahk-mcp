@@ -32,6 +32,8 @@ struct OneShotRequest {
     uint32_t trace_capacity = 0;
     uint32_t win32_categories_mask = 0;
     bool render_gui = false;
+    bool block_hooks = false;
+    bool key_history = false;
 };
 
 struct OneShotResult {
@@ -49,6 +51,7 @@ struct OneShotResult {
     json::Value capabilities;
     json::Value trace;
     json::Value profile;
+    json::Value key_history;
     json::Value crash_report;
     std::string error_message;
     int error_line = 0;
@@ -68,6 +71,7 @@ struct DebugLaunchRequest {
     bool headless = true;
     bool suppress_dialogs = true;
     bool render_gui = false;
+    bool block_hooks = false;
     bool trace_enabled = false;
     uint32_t trace_capacity = 0;
 };
@@ -77,6 +81,7 @@ struct DebugAttachRequest {
     bool pause_on_attach = true;
     bool suppress_dialogs = true;
     bool render_gui = true;
+    bool block_hooks = false;
     bool trace_enabled = false;
     uint32_t trace_capacity = 0;
 };
@@ -90,6 +95,7 @@ struct DebugSession {
     bool headless = true;
     bool suppress_dialogs = true;
     bool render_gui = false;
+    bool block_hooks = false;
     bool attached = false;
 
     isolation::ScopedDesktop desk;
@@ -122,6 +128,7 @@ struct DebugSession {
     json::Value crash_report;
     json::Value final_trace;
     json::Value final_profile;
+    json::Value final_key_history;
     int64_t next_rpc_id = 1;
     std::map<int64_t, json::Value> rpc_replies;
 

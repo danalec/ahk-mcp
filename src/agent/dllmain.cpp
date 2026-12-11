@@ -16,6 +16,7 @@
 #include "eval_bridge.h"
 #include "iat_shield.h"
 #include "inspector.h"
+#include "key_tracker.h"
 #include "tracer.h"
 #include "veh_guard.h"
 
@@ -109,6 +110,14 @@ void OnProcessExit(UINT exit_code, void *)
         pkt.Set("exitCode", json::Value::Int((int64_t)(int)exit_code));
         pkt.Set("trace", tracer::ReadTraceJson(0, 2000, std::string(), 0));
         pkt.Set("profile", tracer::GetProfileJson());
+        SendPipeEvent(pkt);
+    }
+    if (key_tracker::HasActivity())
+    {
+        json::Value pkt = json::Value::Object();
+        pkt.Set("type", json::Value::String("event"));
+        pkt.Set("event", json::Value::String("final_key_history"));
+        pkt.Set("keyHistory", key_tracker::ReadHistoryJson(0, 500, std::string(), std::string()));
         SendPipeEvent(pkt);
     }
 }
@@ -437,7 +446,7 @@ json::Value HandleCommand(const json::Value &req)
         int64_t ticket = req.find("ticket") ? req.find("ticket")->AsInt64(0) : 0;
         json::Value data = json::Value::Object();
         json::Value res;
-        if (eval_bridge::CollectDeferred(ticket, res))
+        if (eval_bridge::CollectDeferred(ticket, res) || key_tracker::CollectDeferred(ticket, res))
             data = std::move(res);
         else
         {
@@ -499,12 +508,71 @@ json::Value HandleCommand(const json::Value &req)
             data.Set("id", *id_v);
         return data;
     }
+    if (cmd == "key_history")
+    {
+        std::string action = req.find("action") ? enc::ToLowerAscii(req.find("action")->AsString()) : "read";
+        if (action.empty())
+            action = "read";
+        json::Value data = json::Value::Object();
+        if (action == "read")
+        {
+            uint64_t since = req.find("sinceSeq") ? (uint64_t)req.find("sinceSeq")->AsInt64(0) : 0;
+            size_t max_ev = req.find("maxEvents") ? (size_t)req.find("maxEvents")->AsInt64(200) : 200;
+            std::string fk = req.find("filterKey") ? req.find("filterKey")->AsString() : std::string();
+            std::string ft = req.find("filterType") ? req.find("filterType")->AsString() : std::string();
+            data = key_tracker::ReadHistoryJson(since, max_ev, fk, ft);
+        }
+        else if (action == "clear")
+        {
+            key_tracker::ClearHistory();
+            data.Set("ok", json::Value::Bool(true));
+        }
+        else if (action == "hotkeys")
+        {
+            data = key_tracker::ListHotkeysJson();
+        }
+        else if (action == "hooks")
+        {
+            data = key_tracker::ListHooksJson();
+        }
+        else if (action == "toggle_hooks" || action == "reclaim_hooks")
+        {
+            bool reclaim = (action == "reclaim_hooks") || (req.find("reclaim") ? req.find("reclaim")->AsBool(false) : false);
+            bool enable = (action == "reclaim_hooks") ? true : (req.find("enabled") ? req.find("enabled")->AsBool(true) : true);
+            bool defer = req.find("defer") ? req.find("defer")->AsBool(false) : false;
+            data = key_tracker::ToggleHooks(enable, reclaim, defer);
+        }
+        else if (action == "inject")
+        {
+            std::string key = req.find("key") ? req.find("key")->AsString() : std::string();
+            uint32_t vk = req.find("vk") ? (uint32_t)req.find("vk")->AsInt64(0) : 0;
+            std::string mods = req.find("modifiers") ? req.find("modifiers")->AsString() : std::string();
+            std::string ev_mode = req.find("event") ? req.find("event")->AsString() : "press";
+            bool defer = req.find("defer") ? req.find("defer")->AsBool(false) : false;
+            data = key_tracker::InjectKey(key, vk, mods, ev_mode, defer);
+        }
+        else if (action == "conflicts")
+        {
+            data = key_tracker::ListHotkeysJson();
+        }
+        else
+        {
+            data.Set("ok", json::Value::Bool(false));
+            data.Set("error", json::Value::String("unknown key_history action: " + action));
+        }
+        data.Set("action", json::Value::String(action));
+        data.Set("type", json::Value::String("reply"));
+        if (const json::Value *id_v = req.find("id"))
+            data.Set("id", *id_v);
+        return data;
+    }
     if (cmd == "detach")
     {
         InterlockedExchange(&g_stopping, 1);
         veh_guard::Shutdown();
         inspector::Shutdown();
         tracer::Shutdown();
+        key_tracker::Uninstall();
         iat_shield::Uninstall();
         resp.Set("ok", json::Value::Bool(true));
         return resp;
@@ -590,6 +658,7 @@ __declspec(dllexport) int __stdcall Start(const ipc::InjectConfig *cfg)
                             g_cfg.render_gui != 0,
                             OnDialogEvent, nullptr,
                             OnProcessExit, nullptr);
+        key_tracker::Install(g_module, g_cfg.block_hooks != 0);
         discovery::Initialize(g_cfg.profiles_dir, g_pe_info, g_layout, g_caps);
         if (g_caps.mem_trace)
         {
@@ -650,6 +719,7 @@ __declspec(dllexport) void __stdcall Stop()
     veh_guard::Shutdown();
     inspector::Shutdown();
     tracer::Shutdown();
+    key_tracker::Uninstall();
     iat_shield::Uninstall();
     if (g_ipc_thread)
     {

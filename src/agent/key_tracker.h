@@ -1,0 +1,41 @@
+// In-process KeyHistory recorder, WH_KEYBOARD_LL/WH_MOUSE_LL + RegisterHotKey
+// proxy/virtualizer, live hook toggle/reclaim, and synthetic key injector.
+
+#pragma once
+
+#include "../common/json.h"
+#include <windows.h>
+#include <cstdint>
+#include <string>
+
+namespace key_tracker {
+
+// Installs IAT hooks on the main EXE (and AutoHotkey*.dll) and initializes the ring buffer.
+bool Install(HMODULE agent_module, bool block_hooks);
+
+// Unhooks any proxy hooks and restores all patched IAT slots cleanly (safe for debug_detach).
+void Uninstall();
+
+void SetBlockHooks(bool block);
+bool GetBlockHooks();
+bool HasActivity();
+void ClearHistory();
+
+json::Value ReadHistoryJson(uint64_t since_seq, size_t max_events,
+                            const std::string &filter_key,
+                            const std::string &filter_type);
+json::Value ListHotkeysJson();
+json::Value ListHooksJson();
+
+// Executes hook enable/disable/reclaim synchronously or deferred for DBGp pause safepoint.
+json::Value ToggleHooks(bool enable, bool reclaim_top, bool defer);
+
+// Dispatches WM_HOTKEY or KBDLLHOOKSTRUCT into the target AHK runtime.
+json::Value InjectKey(const std::string &key_spec, uint32_t vk_override,
+                      const std::string &modifiers_spec, const std::string &event_mode,
+                      bool defer);
+
+// Collects a deferred ToggleHooks or InjectKey safepoint result by ticket.
+bool CollectDeferred(int64_t ticket, json::Value &out_val);
+
+} // namespace key_tracker

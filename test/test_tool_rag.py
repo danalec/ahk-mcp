@@ -94,8 +94,8 @@ def main():
         c_full = AggClient(["--config", empty_cfg, "--tool-profile", "full"])
         try:
             names, _ = c_full.tool_names()
-            check("--tool-profile full exposes >= 42 built-ins (45)",
-                  len(names) == 45 and {"tool_search", "tool_call", "artifact_query", "pipeline_run", "gui_render"}.issubset(names),
+            check("--tool-profile full exposes >= 42 built-ins (46)",
+                  len(names) == 46 and {"tool_search", "tool_call", "artifact_query", "pipeline_run", "gui_render", "key_history"}.issubset(names),
                   f"count={len(names)}")
         finally:
             c_full.close()
@@ -120,7 +120,7 @@ def main():
         c = AggClient(["--config", compact_cfg])
         try:
             names, _ = c.tool_names()
-            core_expected = {"version", "check", "run", "oracle_config", "tool_search", "tool_call", "artifact_query", "pipeline_run"}
+            core_expected = {"version", "check", "run", "oracle_config", "tool_search", "tool_call", "artifact_query", "pipeline_run", "key_history"}
             non_dirmock = [n for n in names if not n.startswith("dirmock__")]
             check("compact profile exposes core <= 10 built-ins and respects direct vs deferred upstreams",
                   set(non_dirmock) == core_expected
@@ -208,7 +208,7 @@ def main():
         try:
             names_env, _ = c_env.tool_names()
             check("AHK_MCP_TOOL_PROFILE=compact shrinks tools/list",
-                  len(names_env) == 8,
+                  len(names_env) == 9,
                   f"count={len(names_env)} names={names_env}")
         finally:
             c_env.close()

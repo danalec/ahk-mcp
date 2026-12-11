@@ -42,6 +42,8 @@ json::Value ToolRegistry::ToolDebugLaunch(const json::Value &args)
         if (sdv->IsBool()) req.suppress_dialogs = sdv->AsBool(true);
     if (const json::Value *rgv = args.find("render_gui"))
         if (rgv->IsBool()) req.render_gui = rgv->AsBool(false);
+    if (const json::Value *bhv = args.find("block_hooks"))
+        if (bhv->IsBool()) req.block_hooks = bhv->AsBool(false);
     if (trv && trv->IsBool()) req.trace_enabled = trv->AsBool(false);
 
     std::string interp = (iv && iv->IsString() && !iv->AsString().empty()) ? iv->AsString() : "auto";
@@ -579,6 +581,8 @@ json::Value ToolRegistry::ToolDebugAttach(const json::Value &args)
         req.suppress_dialogs = args.find("suppress_dialogs")->AsBool(true);
     if (args.find("render_gui"))
         req.render_gui = args.find("render_gui")->AsBool(true);
+    if (args.find("block_hooks"))
+        req.block_hooks = args.find("block_hooks")->AsBool(false);
 
     std::shared_ptr<DebugSession> sess;
     std::string err;
@@ -1186,6 +1190,505 @@ json::Value ToolRegistry::ToolMemoryRead(const json::Value &args)
     if (!s->PayloadRpc(cmd, reply, 5000))
         return ErrJson("payload did not answer memory_read");
     return reply;
+}
+
+namespace {
+
+struct ParsedHotkeyBinding {
+    std::string file;
+    int line = 0;
+    std::string raw;
+    std::string norm_combo;
+    std::string base_key;
+    std::string mods;
+    std::string context = "global";
+    std::string kind = "static"; // static | dynamic
+    bool has_hook_prefix = false;
+    bool use_hook = false;
+    bool passthrough = false;
+    bool wildcard = false;
+    bool is_up = false;
+    bool suspend_exempt = false;
+};
+
+std::string CanonicalizeModifiersAndKey(const std::string &raw_lhs,
+                                        std::string &out_mods,
+                                        std::string &out_base,
+                                        bool &out_hook_prefix,
+                                        bool &out_passthrough,
+                                        bool &out_wildcard,
+                                        bool &out_up)
+{
+    std::string s = enc::TrimAscii(raw_lhs);
+    out_hook_prefix = false;
+    out_passthrough = false;
+    out_wildcard = false;
+    out_up = false;
+
+    std::string low = enc::ToLowerAscii(s);
+    if (low.size() > 3 && low.rfind(" up") == low.size() - 3)
+    {
+        out_up = true;
+        s = enc::TrimAscii(s.substr(0, s.size() - 3));
+        low = enc::ToLowerAscii(s);
+    }
+
+    bool m_ctrl = false, m_alt = false, m_shift = false, m_win = false;
+    bool m_lctrl = false, m_rctrl = false, m_lalt = false, m_ralt = false;
+    bool m_lshift = false, m_rshift = false, m_lwin = false, m_rwin = false;
+
+    size_t i = 0;
+    while (i + 1 < s.size())
+    {
+        char c = s[i];
+        char next = s[i + 1];
+        if (c == '$') { out_hook_prefix = true; ++i; continue; }
+        if (c == '~') { out_passthrough = true; ++i; continue; }
+        if (c == '*') { out_wildcard = true; ++i; continue; }
+        if (c == '<' || c == '>')
+        {
+            bool is_left = (c == '<');
+            if (next == '^') { if (is_left) m_lctrl = true; else m_rctrl = true; i += 2; continue; }
+            if (next == '!') { if (is_left) m_lalt = true; else m_ralt = true; i += 2; continue; }
+            if (next == '+') { if (is_left) m_lshift = true; else m_rshift = true; i += 2; continue; }
+            if (next == '#') { if (is_left) m_lwin = true; else m_rwin = true; i += 2; continue; }
+        }
+        if (c == '^') { m_ctrl = true; ++i; continue; }
+        if (c == '!') { m_alt = true; ++i; continue; }
+        if (c == '+') { m_shift = true; ++i; continue; }
+        if (c == '#') { m_win = true; ++i; continue; }
+        break;
+    }
+
+    out_base = enc::ToLowerAscii(enc::TrimAscii(s.substr(i)));
+    if (out_base == "return") out_base = "enter";
+    else if (out_base == "esc") out_base = "escape";
+    else if (out_base == "bs") out_base = "backspace";
+    else if (out_base == "del") out_base = "delete";
+    else if (out_base == "ins") out_base = "insert";
+
+    out_mods.clear();
+    if (m_ctrl) out_mods += "^";
+    if (m_lctrl) out_mods += "<^";
+    if (m_rctrl) out_mods += ">^";
+    if (m_alt) out_mods += "!";
+    if (m_lalt) out_mods += "<!";
+    if (m_ralt) out_mods += ">!";
+    if (m_shift) out_mods += "+";
+    if (m_lshift) out_mods += "<+";
+    if (m_rshift) out_mods += ">+";
+    if (m_win) out_mods += "#";
+    if (m_lwin) out_mods += "<#";
+    if (m_rwin) out_mods += ">#";
+
+    return out_mods + out_base + (out_up ? " up" : "");
+}
+
+std::string StripLineComment(const std::string &line, bool &in_block_comment)
+{
+    std::string out;
+    bool in_quote = false;
+    char quote_ch = 0;
+    for (size_t i = 0; i < line.size(); ++i)
+    {
+        if (in_block_comment)
+        {
+            if (line[i] == '*' && i + 1 < line.size() && line[i + 1] == '/')
+            {
+                in_block_comment = false;
+                ++i;
+            }
+            continue;
+        }
+        if (!in_quote && line[i] == '/' && i + 1 < line.size() && line[i + 1] == '*')
+        {
+            in_block_comment = true;
+            ++i;
+            continue;
+        }
+        if (!in_quote && (line[i] == '"' || line[i] == '\''))
+        {
+            in_quote = true;
+            quote_ch = line[i];
+            out.push_back(line[i]);
+            continue;
+        }
+        if (in_quote && line[i] == quote_ch)
+        {
+            in_quote = false;
+            out.push_back(line[i]);
+            continue;
+        }
+        if (!in_quote && line[i] == ';' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t'))
+            break;
+        out.push_back(line[i]);
+    }
+    return enc::TrimAscii(out);
+}
+
+void ParseScriptForHotkeys(const std::string &src, const std::string &label,
+                          std::vector<ParsedHotkeyBinding> &out_bindings,
+                          bool &out_explicit_keybd_hook)
+{
+    bool in_block = false;
+    std::string cur_hotif = "global";
+    bool cur_use_hook = false;
+    bool cur_suspend_exempt = false;
+    int brace_depth = 0;
+
+    size_t pos = 0;
+    int line_no = 0;
+    while (pos <= src.size())
+    {
+        size_t nl = src.find('\n', pos);
+        std::string raw_line = (nl == std::string::npos) ? src.substr(pos) : src.substr(pos, nl - pos);
+        if (!raw_line.empty() && raw_line.back() == '\r')
+            raw_line.pop_back();
+        ++line_no;
+
+        std::string line = StripLineComment(raw_line, in_block);
+        if (!line.empty())
+        {
+            std::string low = enc::ToLowerAscii(line);
+
+            if (low.rfind("#installkeybdhook", 0) == 0 || low.find("installkeybdhook(") != std::string::npos)
+                out_explicit_keybd_hook = true;
+
+            if (low.rfind("#hotif", 0) == 0 || low.rfind("#if", 0) == 0)
+            {
+                size_t sp = line.find_first_of(" \t");
+                std::string cond = (sp == std::string::npos) ? std::string() : enc::TrimAscii(line.substr(sp + 1));
+                cur_hotif = cond.empty() ? "global" : cond;
+            }
+            else if (low.rfind("#usehook", 0) == 0)
+            {
+                size_t sp = line.find_first_of(" \t,");
+                std::string arg = (sp == std::string::npos) ? std::string() : enc::ToLowerAscii(enc::TrimAscii(line.substr(sp + 1)));
+                if (arg.empty() || arg == "true" || arg == "on" || arg == "1")
+                    cur_use_hook = true;
+                else if (arg == "false" || arg == "off" || arg == "0")
+                    cur_use_hook = false;
+            }
+            else if (low.rfind("#suspendexempt", 0) == 0)
+            {
+                size_t sp = line.find_first_of(" \t");
+                std::string arg = (sp == std::string::npos) ? std::string() : enc::ToLowerAscii(enc::TrimAscii(line.substr(sp + 1)));
+                cur_suspend_exempt = (arg.empty() || arg == "true" || arg == "on" || arg == "1");
+            }
+            else if (brace_depth == 0)
+            {
+                // Static hotkey label `<lhs>::[body]` (not hotstring `::...::` and not `:=`)
+                size_t dcol = line.find("::");
+                if (dcol != std::string::npos && dcol > 0 && line[0] != ':')
+                {
+                    std::string lhs = enc::TrimAscii(line.substr(0, dcol));
+                    bool bad_lhs = lhs.empty() || lhs.find('=') != std::string::npos ||
+                                   lhs.find('(') != std::string::npos || lhs.find('"') != std::string::npos;
+                    if (!bad_lhs && (lhs.find(' ') == std::string::npos ||
+                                     lhs.find(" & ") != std::string::npos ||
+                                     enc::ToLowerAscii(lhs).rfind(" up") == lhs.size() - 3))
+                    {
+                        ParsedHotkeyBinding b;
+                        b.file = label;
+                        b.line = line_no;
+                        b.raw = lhs;
+                        b.context = cur_hotif;
+                        b.kind = "static";
+                        b.suspend_exempt = cur_suspend_exempt;
+                        b.norm_combo = CanonicalizeModifiersAndKey(lhs, b.mods, b.base_key,
+                                                                   b.has_hook_prefix, b.passthrough, b.wildcard, b.is_up);
+                        b.use_hook = cur_use_hook || b.has_hook_prefix || b.passthrough || b.wildcard ||
+                                     (cur_hotif != "global") || (lhs.find(" & ") != std::string::npos);
+                        out_bindings.push_back(std::move(b));
+                    }
+                }
+            }
+
+            // Also match dynamic Hotkey("combo", ...) calls cleanly
+            size_t hkp = low.find("hotkey(");
+            if (hkp != std::string::npos)
+            {
+                size_t q1 = line.find_first_of("\"'", hkp + 7);
+                if (q1 != std::string::npos)
+                {
+                    char qch = line[q1];
+                    size_t q2 = line.find(qch, q1 + 1);
+                    if (q2 != std::string::npos && q2 > q1 + 1)
+                    {
+                        std::string lhs = enc::TrimAscii(line.substr(q1 + 1, q2 - q1 - 1));
+                        if (!lhs.empty() && lhs != "If" && lhs != "IfWinActive")
+                        {
+                            ParsedHotkeyBinding b;
+                            b.file = label;
+                            b.line = line_no;
+                            b.raw = lhs;
+                            b.context = cur_hotif;
+                            b.kind = "dynamic";
+                            b.suspend_exempt = cur_suspend_exempt;
+                            b.norm_combo = CanonicalizeModifiersAndKey(lhs, b.mods, b.base_key,
+                                                                       b.has_hook_prefix, b.passthrough, b.wildcard, b.is_up);
+                            b.use_hook = cur_use_hook || b.has_hook_prefix || b.passthrough || b.wildcard ||
+                                         (cur_hotif != "global");
+                            out_bindings.push_back(std::move(b));
+                        }
+                    }
+                }
+            }
+
+            for (char c : line)
+            {
+                if (c == '{') ++brace_depth;
+                else if (c == '}' && brace_depth > 0) --brace_depth;
+            }
+        }
+
+        if (nl == std::string::npos)
+            break;
+        pos = nl + 1;
+    }
+}
+
+json::Value AnalyzeScriptHotkeyConflicts(const std::vector<std::pair<std::string, std::string>> &sources)
+{
+    std::vector<ParsedHotkeyBinding> bindings;
+    bool explicit_hook = false;
+    for (const auto &kv : sources)
+        ParseScriptForHotkeys(kv.second, kv.first, bindings, explicit_hook);
+
+    json::Value bind_arr = json::Value::Array();
+    for (const auto &b : bindings)
+    {
+        json::Value o = json::Value::Object();
+        o.Set("file", json::Value::String(b.file));
+        o.Set("line", json::Value::Int(b.line));
+        o.Set("raw", json::Value::String(b.raw));
+        o.Set("normalized", json::Value::String(b.norm_combo));
+        o.Set("baseKey", json::Value::String(b.base_key));
+        o.Set("context", json::Value::String(b.context));
+        o.Set("kind", json::Value::String(b.kind));
+        o.Set("mechanism", json::Value::String(b.use_hook ? "wh_keyboard_ll" : "register_hotkey"));
+        o.Set("passthrough", json::Value::Bool(b.passthrough));
+        o.Set("wildcard", json::Value::Bool(b.wildcard));
+        if (b.suspend_exempt)
+            o.Set("suspendExempt", json::Value::Bool(true));
+        bind_arr.Push(std::move(o));
+    }
+
+    json::Value conf_arr = json::Value::Array();
+    for (size_t i = 0; i < bindings.size(); ++i)
+    {
+        for (size_t j = i + 1; j < bindings.size(); ++j)
+        {
+            const auto &a = bindings[i];
+            const auto &b = bindings[j];
+            std::string ctx_a = enc::ToLowerAscii(a.context);
+            std::string ctx_b = enc::ToLowerAscii(b.context);
+            bool same_ctx = (ctx_a == ctx_b);
+            bool cross_file = (a.file != b.file);
+
+            std::string ctype;
+            std::string detail;
+            if (same_ctx && a.norm_combo == b.norm_combo && (a.use_hook != b.use_hook))
+            {
+                ctype = "hook_vs_reg";
+                detail = "Mixed RegisterHotKey vs WH_KEYBOARD_LL hook on '" + a.norm_combo +
+                         "' (LIFO hook can preempt RegisterHotKey)";
+            }
+            else if (same_ctx && a.norm_combo == b.norm_combo && !a.passthrough && !b.passthrough)
+            {
+                ctype = cross_file ? "global_overlap" : "duplicate";
+                detail = "Conflicting binding for '" + a.norm_combo + "' in context '" + a.context + "'";
+            }
+            else if (same_ctx && a.base_key == b.base_key && (a.wildcard != b.wildcard) && !a.is_up && !b.is_up)
+            {
+                ctype = "wildcard_shadow";
+                detail = "Wildcard '*' binding '" + (a.wildcard ? a.raw : b.raw) +
+                         "' can shadow modified binding '" + (a.wildcard ? b.raw : a.raw) + "'";
+            }
+            else if (cross_file && a.norm_combo == b.norm_combo &&
+                     (ctx_a == "global" || ctx_b == "global") && !a.passthrough && !b.passthrough)
+            {
+                ctype = "global_overlap";
+                detail = "Cross-script collision on '" + a.norm_combo + "' between '" + a.file + "' and '" + b.file + "'";
+            }
+
+            if (!ctype.empty())
+            {
+                json::Value c = json::Value::Object();
+                c.Set("type", json::Value::String(ctype));
+                c.Set("combo", json::Value::String(a.norm_combo));
+                c.Set("detail", json::Value::String(detail));
+                json::Value first = json::Value::Object();
+                first.Set("file", json::Value::String(a.file));
+                first.Set("line", json::Value::Int(a.line));
+                first.Set("raw", json::Value::String(a.raw));
+                first.Set("context", json::Value::String(a.context));
+                json::Value second = json::Value::Object();
+                second.Set("file", json::Value::String(b.file));
+                second.Set("line", json::Value::Int(b.line));
+                second.Set("raw", json::Value::String(b.raw));
+                second.Set("context", json::Value::String(b.context));
+                c.Set("first", std::move(first));
+                c.Set("second", std::move(second));
+                conf_arr.Push(std::move(c));
+            }
+        }
+    }
+
+    static const char *const kOsReserved[] = {
+        "#l", "^#l", "#d", "#e", "#r", "#u", "#x", "#tab", "^+esc", "^!del", "^!delete"
+    };
+    for (const auto &b : bindings)
+    {
+        for (const char *res_combo : kOsReserved)
+        {
+            if (b.norm_combo == res_combo)
+            {
+                json::Value c = json::Value::Object();
+                c.Set("type", json::Value::String("os_hotkey_conflict"));
+                c.Set("combo", json::Value::String(b.norm_combo));
+                c.Set("detail", json::Value::String("Windows OS reserves '" + b.norm_combo +
+                                                    "'; RegisterHotKey may fail or collide unless virtualized/hooked"));
+                json::Value first = json::Value::Object();
+                first.Set("file", json::Value::String(b.file));
+                first.Set("line", json::Value::Int(b.line));
+                first.Set("raw", json::Value::String(b.raw));
+                first.Set("context", json::Value::String(b.context));
+                c.Set("first", std::move(first));
+                conf_arr.Push(std::move(c));
+                break;
+            }
+        }
+    }
+
+    bool any_hook = explicit_hook;
+    for (const auto &b : bindings)
+        if (b.use_hook) any_hook = true;
+
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("installsKeyboardHook", json::Value::Bool(any_hook));
+    out.Set("bindingCount", json::Value::Int((int64_t)bindings.size()));
+    out.Set("conflictCount", json::Value::Int((int64_t)conf_arr.items.size()));
+    out.Set("bindings", std::move(bind_arr));
+    out.Set("conflicts", std::move(conf_arr));
+    return out;
+}
+
+} // namespace
+
+json::Value ToolRegistry::ToolKeyHistory(const json::Value &args)
+{
+    std::string action = args.find("action") ? enc::ToLowerAscii(args.find("action")->AsString()) : "read";
+    if (action.empty())
+        action = "read";
+
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+
+    // Standalone static conflict check without an active session
+    if (action == "conflicts" && sid.empty())
+    {
+        std::vector<std::pair<std::string, std::string>> sources;
+        if (const json::Value *sv = args.find("source"))
+        {
+            if (sv->IsString() && !sv->AsString().empty())
+                sources.emplace_back("<inline>", sv->AsString());
+        }
+        if (const json::Value *fv = args.find("file"))
+        {
+            if (fv->IsString() && !fv->AsString().empty())
+            {
+                std::string content;
+                if (!ReadFileUtf8ForInline(fv->AsString(), content))
+                    return ErrJson("could not read file for conflict analysis: " + fv->AsString());
+                sources.emplace_back(fv->AsString(), std::move(content));
+            }
+        }
+        if (const json::Value *arr = args.find("files"))
+        {
+            if (arr->IsArray())
+            {
+                for (const auto &item : arr->items)
+                {
+                    if (!item.IsString() || item.AsString().empty())
+                        continue;
+                    std::string content;
+                    if (!ReadFileUtf8ForInline(item.AsString(), content))
+                        return ErrJson("could not read file for conflict analysis: " + item.AsString());
+                    sources.emplace_back(item.AsString(), std::move(content));
+                }
+            }
+        }
+        if (sources.empty())
+            return ErrJson("conflicts action requires 'session_id', 'source', 'file', or 'files'");
+        return AnalyzeScriptHotkeyConflicts(sources);
+    }
+
+    auto s = sessions_.GetSession(sid);
+    if (!s)
+        return ErrJson("unknown debug session: " + sid);
+
+    bool paused_dbgp = false;
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        paused_dbgp = (s->state == "paused") && s->dbgp && s->dbgp->IsConnected();
+    }
+
+    bool needs_main_thread = (action == "toggle_hooks" || action == "reclaim_hooks" || action == "inject");
+
+    json::Value cmd = json::Value::Object();
+    cmd.Set("cmd", json::Value::String("key_history"));
+    cmd.Set("action", json::Value::String(action));
+    if (const json::Value *v = args.find("since_seq")) cmd.Set("sinceSeq", *v);
+    if (const json::Value *v = args.find("max_events")) cmd.Set("maxEvents", *v);
+    if (const json::Value *v = args.find("filter_key")) cmd.Set("filterKey", *v);
+    if (const json::Value *v = args.find("filter_type")) cmd.Set("filterType", *v);
+    if (const json::Value *v = args.find("enabled")) cmd.Set("enabled", *v);
+    if (const json::Value *v = args.find("reclaim")) cmd.Set("reclaim", *v);
+    if (const json::Value *v = args.find("key")) cmd.Set("key", *v);
+    if (const json::Value *v = args.find("vk")) cmd.Set("vk", *v);
+    if (const json::Value *v = args.find("modifiers")) cmd.Set("modifiers", *v);
+    if (const json::Value *v = args.find("event")) cmd.Set("event", *v);
+    if (needs_main_thread)
+        cmd.Set("defer", json::Value::Bool(paused_dbgp));
+
+    json::Value reply;
+    if (s->PayloadRpc(cmd, reply, 5000))
+    {
+        if (needs_main_thread && paused_dbgp && reply.find("deferred") && reply.find("deferred")->AsBool(false))
+        {
+            int64_t ticket = reply.find("ticket") ? reply.find("ticket")->AsInt64(0) : 0;
+            XmlNode st_resp;
+            s->dbgp->Command("status", st_resp, 4000);
+            json::Value col = json::Value::Object();
+            col.Set("cmd", json::Value::String("safepoint_collect"));
+            col.Set("ticket", json::Value::Int(ticket));
+            if (!s->PayloadRpc(col, reply, 5000))
+                return ErrJson("payload did not answer safepoint_collect for key_history");
+        }
+
+        if (action == "toggle_hooks" || action == "reclaim_hooks")
+        {
+            std::lock_guard<std::mutex> lock(s->mu);
+            if (const json::Value *bh = reply.find("blockHooks"))
+                s->block_hooks = bh->AsBool(s->block_hooks);
+        }
+        return reply;
+    }
+
+    if (action == "read")
+    {
+        for (int wait_try = 0; wait_try < 25; ++wait_try)
+        {
+            {
+                std::lock_guard<std::mutex> lock(s->mu);
+                if (!s->final_key_history.IsNull())
+                    return s->final_key_history;
+            }
+            Sleep(10);
+        }
+    }
+    return ErrJson("payload did not answer key_history");
 }
 
 json::Value ToolRegistry::ToolModulesList(const json::Value &args)

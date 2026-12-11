@@ -78,6 +78,7 @@ $hubSrc = @(
 $agentSrc = @(
     'src\agent\dllmain.cpp',
     'src\agent\iat_shield.cpp',
+    'src\agent\key_tracker.cpp',
     'src\agent\trampoline.cpp',
     'src\agent\discovery.cpp',
     'src\agent\tracer.cpp',

@@ -98,6 +98,8 @@ json::Value ToolRegistry::AllToolsList() const
         wc.Set("items", Prop("string", "Category name"));
         props.Set("win32_categories", std::move(wc));
         props.Set("render_gui", Prop("boolean", "Render script GUI windows on the target desktop instead of keeping them in memory (default false)"));
+        props.Set("block_hooks", Prop("boolean", "Virtualize WH_KEYBOARD_LL/WH_MOUSE_LL and RegisterHotKey so non-headless runs do not grab host input (default false)"));
+        props.Set("key_history", Prop("boolean", "Capture KeyHistory ring events (SendInput, keyhooks, RegisterHotKey) and return keyHistory in result (default false)"));
         list.Push(MakeTool("run", "Execute an AutoHotkey script in an isolated desktop with synchronous dialog capture.", std::move(props), {}));
     }
     {
@@ -114,6 +116,7 @@ json::Value ToolRegistry::AllToolsList() const
         props.Set("headless", Prop("boolean", "Run on isolated desktop (default true)"));
         props.Set("suppress_dialogs", Prop("boolean", "Capture and suppress MsgBox, FileSelect, and error dialogs in memory (default true)"));
         props.Set("render_gui", Prop("boolean", "Render script GUIs on screen immediately; when false (default), GUIs stay in memory until gui_render(action='show')"));
+        props.Set("block_hooks", Prop("boolean", "Virtualize WH_KEYBOARD_LL/WH_MOUSE_LL and RegisterHotKey so headless=false debug sessions do not hijack host keys (default false)"));
         props.Set("trace", Prop("boolean", "Enable in-memory trace ring buffer"));
         list.Push(MakeTool("debug_launch", "Launch an AutoHotkey script under an unmodified oracle in live debug mode.", std::move(props), {}));
     }
@@ -234,6 +237,7 @@ json::Value ToolRegistry::AllToolsList() const
         props.Set("trace_capacity", Prop("integer", "Optional ring buffer size (power of 2)"));
         props.Set("suppress_dialogs", Prop("boolean", "Enable IAT dialog shield on attached target (default true)"));
         props.Set("render_gui", Prop("boolean", "Keep existing GUI windows rendered on attach (default true; false suppresses subsequent shows)"));
+        props.Set("block_hooks", Prop("boolean", "Virtualize WH_KEYBOARD_LL/WH_MOUSE_LL and RegisterHotKey on attach (default false)"));
         list.Push(MakeTool("debug_attach", "Attach non-invasively to a running AutoHotkey process and open an interactive debug session.", std::move(props), {"pid"}));
     }
     {
@@ -261,6 +265,27 @@ json::Value ToolRegistry::AllToolsList() const
         props.Set("render_gui", Prop("boolean", "For action='configure': enable or disable automatic GUI rendering"));
         props.Set("suppress_dialogs", Prop("boolean", "For action='configure': enable or disable dialog/popup capture"));
         list.Push(MakeTool("gui_render", "Inspect in-memory script GUIs/controls without showing windows, or render/hide a GUI on demand during debugging.", std::move(props), {"session_id"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("session_id", Prop("string", "Debug session ID (required for live actions: read, clear, hotkeys, hooks, toggle_hooks, reclaim_hooks, inject; optional for conflicts)"));
+        props.Set("action", Prop("string", "Action: read (default) | clear | hotkeys | hooks | toggle_hooks | reclaim_hooks | inject | conflicts"));
+        props.Set("since_seq", Prop("integer", "For action='read': only return key events with seq >= since_seq"));
+        props.Set("max_events", Prop("integer", "For action='read': maximum events from tail (default 200)"));
+        props.Set("filter_key", Prop("string", "For action='read': case-insensitive key name substring filter"));
+        props.Set("filter_type", Prop("string", "For action='read': filter by event kind (key_down|key_up|mouse_down|mouse_up|hotkey_trigger|synthetic_send|post_key|hook_install|hook_remove|hotkey_register|hotkey_unregister|conflict|debugger_inject)"));
+        props.Set("enabled", Prop("boolean", "For action='toggle_hooks': true enables live OS hooks, false virtualizes/blocks them"));
+        props.Set("reclaim", Prop("boolean", "For action='toggle_hooks': also reinstall active hooks at top of Windows LIFO hook chain"));
+        props.Set("key", Prop("string", "For action='inject': key combo or name (e.g. 'F9', '^!k', 'Ctrl+Shift+P', 'Enter')"));
+        props.Set("vk", Prop("integer", "For action='inject': optional numeric Windows VK code override"));
+        props.Set("modifiers", Prop("string", "For action='inject': optional modifier string ('ctrl+alt', '^!', etc.)"));
+        props.Set("event", Prop("string", "For action='inject': press (default) | down | up"));
+        props.Set("source", Prop("string", "For action='conflicts': optional inline AHK script source to analyze statically"));
+        props.Set("file", Prop("string", "For action='conflicts': optional path to .ahk script file to analyze"));
+        json::Value files_prop = Prop("array", "For action='conflicts': multiple .ahk file paths to check for cross-script overlaps");
+        files_prop.Set("items", Prop("string", "File path"));
+        props.Set("files", std::move(files_prop));
+        list.Push(MakeTool("key_history", "Inspect live/final KeyHistory, active hotkeys and WH_KEYBOARD_LL hooks, toggle/reclaim hooks, inject test keys, and detect keybinding conflicts.", std::move(props), {}));
     }
     {
         json::Value props = json::Value::Object();

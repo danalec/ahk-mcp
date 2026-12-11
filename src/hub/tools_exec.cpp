@@ -725,6 +725,10 @@ json::Value ToolRegistry::ToolRun(const json::Value &args)
     if (trv && trv->IsBool()) req.trace = trv->AsBool(false);
     if (const json::Value *rgv = args.find("render_gui"))
         if (rgv->IsBool()) req.render_gui = rgv->AsBool(false);
+    if (const json::Value *bhv = args.find("block_hooks"))
+        if (bhv->IsBool()) req.block_hooks = bhv->AsBool(false);
+    if (const json::Value *khv = args.find("key_history"))
+        if (khv->IsBool()) req.key_history = khv->AsBool(false);
     req.win32_categories_mask = ParseWin32MaskArg(args.find("win32_categories"));
     if (req.win32_categories_mask != 0)
         req.trace = true;
@@ -810,6 +814,13 @@ json::Value ToolRegistry::ToolRun(const json::Value &args)
     {
         if (!r.trace.IsNull()) out.Set("trace", r.trace);
         if (!r.profile.IsNull()) out.Set("profile", r.profile);
+    }
+    if (req.key_history || !r.key_history.IsNull())
+    {
+        if (!r.key_history.IsNull())
+            out.Set("keyHistory", r.key_history);
+        else
+            out.Set("keyHistory", json::Value::Object());
     }
 
     return out;

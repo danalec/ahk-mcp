@@ -279,6 +279,7 @@ int wmain(int argc, wchar_t **argv)
     cfg.fast_trace_bypass = get_bool("fastTraceBypass", false) ? 1u : 0u;
     cfg.win32_categories_mask = (uint32_t)get_int("win32CategoriesMask", 0);
     cfg.render_gui = get_bool("renderGui", false) ? 1u : 0u;
+    cfg.block_hooks = get_bool("blockHooks", false) ? 1u : 0u;
 
     CopyWStr(cfg.pipe_name, _countof(cfg.pipe_name), enc::Utf8ToWide(get_str("pipeName")));
     CopyWStr(cfg.profiles_dir, _countof(cfg.profiles_dir), enc::Utf8ToWide(get_str("profilesDir")));

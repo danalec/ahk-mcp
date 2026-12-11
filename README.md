@@ -6,7 +6,7 @@ In-memory MCP debugger, flight recorder, profiler, hardware watchpoint, crash te
 - **`bin/ahk-mcp.exe` (x64)**: MCP JSON-RPC 2.0 stdio server and **upstream MCP aggregator** (`--upstream` / `upstreams` / `upstream_config`: stdio, Streamable HTTP, TCP), **context & orchestration layer** (`--tool-profile full|compact`, `ToolIndex` BM25 + optional WinHTTP semantic rerank via `tool_search`/`tool_call`, LRU RAM `ArtifactStore` + `--max-inline-bytes`/`--artifacts-dir` via `artifact_query`, and parallel `DagExecutor` via `pipeline_run` + config `pipelines` presets), multi-oracle router (`auto`, `v1`, `v1-x86`, `v2`, `v2.1`, `v2.1-x86`, `h-v1`, `h-v2`, `rust-v1`, `rust-v2`, `rust-v2.1`, `rust-h1`, `rust-h2`, plus `--config` / `AHK_MCP_CONFIG` / `oracles.json`, `--oracle` / `AHK_MCP_ORACLE_*`, `--hash` / `AHK_MCP_HASH_*`, and live `oracle_config`), isolated Win32 Desktop + Job Object supervisor, embedded loopback `127.0.0.1:0` DBGp server (supporting both vanilla AHK and Rust `ahk --debug`), diff-trace & matrix comparator (`diff_trace`, `probe_matrix`), optional WinHTTP GhydraMCP REST client (`--ghydra-url` / `GHYDRA_MCP_URL` / auto-discovery `127.0.0.1:8192..8207`), and built-in `RustAhkClient` MCP bridge (`--rust-ahk` / `--rust-ahk-tcp` / `rust_ahk_surface`).
 - **`bin/ahk-mcp-launch-x64.exe` & `bin/ahk-mcp-launch-x86.exe`**: Architecture-matched launchers & live-process attachers spawning suspended targets or opening running AutoHotkey PIDs and injecting the matching payload DLL.
 - **`bin/ahk-mcp-agent-x64.dll` & `bin/ahk-mcp-agent-x86.dll`**: Clean-room in-process payload providing:
-  - Synchronous IAT dialog suppression, memory-only GUI interception (`CreateWindowEx*`/`ShowWindow*`/`SetWindowPos`/`GetOpenFileName*`/`GetSaveFileName*`) with on-demand `gui_render`, & CRT/kernel exit trace flush (`MessageBox*`, `DialogBox*`, `TaskDialogIndirect`, `ExitProcess`, `exit`, `_exit`)
+  - Synchronous IAT dialog suppression, memory-only GUI interception (`CreateWindowEx*`/`ShowWindow*`/`SetWindowPos`/`GetOpenFileName*`/`GetSaveFileName*`) with on-demand `gui_render`, allocation-free 4096-entry KeyHistory/Hotkey/Hook ring (`SetWindowsHookEx*`, `RegisterHotKey`, `SendInput`, `keybd_event`, `PostMessage*`) with optional `block_hooks` virtualization, live `toggle_hooks`/`reclaim_hooks`, deterministic `inject` (`WM_HOTKEY`/`KBDLLHOOKSTRUCT`), & CRT/kernel exit trace flush (`MessageBox*`, `DialogBox*`, `TaskDialogIndirect`, `ExitProcess`, `exit`, `_exit`)
   - 3-tier memory discovery (SHA-256 JSON profile in `profiles/` -> `.rdata`/`.text` XRef scanner -> capability bitmap)
   - Clean-room x64 & x86 instruction-length decoder & inline prologue hooks on `Debugger::PreExecLine` and x64 `PreThrow` (SPSC ring flight recorder, `call_enter`/`call_leave` edges, exclusive + inclusive `callHotspots` QPC profiler, conditional/hit-count/logpoint rules)
   - Opt-in Enter+Exit Win32/COM/`DllCall` boundary IAT tracing (`file`, `window`, `registry`, `dll`, `process`, `com`) capturing `ret`, `lastError` (`A_LastError`-preserving), and `durationUs`
@@ -23,7 +23,7 @@ In-memory MCP debugger, flight recorder, profiler, hardware watchpoint, crash te
 
 ## Subdirectories & System Boundaries
 - `src`: [./src/README.md](./src/README.md) - Native C++17 hub, injectors, in-process payloads, and shared Win32/IPC/JSON/PE foundation.
-- `tools`: [./tools/README.md](./tools/README.md) - Oracle GitHub downloader (`tools/fetch_oracles.py` / `fetch-oracles.ps1`) & offline PE RVA/offset profiler (`tools/probe_profile.py`) outputting Tier-1 JSON profiles to `profiles/`.
+- `tools`: [./tools/README.md](./tools/README.md) - Oracle GitHub downloader (`tools/fetch_oracles.py` / `fetch-oracles.ps1`) & offline PE RVA/offset profiler (`tools/probe_profile.py`) outputting Tier-1 JSON profiles to `profiles/`; [./tools/ahk/README.md](./tools/ahk/README.md) - Modular AutoHotkey v2 Keybinding Layer, Conflict Detection & KeyHook Manager (`tools/ahk/KeyManager.ahk`, `KeyManagerDemo.ahk`).
 - `docs`: [./docs/security-3-lite.md](./docs/security-3-lite.md) - Security 3-Lite hardening guide across `ahk-mcp` and Rust `ahk` (elastic RAM, env sanitization, Low Integrity, config lock, `#Include` confinement, TCP `--serve` handshake); [./docs/rust-ahk-mcp-integration.md](./docs/rust-ahk-mcp-integration.md) - MCP interoperability guide, schema matrix, and dual-server differential workflow with the sibling Rust `ahk` (`--mcp` / `--serve`) project; [./docs/context-and-dag-design.md](./docs/context-and-dag-design.md) - Phased architecture spec for progressive Tool RAG (`tool_search`), Artifact Store (`artifact_query`), and declarative DAG orchestration (`pipeline_run`); [./docs/token-reduction-architecture.md](./docs/token-reduction-architecture.md) - Portuguese architectural summary of how Tool RAG, DAG (`pipeline_run`), Artifact Store (`artifact_query`), and MCP work together to cut LLM token consumption.
 
 ## Global Invariants
@@ -64,6 +64,28 @@ Requires Visual Studio Build Tools / MSVC (x64 & x86):
 ```powershell
 .\build.ps1
 ```
+
+## Floating VST-Patchbay MCP Semaphore Monitor (`bin/ahk-mcp-monitor.exe`)
+
+A separate, zero-dependency Rust (`#![no_std]` core + Win32 GDI/layered window & runtime-`dlopen` X11 backend) floating GUI tool under `monitor/` that probes configured MCP servers in parallel (`mcp_config.json`, `oracles.json`) and draws their live input/output routing topology, 3-lamp traffic-light semaphores, SHA-256 binary-hash match & syntax-parity LEDs, RTT oscilloscope sparklines, and animated Bezier patch cables like a VST audio rack:
+
+```powershell
+# Build bin\ahk-mcp-monitor.exe:
+.\monitor\build.ps1
+
+# Launch floating VST patchbay window (AHK ecosystem by default; [F] toggles ALL):
+.\bin\ahk-mcp-monitor.exe
+.\bin\ahk-mcp-monitor.exe --mini --theme nord
+
+# Headless CLI semaphore/hash/parity check, JSON report, or 24-bit BMP snapshot:
+.\bin\ahk-mcp-monitor.exe --check --smoke
+.\bin\ahk-mcp-monitor.exe --all --json --smoke
+.\bin\ahk-mcp-monitor.exe --dump-bmp patchbay.bmp --dump-mini-bmp mini.bmp
+```
+
+Features & controls:
+- **Themes & Chassis**: 4 themes (`[T]`: Obsidian, VintageAmber, NordStudio, HighContrastOled), brushed gradient aluminum + drop shadow, `[M]` Compact Mini-Rack (`560x48`), `Ctrl +/-/0` zoom (`85..150%`), `Alt+Wheel` opacity, `Ctrl+Alt+M` global show/hide + dynamic notification-area semaphore tray icon, and per-monitor position persistence (`state.json`).
+- **Diagnostics**: `[R]` / `[F5]` re-probe (`--probe-lazy` includes slow `npx`/`uvx` servers), `[S]` / `--smoke` live syntax-check parity runner (`x := 1 + 1`), `[F]` toggle `AHK`/`ALL`, `[A]` cycle auto-reprobe interval (`0|15|30|60s`), automatic file watcher (`mcp_config.json`, `oracles.json`, binaries), `[Tab]` / `[TOOLS]` paginated tool inspector, `Ctrl+C` copy diagnostics, `[O]` open binary folder, `[P]` pin topmost, right-click card menu, `[Esc]` quit.
 
 ## Fetching & Organizing AutoHotkey Binaries
 
@@ -130,7 +152,7 @@ Copy [`oracles.example.json`](./oracles.example.json) to `oracles.json` (gitigno
   - `--rust-ahk-sha256 <hex>` / `AHK_MCP_RUST_AHK_SHA256` / `security.rustAhkSha256` and `--no-rust-desktop-isolation` / `security.isolateRustDesktop`
 - **Live runtime updates (`oracle_config`)**: inspect, set, swap hashes (`sha256` or `adopt_current_hash: true`), clear back to defaults, reload `profiles/*.json`, or persist changes to `oracles.json` without restarting `ahk-mcp.exe`.
 - `--upstream <name>=<command line | http(s)://url | tcp://host:port | {json spec}>` (repeatable) — aggregate a third-party MCP server (see below).
-- `--tool-profile <full|compact>` or `AHK_MCP_TOOL_PROFILE` (or `"toolProfile"` in `oracles.json`; defaults to `full`): `compact` limits `tools/list` to 8 core tools (`version`, `check`, `run`, `oracle_config`, `tool_search`, `tool_call`, `artifact_query`, `pipeline_run`) while keeping all 44 built-ins and `"exposure": "deferred"` upstream tools searchable via `tool_search` and callable via `tool_call` / `pipeline_run`.
+- `--tool-profile <full|compact>` or `AHK_MCP_TOOL_PROFILE` (or `"toolProfile"` in `oracles.json`; defaults to `full`): `compact` limits `tools/list` to 9 core tools (`version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, `pipeline_run`) while keeping all 46 built-ins and `"exposure": "deferred"` upstream tools searchable via `tool_search` and callable via `tool_call` / `pipeline_run`.
 - `--max-inline-bytes <bytes>` or `AHK_MCP_MAX_INLINE_BYTES` (defaults to `12288` in `compact` profile, `0`/disabled in `full` unless configured via `"artifacts": { "maxInlineBytes": ... }`), `--max-artifact-bytes <bytes>` (default 64 MiB LRU RAM cap), and `--artifacts-dir <dir>` / `AHK_MCP_ARTIFACTS_DIR` (optional disk persistence for cross-process `artifactId` sharing). Pass `"inline": true` on any `tools/call` to bypass spilling.
 
 ### Context-Efficient Tool RAG, Artifact Store & Declarative DAG (`tool_search`, `artifact_query`, `pipeline_run`)
@@ -158,17 +180,18 @@ Copy [`oracles.example.json`](./oracles.example.json) to `oracles.json` (gitigno
 }
 ```
 
-### Exposed MCP Tools (45 built-in + upstream tools)
+### Exposed MCP Tools (46 built-in + upstream tools)
 
 | Category | Tools |
 |---|---|
-| Routing, Config & Validation | `version`, `oracle_config`, `check`, `run` (`render_gui?`), `probe_matrix` |
+| Routing, Config & Validation | `version`, `oracle_config`, `check`, `run` (`render_gui?`, `block_hooks?`, `key_history?`), `probe_matrix` |
 | Context RAG, Artifacts & DAG | `tool_search`, `tool_call`, `artifact_query`, `pipeline_run` |
 | Upstream MCP Aggregation | `upstream_config`, `upstream_call`, plus every aggregated `<prefix>__<tool>` |
-| DBGp Debug Control | `debug_launch` (`suppress_dialogs?`, `render_gui?`), `debug_attach`, `debug_detach`, `debug_terminate`, `debug_sessions`, `debug_continue`, `debug_pause`, `debug_step` |
+| DBGp Debug Control | `debug_launch` (`suppress_dialogs?`, `render_gui?`, `block_hooks?`), `debug_attach`, `debug_detach`, `debug_terminate`, `debug_sessions`, `debug_continue`, `debug_pause`, `debug_step` |
 | Breakpoints & Stack | `breakpoint_set` (line, exception, `condition`, `hit_condition`/`hit_value`, `log_message`), `breakpoint_list`, `breakpoint_remove`, `breakpoint_update`, `stack_get`, `vars_get`, `var_set` |
 | Flight Recorder & Profiler | `trace_control` (`win32_categories`: `file|window|registry|dll|process|com`, `trace_calls`), `trace_read`, `profile_get` (`hotspots` + `callHotspots`) |
-| Runtime Inspection, Memory & Eval | `symbols_list`, `runtime_inspect`, `gui_render`, `modules_list`, `memory_read`, `eval`, `call` |
+| KeyHistory, Hotkeys & Hooks | `key_history` (`read`, `clear`, `hotkeys`, `hooks`, `toggle_hooks`, `reclaim_hooks`, `inject`, `conflicts`) |
+| Runtime Inspection, Memory & Eval | `symbols_list`, `runtime_inspect` (`aspect`: `hotkeys`\|`key_history`\|`all`), `gui_render`, `modules_list`, `memory_read`, `eval`, `call` |
 | Hardware Watchpoints & Diff | `watchpoint_set`, `watchpoint_remove`, `diff_trace`, `rust_ahk_surface` |
 | Optional GhydraMCP Bridge | `ghydra_status`, `ghydra_decompile`, `ghydra_xrefs`, `ghydra_sync_crash`, `ghydra_discover_profile` |
 
@@ -192,3 +215,4 @@ Test suites:
 - `test/test_security_3lite.py` — Gate 13: Security 3-Lite elastic RAM policy (`auto`, `50%`, `4G`, `unlimited`), `--lock-config` mutation blocking, secret environment variable sanitization (`v2.1` + `rust-v2.1`), `--rust-ahk-sha256` pinning, `--low-integrity` desktop containment, and `--token-file` + Rust `--serve` token scrubbing
 - `test/test_headless_gui.py` — Gate 14: Memory-only GUI & zero-popup debugging across vanilla `v2.1` and Rust `rust-v2.1` (`suppress_dialogs=true` + `render_gui=false` decoupled from `headless`), `gui_render` (`list`, `inspect` child controls in memory, `show`, `hide`, `configure`), throw/error popup suppression, and `compact` `tool_search` discovery
 - `test/test_fetch_oracles.py` — Gate 15: GitHub release downloader & organizer (`v1`, `v2`, `v2.1`, `h-v1`, `h-v2`), Zip-Slip guard, custom directory/binary mapping (`use` + arch validation), installer path suggestions (`suggest`), non-destructive `oracles.json` updates, and `AHK_MCP_ORACLES_DIR` auto-discovery
+- `test/test_key_history.py` — Gate 16: `key_history` primary debugger tool (`read`, `hotkeys`, `hooks`, `toggle_hooks` across live & DBGp-paused safepoints, `reclaim_hooks`, deterministic `WM_HOTKEY`/`KBDLLHOOKSTRUCT` `inject`, static + cross-script `conflicts`), `block_hooks` virtualization, `run(..., key_history=true)`, `runtime_inspect` hotkey/history integration, `compact` profile core exposure, and `tools/ahk/KeyManager.ahk` verification on vanilla `v2.1` and `rust-v2.1`

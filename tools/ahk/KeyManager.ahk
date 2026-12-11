@@ -1,0 +1,494 @@
+#Requires AutoHotkey v2.0
+
+; Clean-room Keybinding, Layer, Conflict-Detection & KeyHook Manager for AutoHotkey v2.
+; Works standalone in any v2 script and pairs directly with ahk-mcp's `key_history` debugger.
+
+class KeyManager {
+    ActiveLayer := "default"
+    HookEnabled := true
+    RegisterOsHotkeys := true
+    DefaultConflictPolicy := "warn" ; warn | error | override | passthrough
+    OnConflict := ""
+    Layers := Map()
+    LayerOrder := []
+    Bindings := []
+    Conflicts := []
+    ReclaimCount := 0
+
+    __New(defaultLayer := "default", conflictPolicy := "warn", registerOsHotkeys := true) {
+        this.ActiveLayer := defaultLayer
+        this.DefaultConflictPolicy := conflictPolicy
+        this.RegisterOsHotkeys := registerOsHotkeys
+        this.DefineLayer("global")
+        if (defaultLayer != "global")
+            this.DefineLayer(defaultLayer)
+    }
+
+    DefineLayer(name, predicate := "") {
+        key := StrLower(Trim(name))
+        if (key = "")
+            throw ValueError("Layer name cannot be empty")
+        if !this.Layers.Has(key) {
+            this.Layers[key] := Map("name", name, "predicate", predicate)
+            this.LayerOrder.Push(key)
+        } else {
+            this.Layers[key]["predicate"] := predicate
+        }
+        return this
+    }
+
+    GetLayer() {
+        return this.ActiveLayer
+    }
+
+    SetLayer(name) {
+        key := StrLower(Trim(name))
+        if !this.Layers.Has(key)
+            this.DefineLayer(name)
+        prev := this.ActiveLayer
+        this.ActiveLayer := key
+        if (this.RegisterOsHotkeys)
+            this._RefreshOsBindings()
+        return prev
+    }
+
+    CycleLayer(order := "") {
+        list := (order is Array && order.Length > 0) ? order : this._SelectableLayers()
+        if (list.Length = 0)
+            return this.ActiveLayer
+        cur := StrLower(this.ActiveLayer)
+        idx := 0
+        for i, lyr in list {
+            if (StrLower(lyr) = cur) {
+                idx := i
+                break
+            }
+        }
+        nxt := (idx >= list.Length || idx = 0) ? list[1] : list[idx + 1]
+        this.SetLayer(nxt)
+        return this.ActiveLayer
+    }
+
+    ; Binds `keySpec` in `layer` with duplicate/wildcard/global conflict detection.
+    Bind(keySpec, callback, layer := "default", opts := "") {
+        lyrKey := StrLower(Trim(layer))
+        if !this.Layers.Has(lyrKey)
+            this.DefineLayer(layer)
+
+        policy := this.DefaultConflictPolicy
+        desc := ""
+        forceHook := false
+        suspendExempt := false
+        if (opts is Map) {
+            if opts.Has("conflictPolicy")
+                policy := opts["conflictPolicy"]
+            if opts.Has("description")
+                desc := opts["description"]
+            if opts.Has("forceHook")
+                forceHook := !!opts["forceHook"]
+            if opts.Has("suspendExempt")
+                suspendExempt := !!opts["suspendExempt"]
+        }
+
+        norm := KeyManager.NormalizeKey(keySpec)
+        effective := norm["spec"]
+        if (forceHook && !norm["hasHookPrefix"] && !norm["passthrough"] && !norm["wildcard"])
+            effective := "$" . effective
+
+        detected := this._FindConflicts(norm, lyrKey)
+        if (detected.Length > 0) {
+            for _, c in detected
+                this.Conflicts.Push(c)
+            if (this.OnConflict)
+                this.OnConflict.Call(detected)
+
+            if (policy = "error") {
+                throw ValueError("Hotkey conflict on '" . norm["normalized"] . "' in layer '" . lyrKey . "': " . detected[1]["type"])
+            } else if (policy = "override") {
+                for _, c in detected {
+                    if (c["type"] = "duplicate" && c.Has("existingIndex"))
+                        this._DisableBindingAt(c["existingIndex"])
+                }
+            }
+        }
+
+        entry := Map(
+            "raw", keySpec,
+            "effective", effective,
+            "normalized", norm["normalized"],
+            "baseKey", norm["baseKey"],
+            "modifiers", norm["modifiers"],
+            "layer", lyrKey,
+            "callback", callback,
+            "description", desc,
+            "enabled", true,
+            "passthrough", norm["passthrough"],
+            "wildcard", norm["wildcard"],
+            "isUp", norm["isUp"],
+            "usesHook", forceHook || norm["hasHookPrefix"] || norm["passthrough"] || norm["wildcard"] || (lyrKey != "global"),
+            "suspendExempt", suspendExempt
+        )
+        this.Bindings.Push(entry)
+
+        if (this.RegisterOsHotkeys)
+            this._ApplyOsBinding(entry, true)
+
+        return entry
+    }
+
+    Unbind(keySpec, layer := "default") {
+        lyrKey := StrLower(Trim(layer))
+        norm := KeyManager.NormalizeKey(keySpec)
+        removed := 0
+        i := this.Bindings.Length
+        while (i >= 1) {
+            b := this.Bindings[i]
+            if (b["layer"] = lyrKey && b["normalized"] = norm["normalized"]) {
+                if (this.RegisterOsHotkeys)
+                    this._ApplyOsBinding(b, false)
+                this.Bindings.RemoveAt(i)
+                removed += 1
+            }
+            i -= 1
+        }
+        return removed
+    }
+
+    Enable(keySpec, layer := "default") {
+        return this._SetEnabled(keySpec, layer, true)
+    }
+
+    Disable(keySpec, layer := "default") {
+        return this._SetEnabled(keySpec, layer, false)
+    }
+
+    Toggle(keySpec, layer := "default") {
+        lyrKey := StrLower(Trim(layer))
+        norm := KeyManager.NormalizeKey(keySpec)
+        for _, b in this.Bindings {
+            if (b["layer"] = lyrKey && b["normalized"] = norm["normalized"]) {
+                b["enabled"] := !b["enabled"]
+                if (this.RegisterOsHotkeys)
+                    this._ApplyOsBinding(b, b["enabled"])
+                return b["enabled"]
+            }
+        }
+        return false
+    }
+
+    ; Cleanly turns off hook hotkeys and releases InstallKeybdHook(false), or restores on top of LIFO stack.
+    SetHookEnabled(enabled, reclaimPriority := false) {
+        this.HookEnabled := !!enabled
+        if (!this.HookEnabled) {
+            for _, b in this.Bindings {
+                if (b["usesHook"] && b["enabled"]) {
+                    if (this.RegisterOsHotkeys)
+                        this._ApplyOsBinding(b, false)
+                }
+            }
+            if (this.RegisterOsHotkeys)
+                InstallKeybdHook(false)
+        } else {
+            if (this.RegisterOsHotkeys)
+                InstallKeybdHook(true, !!reclaimPriority)
+            if (reclaimPriority)
+                this.ReclaimCount += 1
+            if (this.RegisterOsHotkeys)
+                this._RefreshOsBindings()
+        }
+        return this.HookEnabled
+    }
+
+    ; Reinstalls WH_KEYBOARD_LL on top of Windows' hook chain if another app pre-empted it.
+    ReclaimHookPriority() {
+        this.HookEnabled := true
+        this.ReclaimCount += 1
+        if (this.RegisterOsHotkeys)
+            InstallKeybdHook(true, true)
+        return this.ReclaimCount
+    }
+
+    SuspendAll(mode := -1) {
+        Suspend(mode)
+        return !!A_IsSuspended
+    }
+
+    BindMasterToggle(keySpec := "^!F12", callback := "") {
+        fn := callback ? callback : (*) => this.SuspendAll(-1)
+        return this.Bind(keySpec, fn, "global", Map("description", "Master Suspend Toggle", "suspendExempt", true))
+    }
+
+    ; Uses InputHook so chord keys never hold global hotkeys permanently open.
+    BindLeader(triggerSpec, chordMap, timeoutMs := 1500, layer := "default") {
+        cb := (*) => this._RunLeader(chordMap, timeoutMs)
+        return this.Bind(triggerSpec, cb, layer, Map("description", "Leader Chord"))
+    }
+
+    GetConflicts() {
+        return this.Conflicts
+    }
+
+    ListBindings(layer := "") {
+        filter := StrLower(Trim(layer))
+        out := []
+        for _, b in this.Bindings {
+            if (filter != "" && b["layer"] != filter)
+                continue
+            out.Push(Map(
+                "raw", b["raw"],
+                "normalized", b["normalized"],
+                "layer", b["layer"],
+                "enabled", b["enabled"],
+                "usesHook", b["usesHook"],
+                "passthrough", b["passthrough"],
+                "wildcard", b["wildcard"],
+                "description", b["description"]
+            ))
+        }
+        return out
+    }
+
+    ExportStateJson() {
+        out := '{"activeLayer":' . KeyManager._JsonStr(this.ActiveLayer)
+        out .= ',"hookEnabled":' . (this.HookEnabled ? "true" : "false")
+        out .= ',"reclaimCount":' . this.ReclaimCount
+        out .= ',"bindingCount":' . this.Bindings.Length
+        out .= ',"conflictCount":' . this.Conflicts.Length
+        out .= ',"bindings":['
+        for i, b in this.Bindings {
+            if (i > 1)
+                out .= ","
+            out .= '{"raw":' . KeyManager._JsonStr(b["raw"])
+            out .= ',"normalized":' . KeyManager._JsonStr(b["normalized"])
+            out .= ',"layer":' . KeyManager._JsonStr(b["layer"])
+            out .= ',"enabled":' . (b["enabled"] ? "true" : "false")
+            out .= ',"usesHook":' . (b["usesHook"] ? "true" : "false")
+            out .= ',"passthrough":' . (b["passthrough"] ? "true" : "false") . "}"
+        }
+        out .= '],"conflicts":['
+        for i, c in this.Conflicts {
+            if (i > 1)
+                out .= ","
+            out .= '{"type":' . KeyManager._JsonStr(c["type"])
+            out .= ',"combo":' . KeyManager._JsonStr(c["combo"])
+            out .= ',"layer":' . KeyManager._JsonStr(c["layer"])
+            out .= ',"detail":' . KeyManager._JsonStr(c["detail"]) . "}"
+        }
+        out .= "]}"
+        return out
+    }
+
+    static NormalizeKey(keySpec) {
+        s := Trim(keySpec)
+        isUp := false
+        if (StrLen(s) > 3 && StrLower(SubStr(s, -2)) = " up") {
+            isUp := true
+            s := Trim(SubStr(s, 1, StrLen(s) - 3))
+        }
+
+        hasHookPrefix := false
+        passthrough := false
+        wildcard := false
+        mods := ""
+
+        while (StrLen(s) > 1) {
+            c := SubStr(s, 1, 1)
+            if (c = "$") {
+                hasHookPrefix := true
+                s := SubStr(s, 2)
+            } else if (c = "~") {
+                passthrough := true
+                s := SubStr(s, 2)
+            } else if (c = "*") {
+                wildcard := true
+                s := SubStr(s, 2)
+            } else if (c = "^" || c = "!" || c = "+" || c = "#") {
+                if !InStr(mods, c)
+                    mods .= c
+                s := SubStr(s, 2)
+            } else if ((c = "<" || c = ">") && StrLen(s) > 2) {
+                pair := SubStr(s, 1, 2)
+                if (SubStr(pair, 2, 1) = "^" || SubStr(pair, 2, 1) = "!" || SubStr(pair, 2, 1) = "+" || SubStr(pair, 2, 1) = "#") {
+                    mods .= pair
+                    s := SubStr(s, 3)
+                } else {
+                    break
+                }
+            } else {
+                break
+            }
+        }
+
+        ; Support "Ctrl+Alt+K" friendly strings too
+        if (InStr(s, "+") && StrLen(s) > 1) {
+            parts := StrSplit(s, "+")
+            loop parts.Length - 1 {
+                w := StrLower(Trim(parts[A_Index]))
+                if (w = "ctrl" || w = "control")
+                    mods .= "^"
+                else if (w = "alt")
+                    mods .= "!"
+                else if (w = "shift")
+                    mods .= "+"
+                else if (w = "win" || w = "lwin")
+                    mods .= "#"
+            }
+            s := Trim(parts[parts.Length])
+        }
+
+        baseKey := StrLower(Trim(s))
+        if (baseKey = "return")
+            baseKey := "enter"
+        else if (baseKey = "esc")
+            baseKey := "escape"
+
+        canonMods := ""
+        for _, sym in ["^", "<^", ">^", "!", "<!", ">!", "+", "<+", ">+", "#", "<#", ">#"] {
+            if InStr(mods, sym)
+                canonMods .= sym
+        }
+
+        normalized := canonMods . baseKey . (isUp ? " up" : "")
+        effSpec := (hasHookPrefix ? "$" : "") . (passthrough ? "~" : "") . (wildcard ? "*" : "") . normalized
+        return Map(
+            "spec", effSpec,
+            "normalized", normalized,
+            "baseKey", baseKey,
+            "modifiers", canonMods,
+            "hasHookPrefix", hasHookPrefix,
+            "passthrough", passthrough,
+            "wildcard", wildcard,
+            "isUp", isUp
+        )
+    }
+
+    _SelectableLayers() {
+        out := []
+        for _, k in this.LayerOrder {
+            if (k != "global")
+                out.Push(k)
+        }
+        return out
+    }
+
+    _FindConflicts(norm, lyrKey) {
+        found := []
+        for idx, existing in this.Bindings {
+            if !existing["enabled"]
+                continue
+            sameLayer := (existing["layer"] = lyrKey)
+            if (sameLayer && existing["normalized"] = norm["normalized"] && !norm["passthrough"] && !existing["passthrough"]) {
+                found.Push(Map(
+                    "type", "duplicate",
+                    "combo", norm["normalized"],
+                    "layer", lyrKey,
+                    "existingIndex", idx,
+                    "detail", "Duplicate hotkey '" . norm["normalized"] . "' already bound in layer '" . lyrKey . "'"
+                ))
+            } else if (sameLayer && existing["baseKey"] = norm["baseKey"] && (existing["wildcard"] != norm["wildcard"]) && !existing["isUp"] && !norm["isUp"]) {
+                found.Push(Map(
+                    "type", "wildcard_shadow",
+                    "combo", norm["normalized"],
+                    "layer", lyrKey,
+                    "existingIndex", idx,
+                    "detail", "Wildcard '*' hotkey shadows modified hotkey on '" . norm["baseKey"] . "' in layer '" . lyrKey . "'"
+                ))
+            } else if (!sameLayer && (existing["layer"] = "global" || lyrKey = "global") && existing["normalized"] = norm["normalized"] && !norm["passthrough"] && !existing["passthrough"]) {
+                found.Push(Map(
+                    "type", "global_overlap",
+                    "combo", norm["normalized"],
+                    "layer", lyrKey,
+                    "existingIndex", idx,
+                    "detail", "Layer '" . lyrKey . "' binding '" . norm["normalized"] . "' overlaps global binding"
+                ))
+            }
+        }
+        return found
+    }
+
+    _SetEnabled(keySpec, layer, state) {
+        lyrKey := StrLower(Trim(layer))
+        norm := KeyManager.NormalizeKey(keySpec)
+        count := 0
+        for _, b in this.Bindings {
+            if (b["layer"] = lyrKey && b["normalized"] = norm["normalized"]) {
+                b["enabled"] := !!state
+                if (this.RegisterOsHotkeys)
+                    this._ApplyOsBinding(b, b["enabled"])
+                count += 1
+            }
+        }
+        return count
+    }
+
+    _DisableBindingAt(idx) {
+        if (idx >= 1 && idx <= this.Bindings.Length) {
+            b := this.Bindings[idx]
+            b["enabled"] := false
+            if (this.RegisterOsHotkeys)
+                this._ApplyOsBinding(b, false)
+        }
+    }
+
+    _LayerCondFn(lyrKey) {
+        meta := this.Layers.Has(lyrKey) ? this.Layers[lyrKey] : ""
+        pred := (meta is Map) ? meta["predicate"] : ""
+        if (lyrKey = "global") {
+            return pred ? (*) => pred.Call() : (*) => true
+        }
+        return pred
+            ? (*) => (this.ActiveLayer = lyrKey && pred.Call())
+            : (*) => (this.ActiveLayer = lyrKey)
+    }
+
+    _ApplyOsBinding(entry, turnOn) {
+        cond := this._LayerCondFn(entry["layer"])
+        HotIf(cond)
+        try {
+            if (turnOn && this.HookEnabled || (!entry["usesHook"] && turnOn)) {
+                opt := entry["suspendExempt"] ? "On S" : "On"
+                try {
+                    Hotkey(entry["effective"], entry["callback"], opt)
+                } catch {
+                    Hotkey(entry["effective"], entry["callback"], "On")
+                }
+            } else {
+                try {
+                    Hotkey(entry["effective"], "Off")
+                } catch {
+                }
+            }
+        } finally {
+            HotIf()
+        }
+    }
+
+    _RefreshOsBindings() {
+        for _, b in this.Bindings
+            this._ApplyOsBinding(b, b["enabled"])
+    }
+
+    _RunLeader(chordMap, timeoutMs) {
+        ih := InputHook("L1 T" . (timeoutMs / 1000.0))
+        ih.Start()
+        ih.Wait()
+        k := ih.Input
+        ih.Stop()
+        if (k = "")
+            return
+        if (chordMap.Has(k))
+            chordMap[k].Call()
+        else if (chordMap.Has(StrLower(k)))
+            chordMap[StrLower(k)].Call()
+    }
+
+    static _JsonStr(val) {
+        s := String(val)
+        s := StrReplace(s, "\", "\\")
+        s := StrReplace(s, '"', '\"')
+        s := StrReplace(s, "`n", "\n")
+        s := StrReplace(s, "`r", "\r")
+        s := StrReplace(s, "`t", "\t")
+        return '"' . s . '"'
+    }
+}

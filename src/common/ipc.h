@@ -27,6 +27,7 @@ struct InjectConfig {
     uint32_t fast_trace_bypass;    // 1 = fast-bypass PreExecLine Winsock polling (one-shot trace)
     uint32_t win32_categories_mask; // bitmask: 1=file, 2=window, 4=registry, 8=dll, 16=process, 32=com
     uint32_t render_gui;           // 0 = memory-only GUI (suppress ShowWindow/WS_VISIBLE), 1 = render GUIs normally
+    uint32_t block_hooks;          // 1 = virtualize WH_KEYBOARD_LL/WH_MOUSE_LL/RegisterHotKey (key_history still captured)
     wchar_t pipe_name[128];        // \\.\pipe\ahk-mcp-...
     wchar_t profiles_dir[512];     // directory containing *.json Tier-1 profiles
     wchar_t script_path[512];      // primary script path for reporting

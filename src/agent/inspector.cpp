@@ -2,6 +2,7 @@
 
 #include "inspector.h"
 #include "iat_shield.h"
+#include "key_tracker.h"
 #include "trampoline.h"
 #include "../common/encoding.h"
 
@@ -834,12 +835,25 @@ json::Value InspectRuntime(const discovery::TargetLayout &layout,
 
     if (aspect == "all" || aspect == "hotkeys")
     {
-        out.Set("hotkeys", json::Value::Array());
+        json::Value hk = key_tracker::ListHotkeysJson();
+        json::Value hl = key_tracker::ListHooksJson();
+        if (const json::Value *arr = hk.find("hotkeys"))
+            out.Set("hotkeys", *arr);
+        else
+            out.Set("hotkeys", json::Value::Array());
+        if (const json::Value *ha = hl.find("hooks"))
+            out.Set("hooks", *ha);
+        if (const json::Value *cf = hk.find("conflicts"))
+            out.Set("hotkeyConflicts", *cf);
     }
 
     if (aspect == "all" || aspect == "key_history")
     {
-        out.Set("keyHistory", json::Value::Array());
+        json::Value kh = key_tracker::ReadHistoryJson(0, 100, std::string(), std::string());
+        if (const json::Value *evs = kh.find("events"))
+            out.Set("keyHistory", *evs);
+        else
+            out.Set("keyHistory", json::Value::Array());
     }
 
     if (aspect == "all" || aspect == "dialogs")

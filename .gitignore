@@ -16,3 +16,5 @@ __pycache__/
 *.tmp
 oracles.json
 oracles/
+monitor/target/
+monitor/target-win/

@@ -73,7 +73,7 @@ Configure both servers in an IDE/agent MCP config so the assistant can query Rus
 {
   "mcpServers": {
     "ahk-rust": {
-      "command": "C:\\Users\\danalec\\Documents\\src\\ahk-project\\ahk\\target\\release\\ahk.exe",
+      "command": "C:\\path\\to\\ahk-project\\ahk\\target\\release\\ahk.exe",
       "args": ["--mcp"],
       "env": {
         "AHK_MCP_DIALOGS": "auto",
@@ -81,10 +81,10 @@ Configure both servers in an IDE/agent MCP config so the assistant can query Rus
       }
     },
     "ahk-mcp": {
-      "command": "C:\\Users\\danalec\\Documents\\src\\ahk-project\\ahk-mcp\\bin\\ahk-mcp.exe",
+      "command": "C:\\path\\to\\ahk-project\\ahk-mcp\\bin\\ahk-mcp.exe",
       "args": [
         "--profiles-dir",
-        "C:\\Users\\danalec\\Documents\\src\\ahk-project\\ahk-mcp\\profiles"
+        "C:\\path\\to\\ahk-project\\ahk-mcp\\profiles"
       ]
     }
   }
@@ -176,11 +176,11 @@ class RustAhkTcpClient:
 
 
 rust = StdioMcpClient(
-    [r"C:\Users\danalec\Documents\src\ahk-project\ahk\target\release\ahk.exe", "--mcp"],
+    [r"C:\path\to\ahk-project\ahk\target\release\ahk.exe", "--mcp"],
     env={"AHK_MCP_DIALOGS": "auto", "AHK_MCP_TIMEOUT": "10"},
 )
 inj = StdioMcpClient(
-    [r"C:\Users\danalec\Documents\src\ahk-project\ahk-mcp\bin\ahk-mcp.exe"]
+    [r"C:\path\to\ahk-project\ahk-mcp\bin\ahk-mcp.exe"]
 )
 
 try:

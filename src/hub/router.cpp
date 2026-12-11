@@ -856,24 +856,50 @@ void OracleRouter::DiscoverDefaultsLocked(const std::wstring &hub_dir)
     // Sibling trees relative to ahk-mcp\bin\ (..) -> ahk-project
     std::wstring proj = hub_dir + L"\\..\\..";
 
-    // Inspect Program Files\AutoHotkey\v2\AutoHotkey64.exe & AutoHotkey32.exe (could be 2.0.x or 2.1-alpha)
-    std::wstring pf_v2_64 = L"C:\\Program Files\\AutoHotkey\\v2\\AutoHotkey64.exe";
-    if (FileExistsW(pf_v2_64))
+    // Predefined organized oracles directory (AHK_MCP_ORACLES_DIR or <hub_root>\oracles)
+    std::wstring oracles_dir = EnvW(L"AHK_MCP_ORACLES_DIR");
+    if (oracles_dir.empty())
+        oracles_dir = hub_dir + L"\\..\\oracles";
+
+    RegisterCandidateLocked("v2", Dialect::V2, oracles_dir + L"\\v2\\AutoHotkey64.exe");
+    RegisterCandidateLocked("v2-x86", Dialect::V2, oracles_dir + L"\\v2\\AutoHotkey32.exe");
+    RegisterCandidateLocked("v2.1", Dialect::V21, oracles_dir + L"\\v2.1\\AutoHotkey64.exe");
+    RegisterCandidateLocked("v2.1-x86", Dialect::V21, oracles_dir + L"\\v2.1\\AutoHotkey32.exe");
+    RegisterCandidateLocked("v1", Dialect::V1, oracles_dir + L"\\v1\\AutoHotkeyU64.exe");
+    RegisterCandidateLocked("v1-x86", Dialect::V1, oracles_dir + L"\\v1\\AutoHotkeyU32.exe");
+    RegisterCandidateLocked("h-v2", Dialect::HV2, oracles_dir + L"\\h-v2\\x64w\\AutoHotkey.exe");
+    RegisterCandidateLocked("h-v2-x86", Dialect::HV2, oracles_dir + L"\\h-v2\\Win32w\\AutoHotkey.exe");
+    RegisterCandidateLocked("h-v1", Dialect::HV1, oracles_dir + L"\\h-v1\\x64w\\AutoHotkey.exe");
+    RegisterCandidateLocked("h-v1-x86", Dialect::HV1, oracles_dir + L"\\h-v1\\Win32w\\AutoHotkey.exe");
+
+    // Inspect Program Files\AutoHotkey\v2 and per-user %LOCALAPPDATA%\Programs\AutoHotkey\v2
+    std::vector<std::wstring> install_roots = {L"C:\\Program Files\\AutoHotkey"};
+    std::wstring local_app = EnvW(L"LOCALAPPDATA");
+    if (!local_app.empty())
+        install_roots.push_back(local_app + L"\\Programs\\AutoHotkey");
+
+    for (const auto &root : install_roots)
     {
-        std::string ver = pe::FileVersionOf(pf_v2_64);
-        if (ver.rfind("2.0.", 0) == 0)
-            RegisterCandidateLocked("v2", Dialect::V2, pf_v2_64);
-        else if (ver.rfind("2.1", 0) == 0)
-            RegisterCandidateLocked("v2.1", Dialect::V21, pf_v2_64);
-    }
-    std::wstring pf_v2_32 = L"C:\\Program Files\\AutoHotkey\\v2\\AutoHotkey32.exe";
-    if (FileExistsW(pf_v2_32))
-    {
-        std::string ver = pe::FileVersionOf(pf_v2_32);
-        if (ver.rfind("2.0.", 0) == 0)
-            RegisterCandidateLocked("v2-x86", Dialect::V2, pf_v2_32);
-        else if (ver.rfind("2.1", 0) == 0)
-            RegisterCandidateLocked("v2.1-x86", Dialect::V21, pf_v2_32);
+        std::wstring v2_64 = root + L"\\v2\\AutoHotkey64.exe";
+        if (FileExistsW(v2_64))
+        {
+            std::string ver = pe::FileVersionOf(v2_64);
+            if (ver.rfind("2.0.", 0) == 0)
+                RegisterCandidateLocked("v2", Dialect::V2, v2_64);
+            else if (ver.rfind("2.1", 0) == 0)
+                RegisterCandidateLocked("v2.1", Dialect::V21, v2_64);
+        }
+        std::wstring v2_32 = root + L"\\v2\\AutoHotkey32.exe";
+        if (FileExistsW(v2_32))
+        {
+            std::string ver = pe::FileVersionOf(v2_32);
+            if (ver.rfind("2.0.", 0) == 0)
+                RegisterCandidateLocked("v2-x86", Dialect::V2, v2_32);
+            else if (ver.rfind("2.1", 0) == 0)
+                RegisterCandidateLocked("v2.1-x86", Dialect::V21, v2_32);
+        }
+        RegisterCandidateLocked("v1", Dialect::V1, root + L"\\v1.1.37.02\\AutoHotkeyU64.exe");
+        RegisterCandidateLocked("v1-x86", Dialect::V1, root + L"\\v1.1.37.02\\AutoHotkeyU32.exe");
     }
 
     RegisterCandidateLocked("v2", Dialect::V2, proj + L"\\refs\\AutoHotkey-2.0.33\\AutoHotkey64.exe");
@@ -884,7 +910,6 @@ void OracleRouter::DiscoverDefaultsLocked(const std::wstring &hub_dir)
     RegisterCandidateLocked("v2.1", Dialect::V21, proj + L"\\ahk-v2.1-headless\\temp\\vanilla\\AutoHotkey64.exe");
 
     RegisterCandidateLocked("v1", Dialect::V1, proj + L"\\refs\\ahk-v1.1.37.02\\AutoHotkeyU64.exe");
-    RegisterCandidateLocked("v1", Dialect::V1, L"C:\\Program Files\\AutoHotkey\\v1.1.37.02\\AutoHotkeyU64.exe");
     RegisterCandidateLocked("v1", Dialect::V1, proj + L"\\ahk-v1-headless\\temp\\vanilla\\AutoHotkeyU64.exe");
 
     RegisterCandidateLocked("h-v2", Dialect::HV2, proj + L"\\ahkdll-v2-release\\x64w\\AutoHotkey.exe");
@@ -898,7 +923,6 @@ void OracleRouter::DiscoverDefaultsLocked(const std::wstring &hub_dir)
     RegisterCandidateLocked("v2.1-x86", Dialect::V21, proj + L"\\refs\\ahk-v2.1-alpha.40\\AutoHotkey32.exe");
     RegisterCandidateLocked("v2.1-x86", Dialect::V21, proj + L"\\refs\\ahk-v2.1-alpha.39\\extracted\\AutoHotkey32.exe");
     RegisterCandidateLocked("v1-x86", Dialect::V1, proj + L"\\refs\\ahk-v1.1.37.02\\AutoHotkeyU32.exe");
-    RegisterCandidateLocked("v1-x86", Dialect::V1, L"C:\\Program Files\\AutoHotkey\\v1.1.37.02\\AutoHotkeyU32.exe");
     RegisterCandidateLocked("h-v2-x86", Dialect::HV2, proj + L"\\ahkdll-v2-release\\Win32w\\AutoHotkey.exe");
     RegisterCandidateLocked("h-v1-x86", Dialect::HV1, proj + L"\\ahkdll-v1-release\\Win32w\\AutoHotkey.exe");
 }

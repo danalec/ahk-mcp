@@ -22,6 +22,7 @@ SUITES = [
     ("Gate 12: Declarative DAG Executor & Presets", "test_dag.py"),
     ("Gate 13: Security 3-Lite (Elastic RAM, Env Sanitize, Low Integrity, Lock Config)", "test_security_3lite.py"),
     ("Gate 14: Memory-Only GUI & Zero-Popup Debugging (gui_render)", "test_headless_gui.py"),
+    ("Gate 15: Oracle Downloader, Zip Safety & Auto-Discovery", "test_fetch_oracles.py"),
 ]
 
 

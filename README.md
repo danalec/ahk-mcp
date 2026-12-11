@@ -23,7 +23,7 @@ In-memory MCP debugger, flight recorder, profiler, hardware watchpoint, crash te
 
 ## Subdirectories & System Boundaries
 - `src`: [./src/README.md](./src/README.md) - Native C++17 hub, injectors, in-process payloads, and shared Win32/IPC/JSON/PE foundation.
-- `tools`: [./tools/README.md](./tools/README.md) - Offline PE RVA/offset profiler generator (`tools/probe_profile.py`) outputting Tier-1 JSON profiles to `profiles/`.
+- `tools`: [./tools/README.md](./tools/README.md) - Oracle GitHub downloader (`tools/fetch_oracles.py` / `fetch-oracles.ps1`) & offline PE RVA/offset profiler (`tools/probe_profile.py`) outputting Tier-1 JSON profiles to `profiles/`.
 - `docs`: [./docs/security-3-lite.md](./docs/security-3-lite.md) - Security 3-Lite hardening guide across `ahk-mcp` and Rust `ahk` (elastic RAM, env sanitization, Low Integrity, config lock, `#Include` confinement, TCP `--serve` handshake); [./docs/rust-ahk-mcp-integration.md](./docs/rust-ahk-mcp-integration.md) - MCP interoperability guide, schema matrix, and dual-server differential workflow with the sibling Rust `ahk` (`--mcp` / `--serve`) project; [./docs/context-and-dag-design.md](./docs/context-and-dag-design.md) - Phased architecture spec for progressive Tool RAG (`tool_search`), Artifact Store (`artifact_query`), and declarative DAG orchestration (`pipeline_run`); [./docs/token-reduction-architecture.md](./docs/token-reduction-architecture.md) - Portuguese architectural summary of how Tool RAG, DAG (`pipeline_run`), Artifact Store (`artifact_query`), and MCP work together to cut LLM token consumption.
 
 ## Global Invariants
@@ -64,6 +64,34 @@ Requires Visual Studio Build Tools / MSVC (x64 & x86):
 ```powershell
 .\build.ps1
 ```
+
+## Fetching & Organizing AutoHotkey Binaries
+
+`ahk-mcp` never bundles or tracks AutoHotkey executables in Git. Use `fetch-oracles.ps1` / `tools/fetch_oracles.py` to download and organize upstream releases from GitHub into `oracles\<family>\` (gitignored, auto-discovered by `OracleRouter`, or overridden via `AHK_MCP_ORACLES_DIR`) — or point to custom local installations:
+
+```powershell
+# Download verified Tier-1 releases (v1, v2, v2.1, h-v1, h-v2) + smoke-test live injection:
+.\fetch-oracles.ps1 download all --pin-profiles --verify --smoke
+
+# Or fetch latest GitHub releases / specific families:
+.\fetch-oracles.ps1 download v2 h-v2 --verify
+
+# Suggest common Windows installer paths and detect existing local installations:
+.\fetch-oracles.ps1 suggest
+
+# Point a family or single oracle to a custom local folder/.exe:
+.\fetch-oracles.ps1 use v2="C:\Program Files\AutoHotkey\v2" h-v2="D:\Tools\AutoHotkey_H"
+
+# Guided interactive menu (choose GitHub download vs detected vs custom path per family):
+.\fetch-oracles.ps1 interactive
+```
+
+Downloaded layout under `oracles\`:
+- `oracles\v1\` (`AutoHotkeyU64.exe`, `AutoHotkeyU32.exe`)
+- `oracles\v2\` (`AutoHotkey64.exe`, `AutoHotkey32.exe`)
+- `oracles\v2.1\` (`AutoHotkey64.exe`, `AutoHotkey32.exe`)
+- `oracles\h-v1\` (`x64w\AutoHotkey.exe`, `Win32w\AutoHotkey.exe`, `AutoHotkey.dll`, `lib\`)
+- `oracles\h-v2\` (`x64w\AutoHotkey.exe`, `Win32w\AutoHotkey.exe`, `AutoHotkey.dll`, `lib\`)
 
 To regenerate or verify Tier-1 PE offset profiles in `profiles/` from local unmodified binaries:
 
@@ -163,3 +191,4 @@ Test suites:
 - `test/test_dag.py` — Declarative `pipeline_run` pre-flight cycle/ref/recursion validation with zero side effects, typed object interpolation (`run` crashReport -> `ghydra_sync_crash`), `when` conditionals, `on_error` (`fail`|`continue`), parallel speedup across independent upstreams, per-`session_id` DBGp serialization, `return_nodes` + `select` projection, `save_artifacts`, and config `pipelines` presets
 - `test/test_security_3lite.py` — Gate 13: Security 3-Lite elastic RAM policy (`auto`, `50%`, `4G`, `unlimited`), `--lock-config` mutation blocking, secret environment variable sanitization (`v2.1` + `rust-v2.1`), `--rust-ahk-sha256` pinning, `--low-integrity` desktop containment, and `--token-file` + Rust `--serve` token scrubbing
 - `test/test_headless_gui.py` — Gate 14: Memory-only GUI & zero-popup debugging across vanilla `v2.1` and Rust `rust-v2.1` (`suppress_dialogs=true` + `render_gui=false` decoupled from `headless`), `gui_render` (`list`, `inspect` child controls in memory, `show`, `hide`, `configure`), throw/error popup suppression, and `compact` `tool_search` discovery
+- `test/test_fetch_oracles.py` — Gate 15: GitHub release downloader & organizer (`v1`, `v2`, `v2.1`, `h-v1`, `h-v2`), Zip-Slip guard, custom directory/binary mapping (`use` + arch validation), installer path suggestions (`suggest`), non-destructive `oracles.json` updates, and `AHK_MCP_ORACLES_DIR` auto-discovery

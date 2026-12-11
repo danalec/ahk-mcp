@@ -1,9 +1,17 @@
 # tools
 
 ## Overview
-Offline PE profile generator utility that inspects local vanilla AutoHotkey binaries (`v1.1`, `v2.1-alpha`, `AutoHotkey_H v1/v2`, x64 and x86) and emits Tier-1 JSON RVA and struct-offset profiles under `../profiles/`.
+- `fetch_oracles.py` (wrapped by `..\fetch-oracles.ps1`) — GitHub Release downloader, PE/SHA-256 verifier, organized directory manager (`..\oracles\<family>\`), common installer path suggester, and custom install mapper (`oracles.json`).
+- `probe_profile.py` — Offline PE profile generator utility that inspects local unmodified AutoHotkey binaries (`v1.1`, `v2.0`, `v2.1-alpha`, `AutoHotkey_H v1/v2`, x64 and x86) and emits Tier-1 JSON RVA and struct-offset profiles under `../profiles/`.
 
-## Interface
+## `fetch_oracles.py` Interface
+- Families: `v1` (`AutoHotkey/AutoHotkey` `v1.1.*`), `v2` (`AutoHotkey/AutoHotkey` `v2.0.*`), `v2.1` (`AutoHotkey/AutoHotkey` `v2.1-*`), `h-v1` (`HotKeyIt/ahkdll-v1-release` branch archive), `h-v2` (`HotKeyIt/ahkdll-v2-release` branch archive).
+- `download [all|v1|v2|v2.1|h-v1|h-v2] [--pin-profiles] [--verify] [--smoke]` — fetches releases from GitHub, blocks Zip-Slip paths, extracts atomically into `..\oracles\<family>\`, writes `..\oracles\manifest.json`, and updates `..\oracles.json` non-destructively `[fetch_oracles.py:download_family]`, `[fetch_oracles.py:safe_extract_zip]`.
+- `suggest` — lists common Windows installer locations (`Program Files`, `%LOCALAPPDATA%\Programs\AutoHotkey`, Scoop, Chocolatey, `C:\AutoHotkey_H`) and highlights detected installations + Tier-1 match status `[fetch_oracles.py:suggest_common_paths]`.
+- `use <target>=<dir|exe>... [--rust-ahk <exe>]` — validates PE/architecture and maps custom local directories or executables into `oracles.json` `[fetch_oracles.py:apply_custom_use]`.
+- `interactive` — guided wizard letting users choose GitHub download, auto-detected installs, or custom paths per family `[fetch_oracles.py:cmd_interactive]`.
+
+## `probe_profile.py` Interface
 - `HERE`, `ROOT`, `PROFILES_DIR`, `GPL_RUNTIME_NOTE`, `KNOWN_META` — module path constants and metadata registry mapping supported `(dialect, bits)` latest releases without redistributing binaries `[probe_profile.py:HERE]`, `[probe_profile.py:PROFILES_DIR]`, `[probe_profile.py:KNOWN_META]`.
 - `read_pe(path) -> dict` — parses PE32/PE32+ COFF/Optional headers and sections; returns `{data, sha256, is64, bits, timestamp, imageBase, secs, rva_to_off, off_to_rva}` (nested helpers `rva_to_off` and `off_to_rva`) `[probe_profile.py:read_pe]`, `[probe_profile.py:rva_to_off]`, `[probe_profile.py:off_to_rva]`.
 - `analyze_binary(label, path, meta=None) -> dict` — statically discovers `dbgpCommands`, `g_script`, `g_script_is_ptr`, `preExecLine`, `mCurrLine`, `preExecLineAbi`, `isTlsDebugger`, `mSocket`, `sSourceFile`, `enterBreakState`, and `Line` struct offsets via nested `read_cstr(va)`, annotated with `oracle`, `dialect`, `version`, `isLatest`, `upstreamUrl`, and `license` `[probe_profile.py:analyze_binary]`, `[probe_profile.py:read_cstr]`.

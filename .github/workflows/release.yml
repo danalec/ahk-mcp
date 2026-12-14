@@ -74,13 +74,14 @@ jobs:
           Compress-Archive -Path "$stage/*" -DestinationPath $zipOut -CompressionLevel Optimal
           Remove-Item -Recurse -Force $stage
 
+          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
+          Copy-Item ".dist/ahk-mcp-*-x86_64-setup.exe", ".dist/ahk-mcp-*-x86_64.msi", ".dist/ahk-mcp-*-x86_64-windows.zip" -Destination dist-win -Force
+          Get-ChildItem dist-win
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows-assets
-          path: |
-            .dist/ahk-mcp-*-x86_64-setup.exe
-            .dist/ahk-mcp-*-x86_64.msi
-            .dist/ahk-mcp-*-x86_64-windows.zip
+          path: dist-win/*
           if-no-files-found: error
 
   build-monitor-linux:

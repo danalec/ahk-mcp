@@ -79,9 +79,10 @@ json::Value ToolRegistry::ToolDebugLaunch(const json::Value &args)
         if (cands.empty())
             return ErrJson("no AutoHotkey oracles found");
         chosen = cands[0];
-        if (!req.source.empty())
+        std::string effective_src = req.source;
+        if (!effective_src.empty() || (!req.file.empty() && ReadFileUtf8ForInline(req.file, effective_src)))
         {
-            RequiresSpec rspec = OracleRouter::ParseRequires(req.source);
+            RequiresSpec rspec = OracleRouter::ParseRequires(effective_src);
             if (rspec.found)
             {
                 for (const auto &o : cands)
@@ -154,7 +155,14 @@ json::Value ToolRegistry::ToolDebugContinue(const json::Value &args)
     auto s = sessions_.GetSession(sid);
     if (!s) return ErrJson("unknown debug session: " + sid);
     if (!s->dbgp || !s->dbgp->IsConnected())
-        return ErrJson("debugger is not connected (session state: " + s->state + ")");
+    {
+        std::string st;
+        {
+            std::lock_guard<std::mutex> lock(s->mu);
+            st = s->state;
+        }
+        return ErrJson("debugger is not connected (session state: " + st + ")");
+    }
 
     DWORD wait_ms = 5000;
     if (const json::Value *wv = args.find("wait_ms"))

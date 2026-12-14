@@ -55,17 +55,41 @@ void RustAhkClient::ConfigureTcp(const std::string &host_port, const std::string
         mode_ = Mode::None;
         return;
     }
-    size_t colon = host_port.rfind(':');
-    if (colon != std::string::npos && colon > 0)
+    std::string hp = host_port;
+    if (hp.front() == '[')
     {
-        tcp_host_ = host_port.substr(0, colon);
-        unsigned long p = strtoul(host_port.substr(colon + 1).c_str(), nullptr, 10);
-        tcp_port_ = (p > 0 && p <= 65535) ? (uint16_t)p : 7739;
+        size_t rb = hp.find("]:");
+        if (rb != std::string::npos && rb > 1)
+        {
+            tcp_host_ = hp.substr(1, rb - 1);
+            unsigned long p = strtoul(hp.substr(rb + 2).c_str(), nullptr, 10);
+            tcp_port_ = (p > 0 && p <= 65535) ? (uint16_t)p : 7739;
+        }
+        else if (hp.back() == ']' && hp.size() > 2)
+        {
+            tcp_host_ = hp.substr(1, hp.size() - 2);
+            tcp_port_ = 7739;
+        }
+        else
+        {
+            tcp_host_ = hp;
+            tcp_port_ = 7739;
+        }
     }
     else
     {
-        tcp_host_ = host_port;
-        tcp_port_ = 7739;
+        size_t colon = hp.rfind(':');
+        if (colon != std::string::npos && colon > 0)
+        {
+            tcp_host_ = hp.substr(0, colon);
+            unsigned long p = strtoul(hp.substr(colon + 1).c_str(), nullptr, 10);
+            tcp_port_ = (p > 0 && p <= 65535) ? (uint16_t)p : 7739;
+        }
+        else
+        {
+            tcp_host_ = hp;
+            tcp_port_ = 7739;
+        }
     }
     if (!token.empty())
         tcp_token_ = token;
@@ -322,15 +346,32 @@ bool RustAhkClient::RpcCallLocked(const std::string &method, const json::Value &
     if (!SendLineLocked(json::Dump(req), out_err))
         return false;
 
-    std::string resp_line;
-    if (!ReadLineLocked(resp_line, out_err))
-        return false;
-
     json::Value doc;
-    if (!json::Parse(resp_line, doc) || !doc.IsObject())
+    for (int skips = 0; skips < 64; ++skips)
     {
-        out_err = "invalid JSON reply from Rust ahk MCP";
-        return false;
+        std::string resp_line;
+        if (!ReadLineLocked(resp_line, out_err))
+            return false;
+
+        if (!json::Parse(resp_line, doc) || !doc.IsObject())
+        {
+            out_err = "invalid JSON reply from Rust ahk MCP";
+            return false;
+        }
+        const json::Value *idv = doc.find("id");
+        if (!idv || idv->IsNull())
+        {
+            if (doc.find("method"))
+                continue; // skip async JSON-RPC notifications
+        }
+        if (!idv || !idv->IsNumber() || idv->AsInt64(-1) != rid)
+        {
+            if (doc.find("method"))
+                continue;
+            out_err = "mismatched JSON-RPC id in Rust ahk MCP reply";
+            return false;
+        }
+        break;
     }
     if (const json::Value *ev = doc.find("error"))
     {
@@ -533,6 +574,13 @@ bool RustAhkClient::EnsureConnectedLocked(std::string &out_err)
     }
     if (const json::Value *pv = init_res.find("protocolVersion"))
         protocol_version_ = pv->AsString();
+    {
+        json::Value notif = json::Value::Object();
+        notif.Set("jsonrpc", json::Value::String("2.0"));
+        notif.Set("method", json::Value::String("notifications/initialized"));
+        std::string nerr;
+        SendLineLocked(json::Dump(notif), nerr);
+    }
     connected_ = true;
     return true;
 }
@@ -633,12 +681,14 @@ json::Value RustAhkClient::Check(const std::string &source, const std::string &d
 
 json::Value RustAhkClient::Run(const std::string &source, const std::string &dialect,
                                const std::vector<std::string> &script_args,
-                               bool trace, uint32_t trace_capacity)
+                               bool trace, uint32_t trace_capacity, DWORD timeout_ms)
 {
     json::Value args = json::Value::Object();
     args.Set("source", json::Value::String(source));
     if (!dialect.empty())
         args.Set("dialect", json::Value::String(dialect));
+    if (timeout_ms > 0)
+        args.Set("timeout_ms", json::Value::Int((int64_t)timeout_ms));
     if (!script_args.empty())
     {
         json::Value arr = json::Value::Array();

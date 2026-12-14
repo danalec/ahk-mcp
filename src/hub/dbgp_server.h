@@ -11,6 +11,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -139,6 +140,7 @@ private:
 
     std::thread reader_;
     mutable std::mutex mu_;
+    std::mutex write_mu_;
     std::condition_variable cv_;
     bool stopping_ = false;
     bool init_received_ = false;
@@ -149,6 +151,7 @@ private:
     int pending_cont_tx_ = 0;
 
     std::map<int, XmlNode> responses_;
+    std::set<int> discard_txs_;
     StreamCallback stream_cb_;
     StateCallback state_cb_;
 };

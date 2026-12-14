@@ -46,7 +46,7 @@ private:
     mutable std::mutex mu_;
     std::string configured_url_;
     std::string active_url_;
-    bool connected_ = false;
+    mutable bool connected_ = false;
     uint64_t ghidra_image_base_ = 0x140000000ULL;
     std::string program_name_;
     std::string plugin_version_;

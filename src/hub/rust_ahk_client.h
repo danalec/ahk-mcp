@@ -39,7 +39,8 @@ public:
     json::Value Check(const std::string &source, const std::string &dialect);
     json::Value Run(const std::string &source, const std::string &dialect,
                     const std::vector<std::string> &args = {},
-                    bool trace = false, uint32_t trace_capacity = 0);
+                    bool trace = false, uint32_t trace_capacity = 0,
+                    DWORD timeout_ms = 0);
     json::Value Surface(const std::string &dialect, const std::string &name = std::string());
 
     static bool ParseRustOracleName(const std::string &name, std::string &out_dialect);

@@ -81,6 +81,57 @@ bool EndsWithI(const std::wstring &s, const wchar_t *suffix)
     return _wcsicmp(s.c_str() + s.size() - n, suffix) == 0;
 }
 
+bool HasControlCrLfOrNul(const std::string &s)
+{
+    for (unsigned char c : s)
+        if (c == '\r' || c == '\n' || c == '\0')
+            return true;
+    return false;
+}
+
+bool HasCrLfW(const std::wstring &s)
+{
+    for (wchar_t c : s)
+        if (c == L'\r' || c == L'\n' || c == L'\0')
+            return true;
+    return false;
+}
+
+// Mitigates BatBadBut (CVE-2024-24576) for .cmd/.bat spawned via cmd.exe /d /s /c.
+bool QuoteCmdBatArg(const std::wstring &arg, std::wstring &out, std::string &err)
+{
+    if (HasCrLfW(arg))
+    {
+        err = "CR/LF/NUL not allowed in .cmd/.bat argument";
+        return false;
+    }
+    if (arg.find(L'"') != std::wstring::npos ||
+        arg.find(L'%') != std::wstring::npos ||
+        arg.find(L'!') != std::wstring::npos)
+    {
+        err = "unsafe quote/expansion metacharacter in .cmd/.bat argument";
+        return false;
+    }
+    // Wrap if empty, contains whitespace, or contains cmd.exe metacharacters, escaping trailing backslashes.
+    bool need_quote = arg.empty();
+    for (wchar_t c : arg)
+    {
+        if (c == L' ' || c == L'\t' || c == L'&' || c == L'|' || c == L'<' ||
+            c == L'>' || c == L'(' || c == L')' || c == L'^')
+        {
+            need_quote = true;
+            break;
+        }
+    }
+    if (!need_quote)
+    {
+        out = arg;
+        return true;
+    }
+    out = enc::QuoteWin32Arg(arg);
+    return true;
+}
+
 json::Value TextResult(const std::string &text, bool is_error)
 {
     json::Value item = json::Value::Object();
@@ -135,9 +186,9 @@ std::unique_ptr<UpstreamClient> UpstreamClient::Create(const std::string &name, 
     c->prefix_ = StrField(spec, "prefix");
     if (c->prefix_.empty())
         c->prefix_ = name;
-    if (!IsValidIdent(c->prefix_, 32))
+    if (!IsValidIdent(c->prefix_, 32) || c->prefix_.find("__") != std::string::npos)
     {
-        err = "invalid prefix '" + c->prefix_ + "' for upstream '" + name + "'";
+        err = "invalid prefix '" + c->prefix_ + "' for upstream '" + name + "' (cannot contain '__')";
         return nullptr;
     }
     if (const json::Value *v = spec.find("disabled")) c->enabled_ = !v->AsBool(false);
@@ -185,12 +236,6 @@ std::unique_ptr<UpstreamClient> UpstreamClient::Create(const std::string &name, 
         else if (!command.empty())
         {
             std::wstring wcmd = enc::Utf8ToWide(command);
-            std::wstring args_part;
-            for (const auto &a : StrArray(spec, "args"))
-            {
-                args_part += L' ';
-                args_part += enc::QuoteWin32Arg(enc::Utf8ToWide(a));
-            }
             bool has_sep = wcmd.find_first_of(L"\\/") != std::wstring::npos;
             std::wstring resolved;
             bool is_script = EndsWithI(wcmd, L".cmd") || EndsWithI(wcmd, L".bat");
@@ -204,11 +249,44 @@ std::unique_ptr<UpstreamClient> UpstreamClient::Create(const std::string &name, 
                     is_script = true;
                 }
             }
-            std::wstring inner = enc::QuoteWin32Arg(wcmd) + args_part;
             if (is_script)
-                c->command_line_ = L"cmd.exe /d /s /c \"" + inner + L"\"";
+            {
+                if (HasCrLfW(wcmd))
+                {
+                    err = "upstream '" + name + "': CR/LF not allowed in .cmd/.bat command";
+                    return nullptr;
+                }
+                std::wstring qcmd;
+                std::string qerr;
+                if (!QuoteCmdBatArg(wcmd, qcmd, qerr))
+                {
+                    err = "upstream '" + name + "': " + qerr;
+                    return nullptr;
+                }
+                std::wstring args_part;
+                for (const auto &a : StrArray(spec, "args"))
+                {
+                    std::wstring qa;
+                    if (!QuoteCmdBatArg(enc::Utf8ToWide(a), qa, qerr))
+                    {
+                        err = "upstream '" + name + "': " + qerr;
+                        return nullptr;
+                    }
+                    args_part += L' ';
+                    args_part += qa;
+                }
+                c->command_line_ = L"cmd.exe /d /s /c \"" + qcmd + args_part + L"\"";
+            }
             else
-                c->command_line_ = inner;
+            {
+                std::wstring args_part;
+                for (const auto &a : StrArray(spec, "args"))
+                {
+                    args_part += L' ';
+                    args_part += enc::QuoteWin32Arg(enc::Utf8ToWide(a));
+                }
+                c->command_line_ = enc::QuoteWin32Arg(wcmd) + args_part;
+            }
         }
         else
         {
@@ -230,14 +308,33 @@ std::unique_ptr<UpstreamClient> UpstreamClient::Create(const std::string &name, 
         c->transport_ = Transport::Tcp;
         std::string hp = tcp;
         if (hp.rfind("tcp://", 0) == 0) hp = hp.substr(6);
-        size_t colon = hp.rfind(':');
-        if (hp.empty() || colon == std::string::npos || colon == 0)
+        std::string host_part;
+        std::string port_part;
+        if (!hp.empty() && hp.front() == '[')
+        {
+            size_t rb = hp.find("]:");
+            if (rb != std::string::npos && rb > 1)
+            {
+                host_part = hp.substr(1, rb - 1);
+                port_part = hp.substr(rb + 2);
+            }
+        }
+        else
+        {
+            size_t colon = hp.rfind(':');
+            if (colon != std::string::npos && colon > 0)
+            {
+                host_part = hp.substr(0, colon);
+                port_part = hp.substr(colon + 1);
+            }
+        }
+        if (host_part.empty() || port_part.empty())
         {
             err = "upstream '" + name + "': tcp transport requires 'tcp': \"host:port\"";
             return nullptr;
         }
-        c->tcp_host_ = hp.substr(0, colon);
-        unsigned long p = strtoul(hp.substr(colon + 1).c_str(), nullptr, 10);
+        c->tcp_host_ = std::move(host_part);
+        unsigned long p = strtoul(port_part.c_str(), nullptr, 10);
         if (p == 0 || p > 65535)
         {
             err = "upstream '" + name + "': invalid tcp port";
@@ -279,9 +376,20 @@ std::unique_ptr<UpstreamClient> UpstreamClient::Create(const std::string &name, 
         if (const json::Value *hv = spec.find("headers"))
         {
             if (hv->IsObject())
+            {
                 for (const auto &m : hv->members)
-                    if (m.second.IsString())
-                        c->http_headers_.emplace_back(m.first, m.second.AsString());
+                {
+                    if (!m.second.IsString())
+                        continue;
+                    if (HasControlCrLfOrNul(m.first) || m.first.find(':') != std::string::npos ||
+                        HasControlCrLfOrNul(m.second.AsString()))
+                    {
+                        err = "upstream '" + name + "': invalid HTTP header (CR/LF/NUL/colon not permitted)";
+                        return nullptr;
+                    }
+                    c->http_headers_.emplace_back(m.first, m.second.AsString());
+                }
+            }
         }
     }
     else
@@ -415,7 +523,11 @@ void UpstreamClient::ReaderLoop(HANDLE pipe, SOCKET sock)
 {
     std::string buf;
     char tmp[16384];
-    const size_t cap = std::max<size_t>(4096, sec_.max_frame_bytes);
+    size_t cap = 16ULL * 1024 * 1024;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        cap = std::max<size_t>(4096, sec_.max_frame_bytes);
+    }
     bool framed_err = false;
     for (;;)
     {
@@ -500,7 +612,12 @@ bool UpstreamClient::ConnectLocked(std::string &err)
 
     if (transport_ == Transport::Stdio)
     {
-        if (!job_.Create(sec_.job))
+        UpstreamSecurityConfig sec_snap;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            sec_snap = sec_;
+        }
+        if (!job_.Create(sec_snap.job))
         {
             err = "could not create Job Object for upstream";
             return false;
@@ -526,9 +643,19 @@ bool UpstreamClient::ConnectLocked(std::string &err)
         InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
         std::vector<BYTE> attr_buf(attr_size);
         auto attrs = (LPPROC_THREAD_ATTRIBUTE_LIST)attr_buf.data();
-        bool attrs_ok = InitializeProcThreadAttributeList(attrs, 1, 0, &attr_size) &&
+        bool init_ok = InitializeProcThreadAttributeList(attrs, 1, 0, &attr_size) != FALSE;
+        bool attrs_ok = init_ok &&
                         UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                                  inherit, sizeof(inherit), nullptr, nullptr);
+                                                  inherit, sizeof(inherit), nullptr, nullptr) != FALSE;
+        if (!attrs_ok)
+        {
+            if (init_ok) DeleteProcThreadAttributeList(attrs);
+            for (HANDLE h : {in_r, in_w, out_r, out_w, err_r, err_w})
+                CloseHandle(h);
+            job_.Close();
+            err = "UpdateProcThreadAttribute failed for upstream";
+            return false;
+        }
 
         STARTUPINFOEXW si{};
         si.StartupInfo.cb = sizeof(si);
@@ -537,14 +664,13 @@ bool UpstreamClient::ConnectLocked(std::string &err)
         si.StartupInfo.hStdInput = in_r;
         si.StartupInfo.hStdOutput = out_w;
         si.StartupInfo.hStdError = err_w;
-        si.lpAttributeList = attrs_ok ? attrs : nullptr;
+        si.lpAttributeList = attrs;
 
-        std::wstring env_block = isolation::BuildSanitizedEnvBlock(sec_.sanitize_env, env_);
+        std::wstring env_block = isolation::BuildSanitizedEnvBlock(sec_snap.sanitize_env, env_);
         std::vector<wchar_t> cmd(command_line_.begin(), command_line_.end());
         cmd.push_back(L'\0');
         PROCESS_INFORMATION pi{};
-        DWORD flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT |
-                      (attrs_ok ? EXTENDED_STARTUPINFO_PRESENT : 0);
+        DWORD flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
         BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, flags,
                                  (LPVOID)env_block.data(), cwd_.empty() ? nullptr : cwd_.c_str(),
                                  &si.StartupInfo, &pi);
@@ -619,7 +745,10 @@ bool UpstreamClient::ConnectLocked(std::string &err)
             json::Value tok = json::Value::Object();
             tok.Set("token", json::Value::String(tcp_token_));
             if (!SendLine(json::Dump(tok), err))
+            {
+                DisconnectLocked();
                 return false;
+            }
             std::string line;
             char ch;
             DWORD to = startup_timeout_ms_;
@@ -632,6 +761,7 @@ bool UpstreamClient::ConnectLocked(std::string &err)
             if (!json::Parse(TrimAscii(line), doc) || !doc.find("ok") || !doc.find("ok")->AsBool(false))
             {
                 err = "upstream TCP token handshake rejected";
+                DisconnectLocked();
                 return false;
             }
         }
@@ -685,15 +815,15 @@ void UpstreamClient::DisconnectLocked()
         WaitForSingleObject(proc, 2000);
     }
     if (s != INVALID_SOCKET)
-    {
         shutdown(s, SD_BOTH);
-        closesocket(s);
-    }
     if (reader_.joinable())
     {
-        CancelSynchronousIo(reader_.native_handle());
+        if (s == INVALID_SOCKET)
+            CancelSynchronousIo(reader_.native_handle());
         reader_.join();
     }
+    if (s != INVALID_SOCKET)
+        closesocket(s);
     if (stderr_reader_.joinable())
     {
         CancelSynchronousIo(stderr_reader_.native_handle());
@@ -789,9 +919,15 @@ bool UpstreamClient::HttpPost(const std::string &body, int64_t want_id, DWORD ti
         ctype = enc::ToLowerAscii(enc::WideToUtf8(std::wstring(hbuf, len / sizeof(wchar_t))));
     bool is_sse = ctype.find("text/event-stream") != std::string::npos;
 
+    size_t cap = 16ULL * 1024 * 1024;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        cap = std::max<size_t>(4096, sec_.max_frame_bytes);
+    }
     std::vector<json::Value> deferred;
     std::string acc, sse_buf;
     bool done = false;
+    bool frame_overflow = false;
     auto consume_message = [&](const std::string &data) {
         json::Value m;
         if (!json::Parse(TrimAscii(data), m))
@@ -824,10 +960,19 @@ bool UpstreamClient::HttpPost(const std::string &body, int64_t want_id, DWORD ti
         if (!is_sse)
         {
             acc += chunk;
-            if (acc.size() > 64 * 1024 * 1024) break;
+            if (acc.size() > cap)
+            {
+                frame_overflow = true;
+                break;
+            }
             continue;
         }
         sse_buf += chunk;
+        if (sse_buf.size() > cap)
+        {
+            frame_overflow = true;
+            break;
+        }
         for (;;)
         {
             size_t p1 = sse_buf.find("\n\n");
@@ -862,6 +1007,11 @@ bool UpstreamClient::HttpPost(const std::string &body, int64_t want_id, DWORD ti
     }
     WinHttpCloseHandle(req);
 
+    if (frame_overflow)
+    {
+        err = "upstream HTTP response exceeded max_frame_bytes";
+        return false;
+    }
     if (!is_sse && !acc.empty() && status < 400)
         consume_message(acc);
     for (const auto &m : deferred)
@@ -871,6 +1021,7 @@ bool UpstreamClient::HttpPost(const std::string &body, int64_t want_id, DWORD ti
     {
         std::lock_guard<std::mutex> lock(mu_);
         http_session_id_.clear();
+        connected_ = false;
         err = "upstream HTTP session expired (404)";
         return false;
     }
@@ -1265,10 +1416,38 @@ void UpstreamManager::AddWarning(const std::string &w)
     warnings_.push_back(w);
 }
 
+void UpstreamManager::PruneStartersLocked()
+{
+    for (auto it = starters_.begin(); it != starters_.end();)
+    {
+        if (it->done && it->done->load())
+        {
+            if (it->thread.joinable() && it->thread.get_id() != std::this_thread::get_id())
+            {
+                it->thread.join();
+                it = starters_.erase(it);
+                continue;
+            }
+        }
+        ++it;
+    }
+}
+
+void UpstreamManager::SpawnStarterLocked(std::function<void()> fn)
+{
+    PruneStartersLocked();
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    std::thread th([fn = std::move(fn), done]() mutable {
+        fn();
+        done->store(true);
+    });
+    starters_.push_back(StarterTask{std::move(th), std::move(done)});
+}
+
 void UpstreamManager::LaunchRefresh(const std::string &name)
 {
     std::lock_guard<std::mutex> lock(mu_);
-    starters_.emplace_back([this, name] {
+    SpawnStarterLocked([this, name] {
         std::string err;
         Refresh(name, err);
     });
@@ -1417,7 +1596,7 @@ void UpstreamManager::StartAllAsync()
     for (auto &c : todo)
     {
         std::lock_guard<std::mutex> lock(mu_);
-        starters_.emplace_back([this, c] {
+        SpawnStarterLocked([this, c] {
             std::string err;
             c->Start(err);
             {
@@ -1740,16 +1919,16 @@ void UpstreamManager::StopAll()
         c->Stop();
     for (;;)
     {
-        std::vector<std::thread> threads;
+        std::vector<StarterTask> tasks;
         {
             std::lock_guard<std::mutex> lock(mu_);
-            threads.swap(starters_);
+            tasks.swap(starters_);
         }
-        if (threads.empty())
+        if (tasks.empty())
             break;
-        for (auto &t : threads)
-            if (t.joinable())
-                t.join();
+        for (auto &tk : tasks)
+            if (tk.thread.joinable())
+                tk.thread.join();
     }
 }
 

@@ -627,7 +627,10 @@ json::Value ToolRegistry::ToolCheck(const json::Value &args)
     if (candidates.empty())
         return ErrJson("no AutoHotkey oracles found");
 
-    RequiresSpec rspec = OracleRouter::ParseRequires(source);
+    std::string effective_src = source;
+    if (effective_src.empty() && !file.empty())
+        ReadFileUtf8ForInline(file, effective_src);
+    RequiresSpec rspec = OracleRouter::ParseRequires(effective_src);
     if (rspec.found)
     {
         std::vector<Oracle> filtered;
@@ -746,7 +749,7 @@ json::Value ToolRegistry::ToolRun(const json::Value &args)
             if (const json::Value *cv = args.find("trace_capacity"))
                 if (cv->IsNumber() && cv->AsInt64(0) > 0)
                     cap = (uint32_t)cv->AsInt64(0);
-            json::Value r = rust_ahk_->Run(inline_src, rust_dialect, req.args, req.trace, cap);
+            json::Value r = rust_ahk_->Run(inline_src, rust_dialect, req.args, req.trace, cap, req.timeout_ms);
             if (r.IsObject())
                 r.Set("interpreter", json::Value::String(interp));
             return r;
@@ -939,6 +942,8 @@ json::Value ToolRegistry::ToolProbeMatrix(const json::Value &args)
                         item.Set("hung", json::Value::Bool(r.hung));
                         if (!r.errors.empty())
                             item.Set("error", json::Value::String(r.errors[0]));
+                        else if (!r.error_message.empty())
+                            item.Set("error", json::Value::String(r.error_message));
                         if (!r.dialogs.empty())
                         {
                             json::Value dlgs = json::Value::Array();

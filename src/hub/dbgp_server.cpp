@@ -48,6 +48,13 @@ std::string UnescapeXml(const std::string &s)
                         out += (char)(0x80 | ((cp >> 6) & 0x3F));
                         out += (char)(0x80 | (cp & 0x3F));
                     }
+                    else if (cp <= 0x10FFFF)
+                    {
+                        out += (char)(0xF0 | (cp >> 18));
+                        out += (char)(0x80 | ((cp >> 12) & 0x3F));
+                        out += (char)(0x80 | ((cp >> 6) & 0x3F));
+                        out += (char)(0x80 | (cp & 0x3F));
+                    }
                     i = semi;
                 }
                 else
@@ -232,6 +239,48 @@ std::string ExtractErrorText(const XmlNode &resp)
     return std::string();
 }
 
+bool HasControlChars(const std::string &s)
+{
+    for (unsigned char c : s)
+        if (c == '\r' || c == '\n' || c == '\0')
+            return true;
+    return false;
+}
+
+bool QuoteDbgpArg(const std::string &arg, std::string &out)
+{
+    if (HasControlChars(arg))
+        return false;
+    bool need_quote = arg.empty();
+    for (unsigned char c : arg)
+    {
+        if (c == ' ' || c == '\t' || c == '"' || c == '\\')
+        {
+            need_quote = true;
+            break;
+        }
+    }
+    if (!need_quote)
+    {
+        out = arg;
+        return true;
+    }
+    out = "\"";
+    for (char c : arg)
+    {
+        if (c == '\\' || c == '"')
+            out.push_back('\\');
+        out.push_back(c);
+    }
+    out.push_back('"');
+    return true;
+}
+
+bool IsHexDigitChar(char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
 } // namespace
 
 bool ParseXml(const std::string &xml, XmlNode &out)
@@ -332,15 +381,23 @@ std::string DbgpServer::EncodeFileUri(const std::string &win_path)
 std::string DbgpServer::DecodeFileUri(const std::string &uri)
 {
     std::string s = uri;
+    bool is_unc = false;
     if (s.rfind("file:///", 0) == 0)
         s = s.substr(8);
+    else if (s.rfind("file://localhost/", 0) == 0)
+        s = s.substr(17);
     else if (s.rfind("file://", 0) == 0)
+    {
         s = s.substr(7);
-    std::string out;
-    out.reserve(s.size());
+        // Only treat non-drive host syntax (e.g. file://server/share) as UNC
+        if (!(s.size() >= 2 && s[1] == ':'))
+            is_unc = true;
+    }
+    std::string out = is_unc ? std::string("\\\\") : std::string();
+    out.reserve(s.size() + 2);
     for (size_t i = 0; i < s.size(); ++i)
     {
-        if (s[i] == '%' && i + 2 < s.size())
+        if (s[i] == '%' && i + 2 < s.size() && IsHexDigitChar(s[i + 1]) && IsHexDigitChar(s[i + 2]))
         {
             unsigned v = (unsigned)strtoul(s.substr(i + 1, 2).c_str(), nullptr, 16);
             out.push_back((char)v);
@@ -368,8 +425,8 @@ DbgpServer::~DbgpServer()
 bool DbgpServer::Listen(uint16_t &out_port)
 {
     Close();
-    listen_sock_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (listen_sock_ == INVALID_SOCKET)
+    SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (ls == INVALID_SOCKET)
         return false;
 
     sockaddr_in addr{};
@@ -377,38 +434,54 @@ bool DbgpServer::Listen(uint16_t &out_port)
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = 0;
 
-    if (bind(listen_sock_, (sockaddr *)&addr, sizeof(addr)) == SOCKET_ERROR ||
-        listen(listen_sock_, 1) == SOCKET_ERROR)
+    if (bind(ls, (sockaddr *)&addr, sizeof(addr)) == SOCKET_ERROR ||
+        listen(ls, 1) == SOCKET_ERROR)
     {
-        closesocket(listen_sock_);
-        listen_sock_ = INVALID_SOCKET;
+        closesocket(ls);
         return false;
     }
 
     int len = sizeof(addr);
-    if (getsockname(listen_sock_, (sockaddr *)&addr, &len) == SOCKET_ERROR)
+    if (getsockname(ls, (sockaddr *)&addr, &len) == SOCKET_ERROR)
     {
-        closesocket(listen_sock_);
-        listen_sock_ = INVALID_SOCKET;
+        closesocket(ls);
         return false;
     }
-    port_ = ntohs(addr.sin_port);
-    out_port = port_;
+    uint16_t p = ntohs(addr.sin_port);
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        stopping_ = false;
+        init_received_ = false;
+        listen_sock_ = ls;
+        port_ = p;
+    }
+    out_port = p;
     return true;
 }
 
 bool DbgpServer::Accept(DWORD timeout_ms, std::function<bool()> abort_check)
 {
-    if (listen_sock_ == INVALID_SOCKET)
+    SOCKET ls = INVALID_SOCKET;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        ls = listen_sock_;
+    }
+    if (ls == INVALID_SOCKET)
         return false;
 
     ULONGLONG start = GetTickCount64();
     int ready = 0;
     for (;;)
     {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (stopping_ || listen_sock_ == INVALID_SOCKET)
+                return false;
+            ls = listen_sock_;
+        }
         fd_set rfds;
         FD_ZERO(&rfds);
-        FD_SET(listen_sock_, &rfds);
+        FD_SET(ls, &rfds);
         timeval tv{};
         tv.tv_sec = 0;
         tv.tv_usec = 50000; // 50ms
@@ -423,9 +496,15 @@ bool DbgpServer::Accept(DWORD timeout_ms, std::function<bool()> abort_check)
     if (ready <= 0)
         return false;
 
-    SOCKET cli = accept(listen_sock_, nullptr, nullptr);
-    closesocket(listen_sock_);
-    listen_sock_ = INVALID_SOCKET;
+    SOCKET cli = accept(ls, nullptr, nullptr);
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (listen_sock_ != INVALID_SOCKET)
+        {
+            closesocket(listen_sock_);
+            listen_sock_ = INVALID_SOCKET;
+        }
+    }
     if (cli == INVALID_SOCKET)
         return false;
 
@@ -521,10 +600,27 @@ void DbgpServer::ReaderLoop()
 
         for (;;)
         {
+            static const size_t kMaxDbgpPacket = 32ULL * 1024 * 1024;
             size_t nul1 = buf.find('\0');
             if (nul1 == std::string::npos)
+            {
+                if (buf.size() > 16)
+                {
+                    buf.clear();
+                    return;
+                }
                 break;
-            size_t len = (size_t)strtoul(buf.substr(0, nul1).c_str(), nullptr, 10);
+            }
+            if (nul1 == 0 || nul1 > 10)
+                return;
+            for (size_t k = 0; k < nul1; ++k)
+                if (buf[k] < '0' || buf[k] > '9')
+                    return;
+            char *endp = nullptr;
+            unsigned long len_ul = strtoul(buf.substr(0, nul1).c_str(), &endp, 10);
+            if (!endp || *endp != '\0' || len_ul > kMaxDbgpPacket)
+                return;
+            size_t len = (size_t)len_ul;
             size_t total = nul1 + 1 + len + 1;
             if (buf.size() < total)
                 break;
@@ -594,7 +690,13 @@ void DbgpServer::HandlePacket(const std::string &xml)
                 scb = state_cb_;
             }
             if (tx > 0)
-                responses_[tx] = std::move(root);
+            {
+                auto dit = discard_txs_.find(tx);
+                if (dit != discard_txs_.end())
+                    discard_txs_.erase(dit);
+                else
+                    responses_[tx] = std::move(root);
+            }
         }
         cv_.notify_all();
         if (state_changed && scb)
@@ -610,6 +712,7 @@ int DbgpServer::NextTx()
 
 bool DbgpServer::SendRaw(const std::string &cmd_with_tx)
 {
+    std::lock_guard<std::mutex> wl(write_mu_);
     SOCKET s = INVALID_SOCKET;
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -634,6 +737,8 @@ bool DbgpServer::SendRaw(const std::string &cmd_with_tx)
 
 bool DbgpServer::Command(const std::string &cmd_line_no_tx, XmlNode &out_resp, DWORD timeout_ms)
 {
+    if (HasControlChars(cmd_line_no_tx))
+        return false;
     int tx = NextTx();
     size_t sp = cmd_line_no_tx.find(' ');
     std::string pkt;
@@ -650,7 +755,10 @@ bool DbgpServer::Command(const std::string &cmd_line_no_tx, XmlNode &out_resp, D
         return responses_.find(tx) != responses_.end() || stopping_;
     });
     if (!got)
+    {
+        discard_txs_.insert(tx);
         return false;
+    }
     auto it = responses_.find(tx);
     if (it == responses_.end())
         return false;
@@ -662,6 +770,11 @@ bool DbgpServer::Command(const std::string &cmd_line_no_tx, XmlNode &out_resp, D
 bool DbgpServer::Continue(const std::string &mode, DWORD wait_ms, bool &out_paused,
                           std::string &out_status, std::string &out_reason, std::string &out_err)
 {
+    if (HasControlChars(mode))
+    {
+        out_err = "invalid continue mode";
+        return false;
+    }
     int tx = NextTx();
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -681,6 +794,10 @@ bool DbgpServer::Continue(const std::string &mode, DWORD wait_ms, bool &out_paus
 
     if (wait_ms == 0)
     {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            discard_txs_.insert(tx);
+        }
         out_paused = false;
         out_status = "running";
         return true;
@@ -712,6 +829,7 @@ bool DbgpServer::Continue(const std::string &mode, DWORD wait_ms, bool &out_paus
         out_reason = last_reason_;
         return true;
     }
+    discard_txs_.insert(tx);
     out_paused = false;
     out_status = status_;
     return true;
@@ -820,7 +938,15 @@ bool DbgpServer::UpdateBreakpoint(int id, const std::string &state, int lineno, 
 {
     std::string cmd = "breakpoint_update -d " + std::to_string(id);
     if (!state.empty())
-        cmd += " -s " + state;
+    {
+        std::string qstate;
+        if (!QuoteDbgpArg(state, qstate))
+        {
+            out_err = "invalid breakpoint state";
+            return false;
+        }
+        cmd += " -s " + qstate;
+    }
     if (lineno > 0)
         cmd += " -n " + std::to_string(lineno);
     XmlNode r;
@@ -912,7 +1038,13 @@ bool DbgpServer::GetContext(int context_id, int depth, std::vector<DbgpProperty>
 
 bool DbgpServer::GetProperty(const std::string &fullname, int context_id, int depth, DbgpProperty &out, std::string &out_err)
 {
-    std::string cmd = "property_get -n " + fullname + " -c " + std::to_string(context_id) +
+    std::string qname;
+    if (!QuoteDbgpArg(fullname, qname))
+    {
+        out_err = "invalid property name";
+        return false;
+    }
+    std::string cmd = "property_get -n " + qname + " -c " + std::to_string(context_id) +
                       " -d " + std::to_string(depth);
     XmlNode r;
     if (!Command(cmd, r))
@@ -935,10 +1067,16 @@ bool DbgpServer::GetProperty(const std::string &fullname, int context_id, int de
 bool DbgpServer::SetProperty(const std::string &fullname, int context_id, int depth,
                              const std::string &type, const std::string &value, std::string &out_err)
 {
-    std::string cmd = "property_set -n " + fullname +
+    std::string qname, qtype;
+    if (!QuoteDbgpArg(fullname, qname) || !QuoteDbgpArg(type, qtype))
+    {
+        out_err = "invalid property_set argument";
+        return false;
+    }
+    std::string cmd = "property_set -n " + qname +
                       " -c " + std::to_string(context_id) +
                       " -d " + std::to_string(depth) +
-                      " -t " + type +
+                      " -t " + qtype +
                       " -- " + Base64Encode(value);
     XmlNode r;
     if (!Command(cmd, r))

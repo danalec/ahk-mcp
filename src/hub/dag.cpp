@@ -429,7 +429,8 @@ bool InterpolateJson(const json::Value &v, const json::Value &vars,
     {
         const std::string &s = v.AsString();
         // Exact single-reference substitution preserves typed JSON value (Object/Array/Number/Bool/Null).
-        if (s.size() >= 4 && s.rfind("${", 0) == 0 && s.back() == '}' && s.find("${", 2) == std::string::npos)
+        if (s.size() >= 4 && s.rfind("${", 0) == 0 && s.back() == '}' &&
+            s.find('}') == s.size() - 1 && s.find("${", 2) == std::string::npos)
         {
             RefExpr re;
             if (!ParseRefString(s, re, out_err))
@@ -579,6 +580,15 @@ json::Value DagExecutor::ListPresets() const
 
 json::Value DagExecutor::Execute(const json::Value &args, const ToolInvoker &invoker, ArtifactStore *artifacts) const
 {
+    static thread_local int t_dag_depth = 0;
+    if (t_dag_depth >= 1)
+        return ErrJson("nested pipeline_run execution is forbidden");
+    struct DepthGuard {
+        int &d;
+        explicit DepthGuard(int &v) : d(v) { ++d; }
+        ~DepthGuard() { --d; }
+    } depth_guard(t_dag_depth);
+
     std::string action = args.find("action") ? enc::ToLowerAscii(args.find("action")->AsString()) : std::string();
     bool list_presets = (args.find("list_presets") && args.find("list_presets")->AsBool(false)) || action == "list";
     if (list_presets)
@@ -891,9 +901,14 @@ json::Value DagExecutor::Execute(const json::Value &args, const ToolInvoker &inv
                                                     (std::chrono::steady_clock::now() >= pipeline_deadline);
                             if (aborted || timed_out_global)
                             {
+                                if (timed_out_global && !aborted)
+                                {
+                                    aborted = true;
+                                    abort_error = "pipeline timeout_ms exceeded";
+                                }
                                 steps[i].started = true;
                                 steps[i].status = "skipped";
-                                steps[i].skip_reason = aborted ? "aborted" : "pipeline_timeout";
+                                steps[i].skip_reason = timed_out_global ? "pipeline_timeout" : "aborted";
                                 steps[i].result = json::Value::Object();
                                 steps[i].result.Set("ok", json::Value::Bool(false));
                                 steps[i].result.Set("skipped", json::Value::Bool(true));
@@ -937,10 +952,43 @@ json::Value DagExecutor::Execute(const json::Value &args, const ToolInvoker &inv
                                 continue;
                             }
 
+                            if (steps[i].tool == "tool_call")
+                            {
+                                if (const json::Value *tn = interp_args.find("name"))
+                                {
+                                    if (tn->IsString() && tn->AsString() == "pipeline_run")
+                                    {
+                                        std::string rerr = "recursive 'pipeline_run' via tool_call is forbidden in node '" + steps[i].id + "'";
+                                        steps[i].started = true;
+                                        steps[i].status = "error";
+                                        steps[i].error_msg = rerr;
+                                        steps[i].result = ErrJson(rerr);
+                                        if (steps[i].on_error == "fail" && !aborted)
+                                        {
+                                            aborted = true;
+                                            abort_error = rerr;
+                                        }
+                                        finish_node_locked(i);
+                                        made_local_progress = true;
+                                        continue;
+                                    }
+                                }
+                            }
+
                             std::string sid;
                             if (const json::Value *sv = interp_args.find("session_id"))
+                            {
                                 if (sv->IsString())
                                     sid = sv->AsString();
+                            }
+                            else if (steps[i].tool == "tool_call")
+                            {
+                                if (const json::Value *sub = interp_args.find("arguments"))
+                                    if (sub->IsObject())
+                                        if (const json::Value *ssv = sub->find("session_id"))
+                                            if (ssv->IsString())
+                                                sid = ssv->AsString();
+                            }
 
                             if (!sid.empty() && active_sessions.count(sid))
                                 continue; // serialize nodes sharing the same DBGp session_id

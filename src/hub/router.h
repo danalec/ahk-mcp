@@ -120,6 +120,8 @@ public:
     void AddWarning(const std::string &w);
 
     bool Resolve(const std::string &name_or_path, Oracle &out, std::string &err) const;
+    void SetLockConfig(bool locked) { std::unique_lock<std::shared_mutex> lock(mu_); lock_config_ = locked; }
+    bool LockConfig() const { std::shared_lock<std::shared_mutex> lock(mu_); return lock_config_; }
     std::vector<Oracle> All() const;
     std::vector<Oracle> PrimaryAutoOrder() const;
 
@@ -155,6 +157,7 @@ private:
     std::vector<Oracle> oracles_;
     std::map<std::string, HashOverride> hash_overrides_;
     std::vector<std::string> config_warnings_;
+    bool lock_config_ = false;
 };
 
 } // namespace hub

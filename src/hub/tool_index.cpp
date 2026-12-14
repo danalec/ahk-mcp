@@ -509,40 +509,31 @@ void ToolIndex::Rebuild(std::vector<IndexedTool> tools)
     dirty_.store(false);
 }
 
-bool ToolIndex::TrySemanticRerank(const std::string &query, const std::vector<size_t> &candidate_indices,
+bool ToolIndex::TrySemanticRerank(const std::string &query,
+                                  uint64_t snap_hash,
+                                  const std::vector<DocEntry> &docs_snap,
+                                  std::vector<std::vector<float>> &cached_vecs_snap,
+                                  const std::vector<size_t> &candidate_indices,
                                   std::vector<double> &out_cos_scores)
 {
     RagConfig cfg;
-    uint64_t cat_hash = 0;
-    std::vector<std::string> catalog_texts;
-    bool need_catalog_embeds = false;
     std::string cache_key;
-    std::vector<std::vector<float>> cached_vecs;
-
     {
         std::lock_guard<std::mutex> lock(mu_);
         cfg = cfg_;
-        if (cfg.embed_url.empty() || cfg.mode == "bm25" || docs_.empty())
+        if (cfg.embed_url.empty() || cfg.mode == "bm25" || docs_snap.empty())
             return false;
         if (embed_backoff_until_ms_ != 0 && GetTickCount64() < embed_backoff_until_ms_)
             return false;
-        cat_hash = catalog_hash_;
         cache_key = cfg.embed_url + "|" + cfg.embed_model;
-        if (embed_cache_hash_ != cat_hash || embed_cache_key_ != cache_key || doc_embeddings_.size() != docs_.size())
-        {
-            need_catalog_embeds = true;
-            catalog_texts.reserve(docs_.size());
-            for (const auto &d : docs_)
-                catalog_texts.push_back(d.search_text);
-        }
-        else
-        {
-            cached_vecs = doc_embeddings_;
-        }
     }
 
-    if (need_catalog_embeds)
+    if (cached_vecs_snap.size() != docs_snap.size())
     {
+        std::vector<std::string> catalog_texts;
+        catalog_texts.reserve(docs_snap.size());
+        for (const auto &d : docs_snap)
+            catalog_texts.push_back(d.search_text);
         std::vector<std::vector<float>> fresh_vecs;
         if (!PostEmbeddings(cfg.embed_url, cfg.embed_model, catalog_texts, cfg.timeout_ms, fresh_vecs))
         {
@@ -551,13 +542,13 @@ bool ToolIndex::TrySemanticRerank(const std::string &query, const std::vector<si
             return false;
         }
         std::lock_guard<std::mutex> lock(mu_);
-        if (catalog_hash_ == cat_hash)
+        if (catalog_hash_ == snap_hash)
         {
-            embed_cache_hash_ = cat_hash;
+            embed_cache_hash_ = snap_hash;
             embed_cache_key_ = cache_key;
             doc_embeddings_ = fresh_vecs;
         }
-        cached_vecs = std::move(fresh_vecs);
+        cached_vecs_snap = std::move(fresh_vecs);
     }
 
     std::vector<std::vector<float>> q_vecs;
@@ -577,8 +568,8 @@ bool ToolIndex::TrySemanticRerank(const std::string &query, const std::vector<si
     for (size_t i = 0; i < candidate_indices.size(); ++i)
     {
         size_t idx = candidate_indices[i];
-        if (idx < cached_vecs.size())
-            out_cos_scores[i] = CosineSim(qv, cached_vecs[idx]);
+        if (idx < cached_vecs_snap.size())
+            out_cos_scores[i] = CosineSim(qv, cached_vecs_snap[idx]);
     }
     return true;
 }
@@ -591,16 +582,25 @@ json::Value ToolIndex::Search(const json::Value &args)
 
     int default_k = 8;
     bool can_embed = false;
+    uint64_t snap_hash = 0;
     std::vector<DocEntry> docs_snap;
     std::unordered_map<std::string, double> idf_snap;
+    std::vector<std::vector<float>> cached_vecs_snap;
     double avg_len_snap = 1.0;
     {
         std::lock_guard<std::mutex> lock(mu_);
         default_k = cfg_.top_k > 0 ? cfg_.top_k : 8;
         can_embed = !cfg_.embed_url.empty() && cfg_.mode != "bm25";
+        snap_hash = catalog_hash_;
         docs_snap = docs_;
         idf_snap = idf_;
         avg_len_snap = avg_doc_len_;
+        std::string cache_key = cfg_.embed_url + "|" + cfg_.embed_model;
+        if (can_embed && embed_cache_hash_ == catalog_hash_ && embed_cache_key_ == cache_key &&
+            doc_embeddings_.size() == docs_.size())
+        {
+            cached_vecs_snap = doc_embeddings_;
+        }
     }
 
     int limit = args.find("limit") ? (int)args.find("limit")->AsInt64(default_k) : default_k;
@@ -701,18 +701,16 @@ json::Value ToolIndex::Search(const json::Value &args)
     std::string mode_used = "bm25";
     if (can_embed && !query.empty() && !scored.empty())
     {
-        size_t cand_count = std::min<size_t>(scored.size(), std::max<size_t>((size_t)limit * 3, 24));
+        double max_bm25 = scored[0].bm25;
+        size_t cand_count = (max_bm25 > 0.0)
+                                ? std::min<size_t>(scored.size(), std::max<size_t>((size_t)limit * 3, 24))
+                                : scored.size();
         std::vector<size_t> cands;
         cands.reserve(cand_count);
-        double max_bm25 = 0.0;
         for (size_t i = 0; i < cand_count; ++i)
-        {
             cands.push_back(scored[i].idx);
-            if (scored[i].bm25 > max_bm25)
-                max_bm25 = scored[i].bm25;
-        }
         std::vector<double> cos_scores;
-        if (TrySemanticRerank(query, cands, cos_scores))
+        if (TrySemanticRerank(query, snap_hash, docs_snap, cached_vecs_snap, cands, cos_scores))
         {
             mode_used = "hybrid";
             for (size_t i = 0; i < cand_count; ++i)

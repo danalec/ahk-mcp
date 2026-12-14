@@ -90,16 +90,29 @@ bool HttpRequestRaw(const std::string &base_url, const std::string &method,
     INTERNET_PORT port = 0;
     std::string prefix;
     bool is_https = false;
-    if (!CrackHttpUrl(base_url, host, port, prefix, is_https))
+    std::string full_path;
+    if (rel_path.rfind("http://", 0) == 0 || rel_path.rfind("https://", 0) == 0)
     {
-        out_err = "invalid GhydraMCP URL: " + base_url;
-        return false;
+        std::string abs_pq;
+        if (!CrackHttpUrl(rel_path, host, port, abs_pq, is_https))
+        {
+            out_err = "invalid absolute GhydraMCP URL: " + rel_path;
+            return false;
+        }
+        full_path = abs_pq.empty() ? "/" : abs_pq;
     }
-
-    std::string full_rel = rel_path;
-    if (!full_rel.empty() && full_rel[0] != '/')
-        full_rel.insert(full_rel.begin(), '/');
-    std::string full_path = prefix + full_rel;
+    else
+    {
+        if (!CrackHttpUrl(base_url, host, port, prefix, is_https))
+        {
+            out_err = "invalid GhydraMCP URL: " + base_url;
+            return false;
+        }
+        std::string full_rel = rel_path;
+        if (!full_rel.empty() && full_rel[0] != '/')
+            full_rel.insert(full_rel.begin(), '/');
+        full_path = prefix + full_rel;
+    }
     std::wstring wpath = enc::Utf8ToWide(full_path);
     std::wstring wmethod = enc::Utf8ToWide(method);
 
@@ -170,11 +183,18 @@ bool HttpRequestRaw(const std::string &base_url, const std::string &method,
                             WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &sz, WINHTTP_NO_HEADER_INDEX);
         out_status = (int)status_code;
 
+        static const size_t kMaxGhydraBodyBytes = 16ULL * 1024 * 1024;
         for (;;)
         {
             DWORD avail = 0;
             if (!WinHttpQueryDataAvailable(hReq, &avail) || avail == 0)
                 break;
+            if (out_resp.size() + avail > kMaxGhydraBodyBytes)
+            {
+                out_err = "GhydraMCP HTTP response exceeded 16 MiB cap";
+                ok = false;
+                goto done_req;
+            }
             std::string chunk(avail, '\0');
             DWORD got = 0;
             if (!WinHttpReadData(hReq, &chunk[0], avail, &got) || got == 0)
@@ -182,6 +202,7 @@ bool HttpRequestRaw(const std::string &base_url, const std::string &method,
             out_resp.append(chunk.data(), (size_t)got);
         }
         ok = true;
+    done_req:;
     }
     else
     {
@@ -343,7 +364,11 @@ bool GhydraClient::HttpJson(const std::string &method, const std::string &path_a
 
     std::string resp;
     if (!HttpRequestRaw(base, method, path_and_query, body, timeout_ms, out_status, resp, out_err))
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        connected_ = false;
         return false;
+    }
     if (!resp.empty())
     {
         if (!json::Parse(resp, out_json))
@@ -362,6 +387,8 @@ bool GhydraClient::HttpJson(const std::string &method, const std::string &path_a
 uint64_t GhydraClient::RebaseAddress(uint64_t runtime_va, uint64_t runtime_base) const
 {
     std::lock_guard<std::mutex> lock(mu_);
+    if (runtime_base == 0 && runtime_va >= ghidra_image_base_)
+        return runtime_va;
     uint64_t rva = (runtime_base > 0 && runtime_va >= runtime_base)
                        ? (runtime_va - runtime_base)
                        : runtime_va;

@@ -12,6 +12,7 @@
 
 #include <winsock2.h>
 #include <windows.h>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -50,7 +51,11 @@ public:
     static std::unique_ptr<UpstreamClient> Create(const std::string &name, const json::Value &spec,
                                                   int hub_depth, std::string &err,
                                                   const UpstreamSecurityConfig &sec = UpstreamSecurityConfig{});
-    void SetSecurityConfig(const UpstreamSecurityConfig &sec) { sec_ = sec; }
+    void SetSecurityConfig(const UpstreamSecurityConfig &sec)
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        sec_ = sec;
+    }
     ~UpstreamClient();
 
     UpstreamClient(const UpstreamClient &) = delete;
@@ -208,20 +213,31 @@ public:
     json::Value SpecsJson() const;
     bool SaveToConfig(const std::wstring &path, std::string &err) const;
     std::vector<std::string> Names() const;
-    const std::vector<std::string> &Warnings() const { return warnings_; }
+    std::vector<std::string> Warnings() const
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        return warnings_;
+    }
     void AddWarning(const std::string &w);
 
     void StopAll();
     void NotifyIfToolsChanged();
 
 private:
+    struct StarterTask {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> done;
+    };
+
     std::string ToolSignatureLocked() const;
     std::shared_ptr<UpstreamClient> FindLocked(const std::string &name) const;
     void LaunchRefresh(const std::string &name);
+    void SpawnStarterLocked(std::function<void()> fn);
+    void PruneStartersLocked();
 
     mutable std::mutex mu_;
     std::vector<std::shared_ptr<UpstreamClient>> clients_;
-    std::vector<std::thread> starters_;
+    std::vector<StarterTask> starters_;
     std::condition_variable start_cv_;
     int pending_starts_ = 0;
     int hub_depth_ = 0;

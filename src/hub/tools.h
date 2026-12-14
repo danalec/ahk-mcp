@@ -36,7 +36,7 @@ public:
     json::Value ToolsList() const;
     json::Value CallTool(const std::string &name, const json::Value &args);
     json::Value DispatchAnyTool(const std::string &name, const json::Value &args, DWORD timeout_ms = 0);
-    void SetSecurityPolicy(const SecurityPolicy &policy) { security_ = policy; }
+    void SetSecurityPolicy(const SecurityPolicy &policy) { security_ = policy; router_.SetLockConfig(policy.lock_config); }
 
     static bool IsCompactCoreTool(const std::string &name);
 

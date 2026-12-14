@@ -40,7 +40,8 @@ bool ReadFileStrMax(const std::wstring &path, std::string &out)
 
 bool WriteFileStr(const std::wstring &path, const std::string &content, std::string &out_err)
 {
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+    std::wstring tmp_path = path + L".tmp." + std::to_wstring((unsigned long)GetCurrentProcessId());
+    HANDLE h = CreateFileW(tmp_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
                            nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE)
     {
@@ -55,6 +56,7 @@ bool WriteFileStr(const std::wstring &path, const std::string &content, std::str
         if (!WriteFile(h, content.data() + total, chunk, &written, nullptr) || written == 0)
         {
             CloseHandle(h);
+            DeleteFileW(tmp_path.c_str());
             out_err = "failed writing config file: " + enc::WideToUtf8(path);
             return false;
         }
@@ -62,6 +64,12 @@ bool WriteFileStr(const std::wstring &path, const std::string &content, std::str
     }
     FlushFileBuffers(h);
     CloseHandle(h);
+    if (!MoveFileExW(tmp_path.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        DeleteFileW(tmp_path.c_str());
+        out_err = "failed atomically replacing config file: " + enc::WideToUtf8(path);
+        return false;
+    }
     return true;
 }
 
@@ -929,11 +937,14 @@ void OracleRouter::DiscoverDefaultsLocked(const std::wstring &hub_dir)
 
 bool OracleRouter::Resolve(const std::string &name_or_path, Oracle &out, std::string &err) const
 {
+    std::string canon = CanonicalOracleName(name_or_path);
+    bool locked = false;
     {
         std::shared_lock<std::shared_mutex> lock(mu_);
+        locked = lock_config_;
         for (const auto &o : oracles_)
         {
-            if (o.name == name_or_path)
+            if (o.name == canon || o.name == name_or_path)
             {
                 out = o;
                 return true;
@@ -946,6 +957,11 @@ bool OracleRouter::Resolve(const std::string &name_or_path, Oracle &out, std::st
         name_or_path.find(".exe") != std::string::npos ||
         name_or_path.find(".EXE") != std::string::npos)
     {
+        if (locked)
+        {
+            err = "ad-hoc oracle executable paths are disabled under lock_config";
+            return false;
+        }
         std::wstring path = NormalizeFull(enc::Utf8ToWide(name_or_path));
         if (!FileExistsW(path))
         {
@@ -1005,6 +1021,7 @@ RequiresSpec OracleRouter::ParseRequires(const std::string &source)
     {
         pos = 3;
     }
+    bool in_block_comment = false;
     while (pos < source.size())
     {
         size_t nl = source.find('\n', pos);
@@ -1017,12 +1034,44 @@ RequiresSpec OracleRouter::ParseRequires(const std::string &source)
         while (s < line.size() && (line[s] == ' ' || line[s] == '\t'))
             ++s;
         std::string trimmed = line.substr(s);
+        if (in_block_comment)
+        {
+            if (trimmed.find("*/") != std::string::npos)
+                in_block_comment = false;
+            if (nl == std::string::npos) break;
+            pos = nl + 1;
+            continue;
+        }
+        if (trimmed.rfind("/*", 0) == 0)
+        {
+            if (trimmed.find("*/", 2) == std::string::npos)
+                in_block_comment = true;
+            if (nl == std::string::npos) break;
+            pos = nl + 1;
+            continue;
+        }
+        if (!trimmed.empty() && trimmed[0] == ';')
+        {
+            if (nl == std::string::npos) break;
+            pos = nl + 1;
+            continue;
+        }
+        // Strip trailing inline ; comment preceded by whitespace
+        for (size_t k = 1; k < trimmed.size(); ++k)
+        {
+            if (trimmed[k] == ';' && (trimmed[k - 1] == ' ' || trimmed[k - 1] == '\t'))
+            {
+                trimmed = TrimAscii(trimmed.substr(0, k));
+                break;
+            }
+        }
         std::string low = enc::ToLowerAscii(trimmed);
-        if (low.rfind("#requires", 0) == 0)
+        if (low.rfind("#requires", 0) == 0 &&
+            (low.size() == 9 || low[9] == ' ' || low[9] == '\t'))
         {
             spec.found = true;
             spec.raw_line = trimmed;
-            if (low.find("v1") != std::string::npos)
+            if (low.find("v1") != std::string::npos || low.find("autohotkey 1") != std::string::npos)
                 spec.is_v1 = true;
             else if (low.find("v2.1") != std::string::npos || low.find("2.1-") != std::string::npos)
                 spec.is_v21_alpha = true;

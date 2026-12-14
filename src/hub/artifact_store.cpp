@@ -43,7 +43,10 @@ std::string TruncateUtf8(const std::string &s, size_t max_bytes)
 {
     if (s.size() <= max_bytes)
         return s;
-    return s.substr(0, max_bytes) + "...";
+    size_t cut = max_bytes;
+    while (cut > 0 && ((unsigned char)s[cut] & 0xC0) == 0x80)
+        --cut;
+    return s.substr(0, cut) + "...";
 }
 
 size_t CountLines(const std::string &s)
@@ -340,7 +343,12 @@ json::Value ComputeSummary(const json::Value &payload)
         const std::string &s = pt->AsString();
         sum.Set("headText", json::Value::String(TruncateUtf8(s, 256)));
         if (s.size() > 256)
-            sum.Set("tailText", json::Value::String("..." + s.substr(s.size() - std::min<size_t>(256, s.size()))));
+        {
+            size_t start = s.size() - std::min<size_t>(256, s.size());
+            while (start < s.size() && ((unsigned char)s[start] & 0xC0) == 0x80)
+                ++start;
+            sum.Set("tailText", json::Value::String("..." + s.substr(start)));
+        }
     }
     return sum;
 }
@@ -620,6 +628,40 @@ void ArtifactStore::Configure(const ArtifactConfig &cfg)
     cfg_ = cfg;
     if (cfg_.max_total_bytes == 0)
         cfg_.max_total_bytes = 64ULL * 1024 * 1024;
+    std::wstring scan_dir = cfg_.persist_dir;
+    if (scan_dir.empty())
+    {
+        wchar_t tmp[MAX_PATH];
+        DWORD n = GetTempPathW(_countof(tmp), tmp);
+        if (n > 0 && n < _countof(tmp))
+            scan_dir = std::wstring(tmp, n) + L"ahk-mcp-artifacts";
+    }
+    if (!scan_dir.empty())
+    {
+        std::wstring sep = (scan_dir.back() == L'\\' || scan_dir.back() == L'/') ? L"" : L"\\";
+        WIN32_FIND_DATAW fd{};
+        HANDLE hFind = FindFirstFileW((scan_dir + sep + L"art-*.json").c_str(), &fd);
+        if (hFind != INVALID_HANDLE_VALUE)
+        {
+            do
+            {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                    continue;
+                std::string fn = enc::WideToUtf8(fd.cFileName);
+                if (fn.size() > 9 && fn.rfind("art-", 0) == 0)
+                {
+                    size_t dot = fn.rfind('.');
+                    if (dot != std::string::npos && dot > 4)
+                    {
+                        uint64_t val = strtoull(fn.substr(4, dot - 4).c_str(), nullptr, 10);
+                        if (val > next_seq_)
+                            next_seq_ = val;
+                    }
+                }
+            } while (FindNextFileW(hFind, &fd));
+            FindClose(hFind);
+        }
+    }
     EvictIfNeededLocked();
 }
 
@@ -691,10 +733,20 @@ bool ArtifactStore::WriteArtifactFile(const std::wstring &dir, const Entry &e, s
 
 bool ArtifactStore::TryLoadFromDiskLocked(const std::string &id, Entry &out_entry) const
 {
-    if (cfg_.persist_dir.empty() || !IsValidArtifactId(id))
+    if (!IsValidArtifactId(id))
         return false;
-    std::wstring sep = (cfg_.persist_dir.back() == L'\\' || cfg_.persist_dir.back() == L'/') ? L"" : L"\\";
-    std::wstring wpath = cfg_.persist_dir + sep + enc::Utf8ToWide(id) + L".json";
+    std::wstring dir = cfg_.persist_dir;
+    if (dir.empty())
+    {
+        wchar_t tmp[MAX_PATH];
+        DWORD n = GetTempPathW(_countof(tmp), tmp);
+        if (n > 0 && n < _countof(tmp))
+            dir = std::wstring(tmp, n) + L"ahk-mcp-artifacts";
+    }
+    if (dir.empty())
+        return false;
+    std::wstring sep = (dir.back() == L'\\' || dir.back() == L'/') ? L"" : L"\\";
+    std::wstring wpath = dir + sep + enc::Utf8ToWide(id) + L".json";
     std::string raw;
     if (!ReadAllBytesW(wpath, raw))
         return false;
@@ -706,9 +758,11 @@ bool ArtifactStore::TryLoadFromDiskLocked(const std::string &id, Entry &out_entr
         return false;
     out_entry.id = id;
     out_entry.tool = doc.find("tool") ? doc.find("tool")->AsString() : std::string();
-    out_entry.created_ms = (uint64_t)(doc.find("createdMs") ? doc.find("createdMs")->AsInt64(0) : 0);
+    int64_t cm = doc.find("createdMs") ? doc.find("createdMs")->AsInt64(0) : 0;
+    out_entry.created_ms = (uint64_t)std::max<int64_t>(0, cm);
     out_entry.payload = *pv;
-    out_entry.bytes = (size_t)(doc.find("bytes") ? doc.find("bytes")->AsInt64((int64_t)raw.size()) : (int64_t)raw.size());
+    int64_t bv = doc.find("bytes") ? doc.find("bytes")->AsInt64((int64_t)raw.size()) : (int64_t)raw.size();
+    out_entry.bytes = (size_t)std::max<int64_t>(0, bv);
     out_entry.persisted_path = enc::WideToUtf8(wpath);
     return true;
 }
@@ -1236,10 +1290,20 @@ json::Value ArtifactStore::Query(const json::Value &args)
 
         if (use_regex)
         {
-            for (size_t i = 0; i < units.size(); ++i)
+            static const size_t kMaxRegexUnitBytes = 65536;
+            try
             {
-                if (std::regex_search(units[i].text, re))
-                    hits.push_back({i, 1.0});
+                for (size_t i = 0; i < units.size(); ++i)
+                {
+                    const char *begin = units[i].text.data();
+                    size_t scan_len = std::min<size_t>(units[i].text.size(), kMaxRegexUnitBytes);
+                    if (std::regex_search(begin, begin + scan_len, re))
+                        hits.push_back({i, 1.0});
+                }
+            }
+            catch (const std::regex_error &e)
+            {
+                return err_json(std::string("regex search error: ") + e.what());
             }
         }
         else

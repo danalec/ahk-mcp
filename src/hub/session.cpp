@@ -66,6 +66,82 @@ std::string ReadAllPipeBlocking(HANDLE h)
     return out;
 }
 
+bool ReadBytesFileMax(const std::wstring &path, size_t max_bytes, std::string &out)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || (uint64_t)sz.QuadPart > max_bytes)
+    {
+        CloseHandle(h);
+        return false;
+    }
+    out.resize((size_t)sz.QuadPart);
+    size_t total = 0;
+    while (total < out.size())
+    {
+        DWORD want = (DWORD)std::min<size_t>(out.size() - total, 1024 * 1024);
+        DWORD rd = 0;
+        if (!ReadFile(h, &out[total], want, &rd, nullptr) || rd == 0)
+            break;
+        total += rd;
+    }
+    out.resize(total);
+    CloseHandle(h);
+    return true;
+}
+
+void AppendChunkUtf8Safe(std::string &pending, const char *data, size_t len,
+                         std::string &out_buf, std::mutex &mu, bool eof = false)
+{
+    if (len > 0)
+        pending.append(data, len);
+    if (pending.empty())
+        return;
+    size_t cut = pending.size();
+    if (!eof && cut > 0)
+    {
+        size_t back = 0;
+        while (back < 3 && back < cut &&
+               (((unsigned char)pending[cut - 1 - back] & 0xC0) == 0x80))
+        {
+            ++back;
+        }
+        size_t lead_pos = cut - 1 - back;
+        unsigned char lead = (unsigned char)pending[lead_pos];
+        size_t need = 0;
+        if ((lead & 0xE0) == 0xC0) need = 2;
+        else if ((lead & 0xF0) == 0xE0) need = 3;
+        else if ((lead & 0xF8) == 0xF0) need = 4;
+        if (need > 0 && (cut - lead_pos) < need)
+            cut = lead_pos;
+    }
+    if (cut == 0)
+        return;
+    std::string ready = pending.substr(0, cut);
+    pending.erase(0, cut);
+    std::string utf8 = enc::OutputToUtf8(ready);
+    std::lock_guard<std::mutex> lock(mu);
+    out_buf += utf8;
+}
+
+void SafeCloseHandle(HANDLE &h)
+{
+    if (h != nullptr && h != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(h);
+        h = nullptr;
+    }
+}
+
+void SafeJoin(std::thread &t)
+{
+    if (t.joinable() && t.get_id() != std::this_thread::get_id())
+        t.join();
+}
+
 } // namespace
 
 DebugSession::~DebugSession()
@@ -85,12 +161,20 @@ bool DebugSession::PayloadRpc(const json::Value &cmd, json::Value &out_reply, DW
         req.Set("id", json::Value::Int(rid));
     }
 
-    if (!ipc::WritePipeFrame(pipe_srv, json::Dump(req)))
-        return false;
+    {
+        std::lock_guard<std::mutex> wlock(pipe_write_mu);
+        HANDLE ps = INVALID_HANDLE_VALUE;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            ps = pipe_srv;
+        }
+        if (ps == INVALID_HANDLE_VALUE || !ipc::WritePipeFrame(ps, json::Dump(req), 5000, pipe_cancel))
+            return false;
+    }
 
     std::unique_lock<std::mutex> lock(mu);
     bool got = rpc_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] {
-        return rpc_replies.find(rid) != rpc_replies.end() || state == "exited" || state == "crashed";
+        return rpc_replies.find(rid) != rpc_replies.end() || state == "exited" || state == "crashed" || state == "detached";
     });
     if (!got)
         return false;
@@ -104,6 +188,9 @@ bool DebugSession::PayloadRpc(const json::Value &cmd, json::Value &out_reply, DW
 
 void DebugSession::Close(bool kill_target)
 {
+    if (closing_.exchange(true))
+        return;
+
     bool already_exited = false;
     {
         std::lock_guard<std::mutex> lock(mu);
@@ -125,67 +212,46 @@ void DebugSession::Close(bool kill_target)
     }
     if (dbgp)
         dbgp->Close();
-    if (pipe_cancel)
-        SetEvent(pipe_cancel);
     if (stop_wait_ev)
         SetEvent(stop_wait_ev);
 
-    if (out_thread.joinable())
+    // On graceful close / already-exited targets, let pipe_reader drain EOF (up to 2s) before canceling.
+    if ((!kill_target || already_exited) && pipe_reader.joinable())
     {
-        if (already_exited && !kill_target)
-            out_thread.join();
-        else
-        {
-            if (out_read) CancelIoEx(out_read, nullptr);
-            out_thread.join();
-        }
-    }
-    if (err_thread.joinable())
-    {
-        if (already_exited && !kill_target)
-            err_thread.join();
-        else
-        {
-            if (err_read) CancelIoEx(err_read, nullptr);
-            err_thread.join();
-        }
-    }
-    if (pipe_reader.joinable())
-        pipe_reader.join();
-    if (wait_thread.joinable())
-        wait_thread.join();
-
-    if (out_read)
-    {
-        CloseHandle(out_read);
-        out_read = nullptr;
-    }
-    if (err_read)
-    {
-        CloseHandle(err_read);
-        err_read = nullptr;
-    }
-
-    if (pipe_srv != INVALID_HANDLE_VALUE)
-    {
-        CloseHandle(pipe_srv);
-        pipe_srv = INVALID_HANDLE_VALUE;
+        std::unique_lock<std::mutex> lock(mu);
+        rpc_cv.wait_for(lock, std::chrono::milliseconds(2000), [&] {
+            return pipe_reader_done_.load();
+        });
     }
     if (pipe_cancel)
+        SetEvent(pipe_cancel);
+
+    if (out_read && out_read != INVALID_HANDLE_VALUE && !(already_exited && !kill_target))
+        CancelIoEx(out_read, nullptr);
+    SafeJoin(out_thread);
+    if (err_thread.joinable() && err_thread.get_id() != std::this_thread::get_id())
     {
-        CloseHandle(pipe_cancel);
-        pipe_cancel = nullptr;
+        if (!(already_exited && !kill_target) && err_read && err_read != INVALID_HANDLE_VALUE)
+            CancelIoEx(err_read, nullptr);
+        err_thread.join();
     }
-    if (stop_wait_ev)
+    SafeJoin(pipe_reader);
+    SafeJoin(wait_thread);
+
+    SafeCloseHandle(out_read);
+    SafeCloseHandle(err_read);
+
     {
-        CloseHandle(stop_wait_ev);
-        stop_wait_ev = nullptr;
+        std::lock_guard<std::mutex> wlock(pipe_write_mu);
+        if (pipe_srv != INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(pipe_srv);
+            pipe_srv = INVALID_HANDLE_VALUE;
+        }
     }
-    if (target_proc)
-    {
-        CloseHandle(target_proc);
-        target_proc = nullptr;
-    }
+    SafeCloseHandle(pipe_cancel);
+    SafeCloseHandle(stop_wait_ev);
+    SafeCloseHandle(target_proc);
     job.Close();
     desk.Close();
     if (temp_script && !script_path.empty())
@@ -457,10 +523,14 @@ OneShotResult SessionManager::RunOneShot(const Oracle &oracle, const OneShotRequ
     {
         std::string data = req.stdin_data;
         stdin_writer = std::thread([in_write, data]() {
-            if (!data.empty())
+            size_t total = 0;
+            while (total < data.size())
             {
+                DWORD chunk = (DWORD)std::min<size_t>(data.size() - total, 1024 * 1024);
                 DWORD written = 0;
-                WriteFile(in_write, data.data(), (DWORD)data.size(), &written, nullptr);
+                if (!WriteFile(in_write, data.data() + total, chunk, &written, nullptr) || written == 0)
+                    break;
+                total += written;
             }
             CloseHandle(in_write);
         });
@@ -476,8 +546,8 @@ OneShotResult SessionManager::RunOneShot(const Oracle &oracle, const OneShotRequ
     json::Value inj_res;
     if (!json::Parse(inj_output, inj_res) || !inj_res.find("ok") || !inj_res.find("ok")->AsBool(false))
     {
-        if (stdin_writer.joinable()) stdin_writer.join();
         job.TerminateAll(1);
+        if (stdin_writer.joinable()) stdin_writer.join();
         CloseHandle(out_read);
         CloseHandle(err_read);
         if (pipe_srv != INVALID_HANDLE_VALUE) CloseHandle(pipe_srv);
@@ -662,6 +732,8 @@ OneShotResult SessionManager::RunOneShot(const Oracle &oracle, const OneShotRequ
             res.error_message = le.message;
             if (!le.specifically.empty())
                 res.error_message += "\n     Specifically: " + le.specifically;
+            if (source_utf8.empty() && !req.file.empty())
+                ReadBytesFileMax(script_path, 2 * 1024 * 1024, source_utf8);
             res.error_column = errparse::ColumnOf(source_utf8, le.line, le.specifically);
         }
         else
@@ -727,6 +799,7 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
         std::string bytes = oracle.IsV1() ? enc::EnsureUtf8Bom(req.source) : req.source;
         if (!WriteBytesFile(sess->script_path, bytes))
         {
+            sess->Close(true);
             out_err = "could not write temporary debug script";
             return false;
         }
@@ -736,12 +809,14 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
     {
         if (!sess->desk.Create(L"ahk-mcp-dbg"))
         {
+            sess->Close(true);
             out_err = "could not create isolated desktop for debug session";
             return false;
         }
     }
     if (!sess->job.Create(security_.job))
     {
+        sess->Close(true);
         out_err = "could not create Job Object for debug session";
         return false;
     }
@@ -750,6 +825,7 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
     uint16_t dbg_port = 0;
     if (!sess->dbgp->Listen(dbg_port))
     {
+        sess->Close(true);
         out_err = "could not bind loopback DBGp port";
         return false;
     }
@@ -774,7 +850,7 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
             if (auto s = weak_sess.lock())
             {
                 std::lock_guard<std::mutex> lock(s->mu);
-                if (s->state == "exited" || s->state == "crashed")
+                if (s->state == "exited" || s->state == "crashed" || s->state == "detached")
                     return;
                 if (st == "break") s->state = "paused";
                 else if (st == "running") s->state = "running";
@@ -804,6 +880,7 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
         if (err_write) CloseHandle(err_write);
         if (inj_read) CloseHandle(inj_read);
         if (inj_write) CloseHandle(inj_write);
+        sess->Close(true);
         out_err = "could not create debug session pipes";
         return false;
     }
@@ -861,6 +938,7 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
         CloseHandle(err_write);
         CloseHandle(inj_read);
         CloseHandle(inj_write);
+        sess->Close(true);
         out_err = "could not write debug injector spec";
         return false;
     }
@@ -894,6 +972,7 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
     {
         CloseHandle(inj_read);
         DeleteFileW(spec_path.c_str());
+        sess->Close(true);
         out_err = "could not start debug injector";
         return false;
     }
@@ -913,6 +992,7 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
     {
         const json::Value *ev = inj_res.find("error");
         out_err = ev ? ev->AsString() : ("debug injector failed: " + inj_output);
+        sess->Close(true);
         return false;
     }
 
@@ -989,37 +1069,43 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
                     }
                 }
             }
+            s->pipe_reader_done_.store(true);
+            s->rpc_cv.notify_all();
         });
+    }
+    else
+    {
+        sess->pipe_reader_done_.store(true);
     }
 
     // Continuous stdout/stderr pipe readers
     sess->out_thread = std::thread([weak_sess]() {
         auto s = weak_sess.lock();
         if (!s) return;
+        std::string pending;
         char buf[4096];
         for (;;)
         {
             DWORD got = 0;
             if (!ReadFile(s->out_read, buf, sizeof(buf), &got, nullptr) || got == 0)
                 break;
-            std::string chunk = enc::OutputToUtf8(std::string(buf, (size_t)got));
-            std::lock_guard<std::mutex> lock(s->mu);
-            s->stdout_buf += chunk;
+            AppendChunkUtf8Safe(pending, buf, (size_t)got, s->stdout_buf, s->mu, false);
         }
+        AppendChunkUtf8Safe(pending, nullptr, 0, s->stdout_buf, s->mu, true);
     });
     sess->err_thread = std::thread([weak_sess]() {
         auto s = weak_sess.lock();
         if (!s) return;
+        std::string pending;
         char buf[4096];
         for (;;)
         {
             DWORD got = 0;
             if (!ReadFile(s->err_read, buf, sizeof(buf), &got, nullptr) || got == 0)
                 break;
-            std::string chunk = enc::OutputToUtf8(std::string(buf, (size_t)got));
-            std::lock_guard<std::mutex> lock(s->mu);
-            s->stderr_buf += chunk;
+            AppendChunkUtf8Safe(pending, buf, (size_t)got, s->stderr_buf, s->mu, false);
         }
+        AppendChunkUtf8Safe(pending, nullptr, 0, s->stderr_buf, s->mu, true);
     });
 
     if (!sess->dbgp->Accept(10000, [&]() {
@@ -1028,8 +1114,12 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
     {
         Sleep(30);
         out_err = "target did not connect to DBGp loopback server";
-        if (!sess->stderr_buf.empty())
-            out_err += ": " + sess->stderr_buf;
+        {
+            std::lock_guard<std::mutex> lock(sess->mu);
+            if (!sess->stderr_buf.empty())
+                out_err += ": " + sess->stderr_buf;
+        }
+        sess->Close(true);
         return false;
     }
 
@@ -1101,6 +1191,19 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
         return false;
     }
 
+    if (!security_.rust_ahk_sha256.empty())
+    {
+        std::string norm_exp;
+        std::string actual = pe::Sha256OfFile(rust_exe);
+        if (!OracleRouter::NormalizeSha256(security_.rust_ahk_sha256, norm_exp) ||
+            actual.empty() || actual != norm_exp)
+        {
+            out_err = "Rust ahk SHA-256 mismatch (expected " + security_.rust_ahk_sha256 +
+                      ", got " + (actual.empty() ? std::string("<unreadable>") : actual) + ")";
+            return false;
+        }
+    }
+
     LONG seq = InterlockedIncrement(&seq_);
     LONG dseq = InterlockedIncrement(&dbg_seq_);
 
@@ -1110,7 +1213,8 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
     sess->oracle.path = rust_exe;
     sess->oracle.pe.file_version = "rust-ahk";
     sess->oracle.pe.bits = 64;
-    sess->headless = req.headless;
+    const bool isolate_desk = req.headless && security_.isolate_rust_desktop;
+    sess->headless = isolate_desk;
     sess->suppress_dialogs = req.suppress_dialogs;
     sess->render_gui = req.render_gui;
     sess->block_hooks = req.block_hooks;
@@ -1128,21 +1232,24 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
         sess->script_path = TempFilePath(L"ahk-mcp-rdbg", seq, L".ahk");
         if (!WriteBytesFile(sess->script_path, req.source))
         {
+            sess->Close(true);
             out_err = "could not write temporary Rust debug script";
             return false;
         }
     }
 
-    if (req.headless)
+    if (isolate_desk)
     {
         if (!sess->desk.Create(L"ahk-mcp-dbg", security_.low_integrity))
         {
+            sess->Close(true);
             out_err = "could not create isolated desktop for Rust debug session";
             return false;
         }
     }
     if (!sess->job.Create(security_.job))
     {
+        sess->Close(true);
         out_err = "could not create Job Object for Rust debug session";
         return false;
     }
@@ -1151,6 +1258,7 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
     uint16_t dbg_port = 0;
     if (!sess->dbgp->Listen(dbg_port))
     {
+        sess->Close(true);
         out_err = "could not bind loopback DBGp port";
         return false;
     }
@@ -1162,7 +1270,7 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
             if (auto s = weak_sess.lock())
             {
                 std::lock_guard<std::mutex> lock(s->mu);
-                if (s->state == "exited" || s->state == "crashed")
+                if (s->state == "exited" || s->state == "crashed" || s->state == "detached")
                     return;
                 if (st == "break") s->state = "paused";
                 else if (st == "running") s->state = "running";
@@ -1188,6 +1296,7 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
         if (out_write) CloseHandle(out_write);
         if (err_read) CloseHandle(err_read);
         if (err_write) CloseHandle(err_write);
+        sess->Close(true);
         out_err = "could not create Rust debug pipes";
         return false;
     }
@@ -1218,7 +1327,7 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
     std::wstring rust_env = isolation::BuildSanitizedEnvBlock(security_.sanitize_env, env_ov);
 
     std::wstring cwd_w = enc::Utf8ToWide(req.cwd);
-    std::wstring desk_w = req.headless ? sess->desk.name() : std::wstring();
+    std::wstring desk_w = isolate_desk ? sess->desk.name() : std::wstring();
     PROCESS_INFORMATION pi{};
     bool spawned = isolation::SpawnProcessWithHandles(
         rust_exe, cmd, cwd_w, desk_w,
@@ -1232,6 +1341,7 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
 
     if (!spawned)
     {
+        sess->Close(true);
         out_err = "could not spawn Rust ahk process for debugging";
         return false;
     }
@@ -1260,30 +1370,30 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
     sess->out_thread = std::thread([weak_sess]() {
         auto s = weak_sess.lock();
         if (!s) return;
+        std::string pending;
         char buf[4096];
         for (;;)
         {
             DWORD got = 0;
             if (!ReadFile(s->out_read, buf, sizeof(buf), &got, nullptr) || got == 0)
                 break;
-            std::string chunk = enc::OutputToUtf8(std::string(buf, (size_t)got));
-            std::lock_guard<std::mutex> lock(s->mu);
-            s->stdout_buf += chunk;
+            AppendChunkUtf8Safe(pending, buf, (size_t)got, s->stdout_buf, s->mu, false);
         }
+        AppendChunkUtf8Safe(pending, nullptr, 0, s->stdout_buf, s->mu, true);
     });
     sess->err_thread = std::thread([weak_sess]() {
         auto s = weak_sess.lock();
         if (!s) return;
+        std::string pending;
         char buf[4096];
         for (;;)
         {
             DWORD got = 0;
             if (!ReadFile(s->err_read, buf, sizeof(buf), &got, nullptr) || got == 0)
                 break;
-            std::string chunk = enc::OutputToUtf8(std::string(buf, (size_t)got));
-            std::lock_guard<std::mutex> lock(s->mu);
-            s->stderr_buf += chunk;
+            AppendChunkUtf8Safe(pending, buf, (size_t)got, s->stderr_buf, s->mu, false);
         }
+        AppendChunkUtf8Safe(pending, nullptr, 0, s->stderr_buf, s->mu, true);
     });
 
     if (!sess->dbgp->Accept(10000, [&]() {
@@ -1292,8 +1402,12 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
     {
         Sleep(30);
         out_err = "Rust ahk target did not connect to DBGp loopback server";
-        if (!sess->stderr_buf.empty())
-            out_err += ": " + sess->stderr_buf;
+        {
+            std::lock_guard<std::mutex> lock(sess->mu);
+            if (!sess->stderr_buf.empty())
+                out_err += ": " + sess->stderr_buf;
+        }
+        sess->Close(true);
         return false;
     }
 
@@ -1610,7 +1724,13 @@ bool SessionManager::AttachDebug(const DebugAttachRequest &req,
                     }
                 }
             }
+            s->pipe_reader_done_.store(true);
+            s->rpc_cv.notify_all();
         });
+    }
+    else
+    {
+        sess->pipe_reader_done_.store(true);
     }
 
     // Wait briefly for payload hello
@@ -1708,11 +1828,11 @@ bool SessionManager::DetachSession(const std::string &id, json::Value &out_summa
     s->PayloadRpc(dcmd, drep, 2000);
 
     bool still_alive = s->target_proc && WaitForSingleObject(s->target_proc, 0) == WAIT_TIMEOUT;
-    s->Close(false);
     {
         std::lock_guard<std::mutex> lock(s->mu);
         s->state = "detached";
     }
+    s->Close(false);
     out_summary = s->SnapshotSummary();
     out_summary.Set("targetAlive", json::Value::Bool(still_alive));
     return true;

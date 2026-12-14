@@ -8,6 +8,7 @@
 #include "router.h"
 
 #include <windows.h>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <map>
@@ -115,7 +116,10 @@ struct DebugSession {
     std::unique_ptr<DbgpServer> dbgp;
 
     mutable std::mutex mu;
+    std::mutex pipe_write_mu;
     std::condition_variable rpc_cv;
+    std::atomic<bool> closing_{false};
+    std::atomic<bool> pipe_reader_done_{false};
     std::string state = "starting"; // starting | running | paused | exited | crashed | detached
     std::string stop_reason;
     DWORD exit_code = 0;

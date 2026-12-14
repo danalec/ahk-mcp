@@ -66,7 +66,11 @@ private:
         double doc_len = 0.0;
     };
 
-    bool TrySemanticRerank(const std::string &query, const std::vector<size_t> &candidate_indices,
+    bool TrySemanticRerank(const std::string &query,
+                           uint64_t snap_hash,
+                           const std::vector<DocEntry> &docs_snap,
+                           std::vector<std::vector<float>> &cached_vecs_snap,
+                           const std::vector<size_t> &candidate_indices,
                            std::vector<double> &out_cos_scores);
 
     mutable std::mutex mu_;

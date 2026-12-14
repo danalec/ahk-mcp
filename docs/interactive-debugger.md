@@ -63,42 +63,9 @@ In both **Full Patchbay** and **Compact Mini-Rack** modes of [`ahk-mcp-monitor.e
   - `:sessions` / `:use <session_id>` (switch live Co-Debug sessions)
 - **Suppressed Popups & Output**: Headless `MsgBox` / error dialogs appear in the Debug Console (`[AHK Dialog Suppressed] ...`) instead of stealing OS focus.
 
-### Editor Configurations
+### Editor & DAP Client Configurations
 
-#### VS Code / Antigravity / Cursor (`editors/vscode/`)
-
-Install the zero-dependency extension from [`editors/vscode/`](../editors/vscode/README.md) (no `npm install` required). Example `.vscode/launch.json`:
-
-```json
-{
-  "version": "0.2.0",
-  "configurations": [
-    {
-      "type": "ahk-mcp",
-      "request": "launch",
-      "name": "AHK: Launch Current Script",
-      "program": "${file}",
-      "interpreter": "v2.1",
-      "suppressDialogs": true,
-      "trace": true
-    },
-    {
-      "type": "ahk-mcp",
-      "request": "attach",
-      "name": "AHK: Attach to Running Process",
-      "processId": "${command:ahk-mcp.pickProcess}",
-      "pauseOnAttach": true
-    },
-    {
-      "type": "ahk-mcp",
-      "request": "attach",
-      "name": "AHK: Co-Debug Active Session",
-      "sessionId": "${command:ahk-mcp.pickSession}",
-      "coDebug": true
-    }
-  ]
-}
-```
+Any DAP-compatible client can spawn `bin\ahk-mcp.exe --dap` over stdio, or connect over loopback TCP to `--dap-tcp 127.0.0.1:4711` (published in `%LOCALAPPDATA%\ahk-mcp\live-hub.json`) to join an active Co-Debug session (`sessionId` in `attach` arguments, or switched live via `:use <session_id>`).
 
 #### Neovim (`nvim-dap`)
 

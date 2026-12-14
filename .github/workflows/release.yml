@@ -142,7 +142,7 @@ jobs:
   build-monitor-macos:
     name: Monitor (universal-macos)
     needs: ci
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -153,6 +153,8 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - name: Build universal macOS monitor binary
         run: |
+          set -euo pipefail
+          export MACOSX_DEPLOYMENT_TARGET=11.0
           cargo build --release --manifest-path monitor/Cargo.toml --target aarch64-apple-darwin
           cargo build --release --manifest-path monitor/Cargo.toml --target x86_64-apple-darwin
           mkdir -p dist-macos
@@ -161,6 +163,7 @@ jobs:
             monitor/target/x86_64-apple-darwin/release/ahk-mcp-monitor \
             -output dist-macos/ahk-mcp-monitor
           chmod +x dist-macos/ahk-mcp-monitor
+          lipo -info dist-macos/ahk-mcp-monitor
       - name: Package macOS monitor tarball
         shell: bash
         env:

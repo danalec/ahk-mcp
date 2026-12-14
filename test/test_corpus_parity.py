@@ -1,5 +1,6 @@
 """Gate 3 corpus parity test: compares ahk-mcp (unmodified vanilla binaries)
 against ahk-headless (patched binaries) across v1, v2.1, h-v1, h-v2."""
+import collections
 import json
 import os
 import queue
@@ -24,13 +25,22 @@ class HeadlessClient:
             stderr=subprocess.PIPE,
         )
         self.lines = queue.Queue()
+        self.stderr_tail = collections.deque(maxlen=64)
         self.reader = threading.Thread(target=self._read, daemon=True)
+        self.stderr_reader = threading.Thread(target=self._read_stderr, daemon=True)
         self.reader.start()
+        self.stderr_reader.start()
         self.next_id = 1
 
     def _read(self):
         for raw in self.proc.stdout:
             self.lines.put(raw.decode("utf-8", "replace").rstrip("\r\n"))
+
+    def _read_stderr(self):
+        if not self.proc.stderr:
+            return
+        for raw in self.proc.stderr:
+            self.stderr_tail.append(raw.decode("utf-8", "replace").rstrip("\r\n"))
 
     def tool(self, name, arguments):
         rid = self.next_id

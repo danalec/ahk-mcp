@@ -770,9 +770,13 @@ bool UpstreamClient::ConnectLocked(std::string &err)
     }
 
     // Streamable HTTP
-    HINTERNET ses = WinHttpOpen(L"ahk-mcp/2.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    bool is_loopback = (_wcsicmp(http_host_.c_str(), L"127.0.0.1") == 0 ||
+                        _wcsicmp(http_host_.c_str(), L"localhost") == 0 ||
+                        http_host_ == L"::1");
+    DWORD proxy_type = is_loopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+    HINTERNET ses = WinHttpOpen(L"ahk-mcp/2.0", proxy_type,
                                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!ses)
+    if (!ses && !is_loopback)
         ses = WinHttpOpen(L"ahk-mcp/2.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                           WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!ses)

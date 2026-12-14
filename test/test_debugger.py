@@ -183,7 +183,7 @@ def main():
         # 5. Gate 4: symbols_list, runtime_inspect, eval & call (paused AND running)
         g4_src = (
             "#NoTrayIcon\n"
-            "g_base := 40\n"
+            "g_base := 40, hits := [11, 22, 33]\n"
             "Add(a, b) {\n"
             "    return a + b\n"
             "}\n"
@@ -218,12 +218,16 @@ def main():
 
         ev_var = c.tool("eval", {"session_id": s4, "expr": "k"})
         ev_expr = c.tool("eval", {"session_id": s4, "expr": "g_base + 2 * 3"})
+        ev_len = c.tool("eval", {"session_id": s4, "expr": "hits.Length"})
+        ev_item = c.tool("eval", {"session_id": s4, "expr": "hits[1]"})
         call_paused = c.tool("call", {"session_id": s4, "func": "Add", "args": [19, 23]})
-        check("eval var/expr & paused call [v2.1]",
+        check("eval var/expr, COM property/index & paused call [v2.1]",
               ev_var.get("ok") is True and str(ev_var.get("value")) == "2"
               and ev_expr.get("ok") is True and ev_expr.get("value") == 46
+              and ev_len.get("ok") is True and str(ev_len.get("value")) == "3"
+              and ev_item.get("ok") is True and str(ev_item.get("value")) == "11"
               and call_paused.get("ok") is True and call_paused.get("value") == 42,
-              repr((ev_var, ev_expr, call_paused)))
+              repr((ev_var, ev_expr, ev_len, ev_item, call_paused)))
         c.tool("debug_terminate", {"session_id": s4})
 
         # 6. Gate 4: External process live debug_attach -> call -> eval -> breakpoint -> debug_detach (target stays alive!)
@@ -283,7 +287,7 @@ def main():
         # 7. Gate 4: 100-call safepoint & eval stress on a live timer script
         stress_src = (
             "#NoTrayIcon\n"
-            "counter := 77\n"
+            "counter := 77, hits := [11, 22, 33]\n"
             "Inc(x) {\n"
             "    return x + 1\n"
             "}\n"
@@ -293,7 +297,11 @@ def main():
         )
         sl = c.tool("debug_launch", {"source": stress_src, "interpreter": "v2.1", "stop_on_entry": False})
         ssid = sl.get("sessionId")
-        time.sleep(0.25)
+        for _ in range(25):
+            rdy = c.tool("eval", {"session_id": ssid, "expr": "counter"})
+            if rdy.get("ok") is True and rdy.get("value") == 77:
+                break
+            time.sleep(0.05)
         ok_stress = True
         for k in range(50):
             rc = c.tool("call", {"session_id": ssid, "func": "Inc", "args": [k]})
@@ -301,7 +309,12 @@ def main():
             if not (rc.get("ok") and rc.get("value") == k + 1 and re_.get("ok") and re_.get("value") == 77):
                 ok_stress = False
                 break
-        check("100 rapid running-mode call+eval safepoints [v2.1]", ok_stress, f"failed at k={k}")
+        ev_rlen = c.tool("eval", {"session_id": ssid, "expr": "hits.Length"})
+        ev_ritem = c.tool("eval", {"session_id": ssid, "expr": "hits[1]"})
+        check("100 rapid running-mode call+eval safepoints & COM property/index [v2.1]",
+              ok_stress and ev_rlen.get("ok") is True and ev_rlen.get("value") == 3
+              and ev_ritem.get("ok") is True and ev_ritem.get("value") == 11,
+              f"failed at k={k} rlen={ev_rlen} ritem={ev_ritem}")
         c.tool("debug_terminate", {"session_id": ssid})
 
         # Confirm all sessions cleaned up

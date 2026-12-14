@@ -5,6 +5,7 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
 
 SUITES = [
     ("Gate 1: MCP Protocol & Routing", "test_protocol.py"),
@@ -24,6 +25,7 @@ SUITES = [
     ("Gate 14: Memory-Only GUI & Zero-Popup Debugging (gui_render)", "test_headless_gui.py"),
     ("Gate 15: Oracle Downloader, Zip Safety & Auto-Discovery", "test_fetch_oracles.py"),
     ("Gate 16: KeyHistory Debugger, Hook Virtualization & KeyManager", "test_key_history.py"),
+    ("Gate 17: Rust Monitor Workspace Tests", ["cargo", "test", "--manifest-path", os.path.join(ROOT, "monitor", "Cargo.toml"), "--workspace"]),
 ]
 
 
@@ -32,17 +34,22 @@ def main():
     total_fail = 0
     t_all = time.time()
 
-    for label, script in SUITES:
-        path = os.path.join(HERE, script)
-        print(f"=== Running {label} ({script}) ===", flush=True)
+    for label, target in SUITES:
+        if isinstance(target, list):
+            name = os.path.basename(target[0]) + " monitor"
+            cmd = target
+        else:
+            name = target
+            cmd = [sys.executable, "-I", "-u", os.path.join(HERE, target)]
+        print(f"=== Running {label} ({name}) ===", flush=True)
         t0 = time.time()
-        proc = subprocess.run([sys.executable, "-I", "-u", path], check=False)
+        proc = subprocess.run(cmd, check=False)
         dt = time.time() - t0
         ok = (proc.returncode == 0)
         if not ok:
             total_fail += 1
-        results.append((label, script, ok, proc.returncode, dt))
-        print(f"=== Finished {script}: {'PASS' if ok else 'FAIL'} ({dt:.2f}s) ===\n", flush=True)
+        results.append((label, name, ok, proc.returncode, dt))
+        print(f"=== Finished {name}: {'PASS' if ok else 'FAIL'} ({dt:.2f}s) ===\n", flush=True)
 
     print("=== MASTER TEST SUMMARY ===")
     for label, script, ok, rc, dt in results:

@@ -33,7 +33,12 @@ def main():
 
     # Start mock GhydraMCP HTTP server for 1-turn crash -> ghydra_sync_crash test
     g_state = MockGhydraState()
-    g_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(g_state))
+
+    class _DagHttp(http.server.ThreadingHTTPServer):
+        daemon_threads = True
+        request_queue_size = 32
+
+    g_srv = _DagHttp(("127.0.0.1", 0), make_handler(g_state))
     g_port = g_srv.server_address[1]
     threading.Thread(target=g_srv.serve_forever, daemon=True).start()
 
@@ -231,6 +236,36 @@ def main():
                   and pr.get("steps", {}).get("v2", {}).get("ok") is True
                   and pr.get("steps", {}).get("v21", {}).get("ok") is True,
                   repr((lp, pr)))
+
+            # 7. Template string starting with ${vars.*} and ending with '}' + pipeline timeout -> ok: False
+            tpl_res = c.tool("pipeline_run", {
+                "vars": {"hdr": "; hdr"},
+                "nodes": [
+                    {
+                        "id": "fn",
+                        "tool": "run",
+                        "args": {
+                            "source": "${vars.hdr}\nFn() {\n  FileAppend('tpl-ok', '*')\n  return 1\n}\nFn()\n",
+                            "interpreter": "v2.1",
+                        },
+                    }
+                ],
+                "return_nodes": ["fn"],
+            })
+            to_res = c.tool("pipeline_run", {
+                "timeout_ms": 80,
+                "nodes": [
+                    {"id": "s1", "tool": "m1__slow", "args": {"ms": 300}},
+                    {"id": "s2", "depends_on": ["s1"], "tool": "m1__echo", "args": {"text": "after"}},
+                ],
+                "return_nodes": ["s1", "s2"],
+            })
+            check("DAG interpolates ${vars.*}...} templates cleanly and fails on pipeline timeout_ms",
+                  tpl_res.get("ok") is True
+                  and tpl_res.get("steps", {}).get("fn", {}).get("output") == "tpl-ok"
+                  and to_res.get("ok") is False
+                  and to_res.get("statuses", {}).get("s2") == "skipped",
+                  repr((tpl_res, to_res)))
         finally:
             c.close()
     finally:

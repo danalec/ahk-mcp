@@ -34,13 +34,19 @@ def make_embed_handler(state: MockEmbedState):
         return [x + 0.01 for x in v]
 
     class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, *args):
             pass
 
         def do_POST(self):
+            self.close_connection = True
             if self.path != "/v1/embeddings":
                 self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
                 self.end_headers()
+                self.wfile.flush()
                 return
             length = int(self.headers.get("Content-Length", "0") or "0")
             body = self.rfile.read(length).decode("utf-8", "replace")
@@ -54,8 +60,10 @@ def make_embed_handler(state: MockEmbedState):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
 
     return Handler
 
@@ -215,7 +223,12 @@ def main():
 
         # 7. Hybrid semantic rerank against local OpenAI-compatible /v1/embeddings mock
         emb_state = MockEmbedState()
-        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_embed_handler(emb_state))
+
+        class _EmbedHttp(http.server.ThreadingHTTPServer):
+            daemon_threads = True
+            request_queue_size = 32
+
+        srv = _EmbedHttp(("127.0.0.1", 0), make_embed_handler(emb_state))
         emb_port = srv.server_address[1]
         t = threading.Thread(target=srv.serve_forever, daemon=True)
         t.start()

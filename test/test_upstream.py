@@ -96,9 +96,11 @@ def main():
     tmp = tempfile.mkdtemp(prefix="ahk-upstream-")
     empty_cfg = os.path.join(tmp, "none.json")
     stdio_spec = {"command": sys.executable, "args": ["-I", "-u", MOCK, "--mode", "stdio"], "timeoutMs": 20000}
-    http_proc, http_port = start_mock("http")
-    tcp_proc, tcp_port = start_mock("tcp")
+    http_proc = None
+    tcp_proc = None
     try:
+        http_proc, http_port = start_mock("http")
+        tcp_proc, tcp_port = start_mock("tcp")
         c = AggClient(["--config", empty_cfg, "--upstream", "mock=" + json.dumps(stdio_spec)])
         try:
             init = c.call("initialize", {"protocolVersion": "2025-03-26"})
@@ -268,8 +270,9 @@ def main():
             c5.close()
     finally:
         for p in (http_proc, tcp_proc):
-            p.kill()
-            p.wait(timeout=5)
+            if p is not None:
+                p.kill()
+                p.wait(timeout=5)
         shutil.rmtree(tmp, ignore_errors=True)
 
     print(f"Upstream summary: {failures} failure(s)")

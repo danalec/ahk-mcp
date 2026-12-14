@@ -2,6 +2,7 @@
 import atexit
 import ctypes
 from ctypes import wintypes as wt
+import collections
 import json
 import os
 import queue
@@ -54,13 +55,22 @@ class HubClient:
             env=merged_env,
         )
         self.lines = queue.Queue()
+        self.stderr_tail = collections.deque(maxlen=64)
         self.reader = threading.Thread(target=self._read, daemon=True)
+        self.stderr_reader = threading.Thread(target=self._read_stderr, daemon=True)
         self.reader.start()
+        self.stderr_reader.start()
         self.next_id = 1
 
     def _read(self):
         for raw in self.proc.stdout:
             self.lines.put(raw.decode("utf-8", "replace").rstrip("\r\n"))
+
+    def _read_stderr(self):
+        if not self.proc.stderr:
+            return
+        for raw in self.proc.stderr:
+            self.stderr_tail.append(raw.decode("utf-8", "replace").rstrip("\r\n"))
 
     def send_raw(self, text):
         self.proc.stdin.write((text + "\n").encode("utf-8"))
@@ -276,8 +286,9 @@ def main():
               repr(auto_ambig))
 
         # 11. Control: unmodified oracle does NOT answer --mcp
-        v21_path = oracles["v2.1"]["path"]
-        check("control: vanilla oracle ignores --mcp", vanilla_ignores_mcp(v21_path), v21_path)
+        if "v2.1" in oracles:
+            v21_path = oracles["v2.1"]["path"]
+            check("control: vanilla oracle ignores --mcp", vanilla_ignores_mcp(v21_path), v21_path)
     finally:
         c.close()
 

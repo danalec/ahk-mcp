@@ -20,6 +20,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PROTO = "2025-03-26"
+STATE_LOCK = threading.Lock()
 STATE = {"extra_tool": False}
 
 
@@ -35,8 +36,9 @@ def tool_defs():
         {"name": "dotted.name", "description": "Tool name with a dot"},
         {"name": "grow", "description": "Adds tool 'extra' and emits tools/list_changed", "inputSchema": {"type": "object"}},
     ]
-    if STATE["extra_tool"]:
-        tools.append({"name": "extra", "description": "Appears after grow", "inputSchema": {"type": "object"}})
+    with STATE_LOCK:
+        if STATE["extra_tool"]:
+            tools.append({"name": "extra", "description": "Appears after grow", "inputSchema": {"type": "object"}})
     return tools
 
 
@@ -84,7 +86,8 @@ def handle(msg, notify):
         elif name == "dotted.name":
             result = text("dotted-ok")
         elif name == "grow":
-            STATE["extra_tool"] = True
+            with STATE_LOCK:
+                STATE["extra_tool"] = True
             notify({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
             result = text("grown")
         elif name == "extra":
@@ -165,44 +168,58 @@ def run_tcp(port):
 
 
 class HttpHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     sessions = set()
 
     def log_message(self, *a):
         pass
 
     def do_POST(self):
+        self.close_connection = True
         if self.path != "/mcp":
             self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
             self.end_headers()
+            self.wfile.flush()
             return
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         if self.headers.get("X-Test-Auth") != "secret":
             payload = b"missing auth header"
             self.send_response(401)
             self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(payload)
+            self.wfile.flush()
             return
         msg = json.loads(body)
         sid = self.headers.get("Mcp-Session-Id")
-        if msg.get("method") != "initialize" and sid not in self.sessions:
+        with STATE_LOCK:
+            known_sid = sid in self.sessions
+        if msg.get("method") != "initialize" and not known_sid:
             payload = b"missing or unknown session"
             self.send_response(400)
             self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(payload)
+            self.wfile.flush()
             return
         pending = []
         resp = handle(msg, pending.append)
         if resp is None:
             self.send_response(202)
             self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
             self.end_headers()
+            self.wfile.flush()
             return
         headers = {}
         if msg.get("method") == "initialize":
             sid = uuid.uuid4().hex
-            self.sessions.add(sid)
+            with STATE_LOCK:
+                self.sessions.add(sid)
             headers["Mcp-Session-Id"] = sid
         use_sse = msg.get("method") == "tools/call" and (msg.get("params") or {}).get("name") in ("add", "echo")
         if use_sse:
@@ -217,12 +234,19 @@ class HttpHandler(BaseHTTPRequestHandler):
         for k, v in headers.items():
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(payload)
+        self.wfile.flush()
+
+
+class _MockThreadingHttp(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 32
 
 
 def run_http(port):
-    srv = ThreadingHTTPServer(("127.0.0.1", port), HttpHandler)
+    srv = _MockThreadingHttp(("127.0.0.1", port), HttpHandler)
     print("PORT=%d" % srv.server_address[1], flush=True)
     srv.serve_forever()
 

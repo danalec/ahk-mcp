@@ -90,15 +90,18 @@ def main():
                   and qsl.get("hasMore") is True and len(qsl.get("items", [])) == 5,
                   repr(qsl))
 
-            # artifact_query: search (substring/BM25 and regex, plus invalid regex rejection)
+            # artifact_query: search (substring/BM25 and regex, plus invalid/complex regex handling)
             qsr1 = c.tool("artifact_query", {"id": aid1, "mode": "search", "query": "marker_hit", "limit": 5})
             qsr2 = c.tool("artifact_query", {"id": aid1, "mode": "search", "query": "line.*6|marker_hit", "regex": True, "limit": 5})
             qsr_bad = c.tool("artifact_query", {"id": aid1, "mode": "search", "query": "[unclosed(", "regex": True})
-            check("artifact_query mode='search' passes BM25, regex, and invalid regex handling",
+            long_re = "a" * 400 + "(b+)+" * 10
+            qsr_complex = c.tool("artifact_query", {"id": aid1, "mode": "search", "query": long_re, "regex": True})
+            check("artifact_query mode='search' passes BM25, regex, and invalid/complex regex handling",
                   qsr1.get("ok") is True and qsr1.get("totalMatches", 0) >= 1
                   and qsr2.get("ok") is True and qsr2.get("totalMatches", 0) >= 1
-                  and qsr_bad.get("ok") is False,
-                  repr((qsr1, qsr2, qsr_bad)))
+                  and qsr_bad.get("ok") is False
+                  and isinstance(qsr_complex, dict) and "ok" in qsr_complex,
+                  repr((qsr1, qsr2, qsr_bad, qsr_complex)))
 
             # Large trace_read spills too
             dl = c.tool("debug_launch", {"source": tr_src, "interpreter": "v2.1", "stop_on_entry": True, "trace": True})

@@ -164,6 +164,29 @@ def main():
               and len(ri_kh["keyHistory"]) >= 2,
               f"ri_hk={ri_hk} ri_kh={ri_kh}")
 
+        # 3b. Resume briefly (AHK v2.1 auto-unhooks WH_KEYBOARD_LL while paused in DBGp),
+        # then test explicit source='ll_hook' bypasses matching ^+K hotkey and targets hook path cleanly.
+        c.tool("debug_continue", {"session_id": sid})
+        for _ in range(25):
+            hk_chk = c.tool("key_history", {"session_id": sid, "action": "hooks"})
+            if hk_chk.get("keyboardHookCallback") is True:
+                break
+            time.sleep(0.05)
+
+        inj_ll_hk = c.tool("key_history", {
+            "session_id": sid,
+            "action": "inject",
+            "key": "^+K",
+            "source": "ll_hook",
+            "event": "down",
+        })
+        check("key_history(inject, source='ll_hook') targets hook path cleanly",
+              inj_ll_hk.get("ok") is True and inj_ll_hk.get("method") == "wh_keyboard_ll"
+              and int(inj_ll_hk.get("seq", 0)) >= 1,
+              repr(inj_ll_hk))
+
+        c.tool("debug_pause", {"session_id": sid})
+
         # 5. Live toggle_hooks (paused DBGp safepoint path!) & reclaim_hooks & clear.
         tog_on = c.tool("key_history", {"session_id": sid, "action": "toggle_hooks", "enabled": True, "reclaim": True})
         tog_off = c.tool("key_history", {"session_id": sid, "action": "toggle_hooks", "enabled": False})
@@ -181,19 +204,25 @@ def main():
 
         c.tool("debug_terminate", {"session_id": sid})
 
-        # 6. Static & cross-script hotkey conflict analyzer.
+        # 6. Static & cross-script hotkey conflict analyzer (including remaps and brace-in-string).
         conflict_src = (
             "^a::MsgBox('first')\n"
             "^a::MsgBox('dup')\n"
             "*a::MsgBox('wildcard')\n"
             "$^a::MsgBox('hook_dup')\n"
             "#^l::MsgBox('win_lock_overlap')\n"
+            "^z::MsgBox('{')\n"
+            "a::b\n"
+            "^x::return\n"
+            "^x::return\n"
         )
         conf_res = c.tool("key_history", {"action": "conflicts", "source": conflict_src})
         ctypes = {item.get("type") for item in conf_res.get("conflicts", [])}
-        check("static conflict analyzer detects duplicate, wildcard_shadow, hook_vs_reg, os_hotkey_conflict",
+        combos = {item.get("combo") for item in conf_res.get("conflicts", [])}
+        check("static conflict analyzer detects duplicate, wildcard_shadow, hook_vs_reg, os_hotkey_conflict & handles remap/brace-in-string",
               conf_res.get("ok") is True
-              and {"duplicate", "wildcard_shadow", "hook_vs_reg", "os_hotkey_conflict"}.issubset(ctypes),
+              and {"duplicate", "wildcard_shadow", "hook_vs_reg", "os_hotkey_conflict"}.issubset(ctypes)
+              and "^x" in combos,
               repr(conf_res))
 
         with tempfile.TemporaryDirectory(prefix="ahk-kh-") as td:
@@ -225,30 +254,37 @@ def main():
             "km.Bind('^+a', cb, 'nav')\n"  # duplicate in same layer
             "km.Bind('!+a', cb, 'global')\n"
             "km.Bind('*a', cb, 'nav')\n"   # wildcard shadow
+            "n_lctrl := KeyManager.NormalizeKey('<^a')['normalized']\n"
+            "n_plus := KeyManager.NormalizeKey('Ctrl++')['normalized']\n"
             "km.SetLayer('edit')\n"
             "nxt := km.CycleLayer(['nav', 'edit'])\n"
             "km.SetHookEnabled(false)\n"
             "km.ReclaimHookPriority()\n"
-            "FileAppend(km.ExportStateJson(), '*')\n"
+            "FileAppend(km.ExportStateJson() . '|norm=' . n_lctrl . ',' . n_plus, '*')\n"
         )
         km_van = c.tool("run", {"source": km_unit_src, "interpreter": "v2.1", "headless": True})
-        km_json = json.loads(km_van.get("output", "{}") or "{}")
-        check("KeyManager unit behavior works on vanilla v2.1",
+        km_raw_out = km_van.get("output", "")
+        km_json_part, _, km_norm_part = km_raw_out.partition("|norm=")
+        km_json = json.loads(km_json_part or "{}")
+        check("KeyManager unit behavior & NormalizeKey (<^a, Ctrl++) work on vanilla v2.1",
               km_van.get("ok") is True
               and km_json.get("activeLayer") == "nav"
               and km_json.get("reclaimCount") == 1
-              and km_json.get("conflictCount", 0) >= 2,
+              and km_json.get("conflictCount", 0) >= 2
+              and km_norm_part == "<^a,^+",
               repr(km_van))
 
-        # Also test KeyManager with OS Hotkey/Hook calls under block_hooks=True on vanilla v2.1.
+        # Also test KeyManager with OS Hotkey/Hook calls (including Disable + Unbind!) under block_hooks=True on vanilla v2.1.
         km_os_src = (
             f"#Include {km_path}\n"
             "km := KeyManager('default', 'warn', true)\n"
             "km.Bind('^!h', (*) => 1, 'global')\n"
             "km.Bind('$^+j', (*) => 1, 'default')\n"
+            "dis_cnt := km.Disable('$^+j', 'default')\n"
+            "unb_cnt := km.Unbind('$^+j', 'default')\n"
             "km.SetHookEnabled(false)\n"
             "km.SetHookEnabled(true, true)\n"
-            "FileAppend(km.ExportStateJson(), '*')\n"
+            "FileAppend(km.ExportStateJson() . '|du=' . dis_cnt . ',' . unb_cnt, '*')\n"
             "ExitApp()\n"
         )
         km_os_res = c.tool("run", {
@@ -259,10 +295,14 @@ def main():
             "key_history": True,
             "timeout_ms": 8000,
         })
-        km_os_json = json.loads(km_os_res.get("output", "{}") or "{}")
-        check("KeyManager live OS mode works cleanly under block_hooks=True & records hook toggles",
+        km_os_raw = km_os_res.get("output", "")
+        km_os_json_part, _, km_os_du = km_os_raw.partition("|du=")
+        km_os_json = json.loads(km_os_json_part or "{}")
+        check("KeyManager live OS Disable/Unbind & hook toggles work cleanly under block_hooks=True",
               km_os_res.get("ok") is True and km_os_json.get("hookEnabled") is True
               and km_os_json.get("reclaimCount") == 1
+              and km_os_json.get("bindingCount") == 1
+              and km_os_du == "1,1"
               and len((km_os_res.get("keyHistory") or {}).get("events", [])) >= 1,
               repr(km_os_res))
 
@@ -283,7 +323,7 @@ def main():
                 if not raw_json and os.path.isfile(rust_out_file):
                     with open(rust_out_file, "r", encoding="utf-8") as rfh:
                         raw_json = rfh.read()
-                km_rjson = json.loads(raw_json or "{}")
+                km_rjson = json.loads(raw_json.partition("|norm=")[0] or "{}")
                 check("KeyManager unit behavior works on rust-v2.1",
                       km_rust.get("ok") is True
                       and km_rjson.get("activeLayer") == "nav"

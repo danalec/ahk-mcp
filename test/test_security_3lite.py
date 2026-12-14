@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -210,10 +211,21 @@ def main():
             stderr=subprocess.PIPE,
             env=srv_env,
         )
+        srv_err_tail = []
+
+        def _drain_srv_err():
+            for raw in srv_proc.stderr:
+                srv_err_tail.append(raw.decode("utf-8", "replace").rstrip("\r\n"))
+                if len(srv_err_tail) > 64:
+                    srv_err_tail.pop(0)
+
+        threading.Thread(target=_drain_srv_err, daemon=True).start()
         try:
             # Wait for port to come up
             deadline = time.time() + 10.0
             while time.time() < deadline:
+                if srv_proc.poll() is not None:
+                    break
                 try:
                     with socket.create_connection(("127.0.0.1", port), timeout=0.5):
                         break

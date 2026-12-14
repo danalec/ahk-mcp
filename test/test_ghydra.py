@@ -5,7 +5,9 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -22,16 +24,21 @@ class MockGhydraState:
 
 def make_handler(state: MockGhydraState):
     class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, fmt, *args):
             pass
 
         def _send_json(self, code, obj):
             raw = json.dumps(obj).encode("utf-8")
+            self.close_connection = True
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
 
         def do_GET(self):
             parsed = urllib.parse.urlparse(self.path)
@@ -135,11 +142,26 @@ def main():
 
     # 2. Mock HATEOAS GhydraMCP server integration
     state = MockGhydraState()
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
+
+    class _GhydraHttp(http.server.ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+        request_queue_size = 32
+
+    srv = _GhydraHttp(("127.0.0.1", 0), make_handler(state))
     port = srv.server_address[1]
     t = threading.Thread(target=srv.serve_forever, daemon=True)
-    srv.start() if False else None
     t.start()
+
+    # Wait for serve_forever() to accept HTTP requests before spawning ahk-mcp.exe
+    for _ in range(25):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/plugin-version", timeout=1) as resp:
+                if resp.status == 200:
+                    break
+        except Exception:
+            time.sleep(0.05)
+    state.requests.clear()
 
     c = HubClient(["--ghydra-url", f"http://127.0.0.1:{port}"])
     try:

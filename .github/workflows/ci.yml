@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  monitor-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Rust monitor workspace tests
+        run: cargo test --manifest-path monitor/Cargo.toml --workspace
+      - name: Build Rust monitor release
+        run: cargo build --manifest-path monitor/Cargo.toml --release
+
+  windows-build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build C++ hub, launchers & agent DLLs
+        shell: pwsh
+        run: ./build.ps1
+      - name: Build & test Rust monitor
+        shell: pwsh
+        run: |
+          cargo test --manifest-path monitor/Cargo.toml --workspace
+          ./monitor/build.ps1
+      - name: Run offline unit & mock gates
+        run: |
+          python -I -u test/test_fetch_oracles.py
+          python -I -u test/test_upstream.py
+          python -I -u test/test_tool_rag.py
+          python -I -u test/test_artifacts.py

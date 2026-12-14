@@ -636,7 +636,8 @@ void WebUiServer::HandleClient(const std::shared_ptr<HttpClient> &client)
             "HTTP/1.1 200 OK\r\n"
             "Content-Type: text/event-stream; charset=utf-8\r\n"
             "Cache-Control: no-cache\r\n"
-            "Connection: keep-alive\r\n\r\n";
+            "Connection: keep-alive\r\n\r\n"
+            ": connected\n\n";
         if (!SendAllSocket(s, hdr))
             return;
 

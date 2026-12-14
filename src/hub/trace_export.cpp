@@ -1,6 +1,7 @@
 // Unified Time-Travel Timeline & self-contained HTML / Speedscope exporter for ahk-mcp.exe.
 
 #include "trace_export.h"
+#include "ui_themes.h"
 #include "../common/encoding.h"
 
 #include <algorithm>
@@ -152,63 +153,65 @@ std::string EscapeJsonForHtmlScript(const std::string &raw)
 }
 
 const char kHtmlPart1[] = R"AHKHTML(<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="eva" data-hud="1">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AHK-MCP Time-Travel &amp; Trace Explorer</title>
 <style>
-:root{
-  --bg:#0b0f14;--panel:#121821;--panel2:#17202b;--line:#263241;
-  --fg:#e6edf3;--muted:#8b9bb0;--accent:#ff7b29;--ok:#38d399;
-  --warn:#f59e0b;--err:#ef4444;--info:#38bdf8;--violet:#a78bfa;
-}
+)AHKHTML";
+
+const char kHtmlPart1b[] = R"AHKHTML(
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace}
-header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line)}
-.brand{font-weight:700;color:var(--accent);letter-spacing:.4px}
-.meta{color:var(--muted);font-size:12px}
-.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;background:var(--panel2);border-bottom:1px solid var(--line)}
-button{background:#1f2a38;color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:4px 9px;cursor:pointer;font:inherit}
-button:hover{border-color:var(--accent);color:#fff}
-button.active{background:var(--accent);color:#111;border-color:var(--accent);font-weight:700}
-input[type=range]{flex:1;min-width:180px;accent-color:var(--accent)}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:10px 14px;background:var(--p1);border-bottom:1px solid var(--ln)}
+.brand{font-weight:700;color:var(--acc);letter-spacing:.4px}
+.meta{color:var(--mut);font-size:12px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;background:var(--p2);border-bottom:1px solid var(--ln)}
+button,select{background:var(--btn);color:var(--fg);border:1px solid var(--ln);border-radius:var(--rad-sm);padding:4px 9px;cursor:pointer;font:inherit}
+button:hover{background:var(--btn-hov);border-color:var(--acc)}
+button.active{background:var(--acc);color:var(--acc-fg);border-color:var(--acc);font-weight:700}
+input[type=range]{flex:1;min-width:180px;accent-color:var(--acc)}
 .grid{display:grid;grid-template-columns:1.15fr 1fr;gap:10px;padding:10px 14px}
 @media(max-width:980px){.grid{grid-template-columns:1fr}}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:6px;display:flex;flex-direction:column;min-height:240px;overflow:hidden}
-.card h3{margin:0;padding:7px 10px;background:var(--panel2);border-bottom:1px solid var(--line);font-size:12px;color:var(--muted);display:flex;justify-content:space-between;align-items:center}
+.card{background:var(--p1);border:1px solid var(--ln);border-radius:var(--rad);display:flex;flex-direction:column;min-height:240px;overflow:hidden}
+.card h3{margin:0;padding:7px 10px;background:var(--p2);border-bottom:1px solid var(--ln);font-size:12px;color:var(--mut);display:flex;justify-content:space-between;align-items:center}
 .scroll{overflow:auto;max-height:360px}
 .code-line{display:grid;grid-template-columns:52px 72px 1fr;gap:8px;padding:1px 8px;white-space:pre;border-left:3px solid transparent}
-.code-line.cur{background:rgba(255,123,41,.16);border-left-color:var(--accent)}
-.ln{color:var(--muted);text-align:right;user-select:none}
+.code-line.cur{background:var(--cur-bg);border-left-color:var(--alert)}
+.ln{color:var(--mut);text-align:right;user-select:none}
 .ht{color:var(--ok);font-size:11px;text-align:right}
-.ev-row{display:grid;grid-template-columns:64px 72px 74px 1fr;gap:8px;padding:4px 9px;border-bottom:1px solid rgba(38,50,65,.45);cursor:pointer;align-items:center}
-.ev-row:hover{background:#192330}
-.ev-row.cur{background:rgba(255,123,41,.18);outline:1px solid var(--accent)}
-.badge{padding:1px 5px;border-radius:3px;font-size:11px;text-align:center;font-weight:700}
-.b-exec{background:rgba(56,189,248,.16);color:var(--info)}
-.b-win32{background:rgba(167,139,250,.18);color:var(--violet)}
+.ev-row{display:grid;grid-template-columns:64px 72px 74px 1fr;gap:8px;padding:4px 9px;border-bottom:1px solid var(--ln2);cursor:pointer;align-items:center}
+.ev-row:hover{background:var(--row-hov)}
+.ev-row.cur{background:var(--cur-bg);outline:1px solid var(--alert)}
+.badge{padding:1px 5px;border-radius:var(--rad-sm);font-size:11px;text-align:center;font-weight:700}
+.b-exec{background:rgba(56,189,248,.16);color:var(--inf)}
+.b-win32{background:rgba(167,139,250,.18);color:var(--vio)}
 .b-key{background:rgba(56,211,153,.16);color:var(--ok)}
 .b-dialog{background:rgba(245,158,11,.18);color:var(--warn)}
 .b-crash{background:rgba(239,68,68,.22);color:var(--err)}
-.b-snapshot{background:rgba(255,123,41,.2);color:var(--accent)}
-canvas{width:100%;height:170px;display:block;background:#0d131a}
-.row-info{padding:8px 10px;border-top:1px solid var(--line);background:var(--panel2);font-size:12px;white-space:pre-wrap;word-break:break-word}
-.hot-row{display:grid;grid-template-columns:1fr 70px 80px;gap:8px;padding:4px 10px;border-bottom:1px solid rgba(38,50,65,.4)}
-.bar-wrap{height:4px;background:#1d2835;border-radius:2px;margin-top:3px;overflow:hidden}
-.bar-fill{height:100%;background:var(--accent)}
+.b-snapshot{background:rgba(255,123,41,.2);color:var(--acc)}
+canvas{width:100%;height:170px;display:block;background:var(--oled)}
+.row-info{padding:8px 10px;border-top:1px solid var(--ln);background:var(--p2);font-size:12px;white-space:pre-wrap;word-break:break-word}
+.hot-row{display:grid;grid-template-columns:1fr 70px 80px;gap:8px;padding:4px 10px;border-bottom:1px solid var(--ln2)}
+.bar-wrap{height:4px;background:var(--bar-bg);border-radius:var(--rad-sm);margin-top:3px;overflow:hidden}
+.bar-fill{height:100%;background:var(--acc)}
 </style>
 </head>
 <body>
 )AHKHTML";
 
 const char kHtmlPart2[] = R"AHKHTML(
+<div class="eva-hazard"></div>
 <header>
   <div>
     <span class="brand">AHK-MCP TIME-TRAVEL VIEWER</span>
     <span class="meta" id="metaLine"></span>
   </div>
-  <div class="meta" id="statsLine"></div>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <span class="meta" id="statsLine"></span>
+    <select id="themeSel" title="Switch UI theme (ahk-mcp-monitor palettes)"></select>
+  </div>
 </header>
 <div class="controls">
   <button id="btnPrev">&lt; Prev</button>
@@ -239,7 +242,7 @@ const char kHtmlPart2[] = R"AHKHTML(
     <div id="evList" class="scroll"></div>
   </div>
   <div class="card">
-    <h3><span>Source Code Viewer</span><select id="fileSel" style="background:#0d131a;color:#e6edf3;border:1px solid #263241;font:inherit;max-width:340px"></select></h3>
+    <h3><span>Source Code Viewer</span><select id="fileSel" style="max-width:340px"></select></h3>
     <div id="srcView" class="scroll"></div>
   </div>
   <div class="card">
@@ -355,11 +358,20 @@ function drawCanvas(){
   cv.width = Math.max(320, Math.floor(rect.width));
   cv.height = 170;
   const ctx = cv.getContext('2d');
-  ctx.fillStyle = '#0d131a';
+  const cs = getComputedStyle(document.documentElement);
+  const cvGet = (k, fb) => (cs.getPropertyValue(k) || '').trim() || fb;
+  ctx.fillStyle = cvGet('--oled', '#050304');
   ctx.fillRect(0, 0, cv.width, cv.height);
   if (!viewEvents.length) return;
   const n = viewEvents.length;
-  const col = {exec:'#38bdf8', win32:'#a78bfa', key:'#38d399', dialog:'#f59e0b', crash:'#ef4444', snapshot:'#ff7b29'};
+  const col = {
+    exec: cvGet('--inf', '#4c96ff'),
+    win32: cvGet('--vio', '#55f0b1'),
+    key: cvGet('--ok', '#5ee39b'),
+    dialog: cvGet('--warn', '#f08724'),
+    crash: cvGet('--err', '#ff2218'),
+    snapshot: cvGet('--acc', '#f08724')
+  };
   const maxD = Math.max(4, viewEvents.reduce((m,e)=>Math.max(m, Number(e.depth||0)), 1));
   for (let i = 0; i < n; i++){
     const e = viewEvents[i];
@@ -368,11 +380,11 @@ function drawCanvas(){
     const d = Math.min(maxD, Number(e.depth || 0));
     const bh = 14;
     const y = 14 + d * 18;
-    ctx.fillStyle = col[e.track] || '#38bdf8';
+    ctx.fillStyle = col[e.track] || col.exec;
     ctx.fillRect(x, Math.min(cv.height - 20, y), w, bh);
   }
   const cx = Math.floor(((curIdx + 0.5) / n) * cv.width);
-  ctx.strokeStyle = '#ff7b29';
+  ctx.strokeStyle = cvGet('--alert', '#ff2218');
   ctx.lineWidth = 2;
   ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, cv.height); ctx.stroke();
 }
@@ -420,8 +432,8 @@ function renderAux(){
   dialogs.forEach((d,i) => parts.push('[DIALOG #' + (i+1) + '] ' + (d.formatted || d.raw || JSON.stringify(d))));
   snapshots.forEach((s,i) => parts.push('[SNAPSHOT #' + (i+1) + '] ' + JSON.stringify(s)));
   document.getElementById('auxCount').textContent = parts.length + ' items';
-  av.innerHTML = parts.map(p => '<div style="padding:6px 10px;border-bottom:1px solid rgba(38,50,65,.45);white-space:pre-wrap">' + esc(p) + '</div>').join('') ||
-                 '<div style="padding:10px;color:#8b9bb0">No dialogs, crashes or snapshots.</div>';
+  av.innerHTML = parts.map(p => '<div style="padding:6px 10px;border-bottom:1px solid var(--ln2);white-space:pre-wrap">' + esc(p) + '</div>').join('') ||
+                 '<div style="padding:10px;color:var(--mut)">No dialogs, crashes or snapshots.</div>';
 }
 
 scrubber.oninput = () => selectIdx(Number(scrubber.value));
@@ -457,6 +469,7 @@ document.getElementById('flame').onclick = (ev) => {
   selectIdx(Math.floor(ratio * (viewEvents.length - 1)));
 };
 window.onresize = drawCanvas;
+if (window.__ahkInitTheme) window.__ahkInitTheme(document.getElementById('themeSel'), drawCanvas);
 renderHotspots();
 renderAux();
 applyFilter('all');
@@ -752,9 +765,15 @@ bool ExportTraceHtml(const json::Value &bundle,
 {
     std::string dumped = EscapeJsonForHtmlScript(json::Dump(bundle));
     out_html.clear();
-    out_html.reserve(sizeof(kHtmlPart1) + sizeof(kHtmlPart2) + sizeof(kHtmlPart3) + sizeof(kHtmlPart4) + dumped.size() + 64);
+    out_html.reserve(sizeof(kHtmlPart1) + sizeof(ui_themes::kThemesCss) + sizeof(kHtmlPart1b) + sizeof(kHtmlPart2) +
+                     sizeof(ui_themes::kThemesJs) + sizeof(kHtmlPart3) + sizeof(kHtmlPart4) + dumped.size() + 256);
     out_html.append(kHtmlPart1);
+    out_html.append(ui_themes::kThemesCss);
+    out_html.append(kHtmlPart1b);
     out_html.append(kHtmlPart2);
+    out_html.append("<script>");
+    out_html.append(ui_themes::kThemesJs);
+    out_html.append("</script>\n");
     out_html.append("<script>window.__AHK_TRACE__=");
     out_html.append(dumped);
     out_html.append(";</script>\n");

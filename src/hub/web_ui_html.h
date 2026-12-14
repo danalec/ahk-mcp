@@ -3,58 +3,58 @@
 
 #pragma once
 
+#include "ui_themes.h"
 #include <string>
 
 namespace hub {
 namespace web_ui_detail {
 
 inline const char kPart1[] = R"AHKUI(<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="eva" data-hud="1">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AHK-MCP Live Inspector &amp; Co-Debugger</title>
 <style>
-:root{
-  --bg:#0b0f14;--p1:#121821;--p2:#17202b;--ln:#263241;
-  --fg:#e6edf3;--mut:#8b9bb0;--acc:#ff7b29;--ok:#38d399;
-  --warn:#f59e0b;--err:#ef4444;--inf:#38bdf8;--vio:#a78bfa;
-}
+)AHKUI";
+
+inline const char kPart1b[] = R"AHKUI(
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:12.5px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace}
 header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:8px 12px;background:var(--p1);border-bottom:1px solid var(--ln)}
 .brand{font-weight:700;color:var(--acc);letter-spacing:.5px}
 .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-button,select,input,textarea{background:#0e141c;color:var(--fg);border:1px solid var(--ln);border-radius:4px;padding:4px 8px;font:inherit}
-button{background:#1d2836;cursor:pointer}
-button:hover{border-color:var(--acc)}
-button.danger{background:#3a161b;border-color:#7f1d1d;color:#fecaca}
-button.danger:hover{background:#5c1d24;border-color:var(--err)}
-button.okbtn{background:#123428;border-color:#065f46;color:#a7f3d0}
-button.acc{background:var(--acc);color:#111;border-color:var(--acc);font-weight:700}
+button,select,input,textarea{background:var(--oled);color:var(--fg);border:1px solid var(--ln);border-radius:var(--rad-sm);padding:4px 8px;font:inherit}
+button{background:var(--btn);cursor:pointer}
+button:hover{background:var(--btn-hov);border-color:var(--acc)}
+button.danger{background:var(--danger-bg);border-color:var(--danger-bd);color:var(--danger-fg)}
+button.danger:hover{border-color:var(--err)}
+button.okbtn{background:var(--ok-bg);border-color:var(--ok-bd);color:var(--ok-fg)}
+button.acc{background:var(--acc);color:var(--acc-fg);border-color:var(--acc);font-weight:700}
 .led{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--ok);margin-right:4px;vertical-align:middle}
 .led.off{background:var(--err)}
 .toolbar{padding:7px 12px;background:var(--p2);border-bottom:1px solid var(--ln);display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between}
 .grid{display:grid;grid-template-columns:1.1fr 1fr;gap:10px;padding:10px 12px}
 @media(max-width:1060px){.grid{grid-template-columns:1fr}}
-.card{background:var(--p1);border:1px solid var(--ln);border-radius:6px;display:flex;flex-direction:column;min-height:220px;overflow:hidden}
+.card{background:var(--p1);border:1px solid var(--ln);border-radius:var(--rad);display:flex;flex-direction:column;min-height:220px;overflow:hidden}
 .card h3{margin:0;padding:6px 10px;background:var(--p2);border-bottom:1px solid var(--ln);font-size:12px;color:var(--mut);display:flex;justify-content:space-between;align-items:center;gap:6px}
 .scroll{overflow:auto;max-height:290px;padding:4px 0}
-.item{padding:4px 10px;border-bottom:1px solid rgba(38,50,65,.45);font-size:12px}
-.badge{display:inline-block;padding:1px 5px;border-radius:3px;font-size:10.5px;font-weight:700;margin-right:5px}
+.item{padding:4px 10px;border-bottom:1px solid var(--ln2);font-size:12px}
+.item:hover{background:var(--row-hov)}
+.badge{display:inline-block;padding:1px 5px;border-radius:var(--rad-sm);font-size:10.5px;font-weight:700;margin-right:5px}
 .b-ok{background:rgba(56,211,153,.16);color:var(--ok)}
 .b-warn{background:rgba(245,158,11,.18);color:var(--warn)}
 .b-err{background:rgba(239,68,68,.2);color:var(--err)}
 .b-inf{background:rgba(56,189,248,.16);color:var(--inf)}
 .b-vio{background:rgba(167,139,250,.18);color:var(--vio)}
 .code-line{display:grid;grid-template-columns:44px 1fr;gap:6px;padding:1px 8px;white-space:pre}
-.code-line.cur{background:rgba(255,123,41,.18);border-left:3px solid var(--acc)}
+.code-line.cur{background:var(--cur-bg);border-left:3px solid var(--alert)}
 .ln{color:var(--mut);text-align:right;user-select:none}
-.bar-wrap{height:4px;background:#1c2734;border-radius:2px;margin-top:3px;overflow:hidden}
+.bar-wrap{height:4px;background:var(--bar-bg);border-radius:var(--rad-sm);margin-top:3px;overflow:hidden}
 .bar-fill{height:100%;background:var(--acc)}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.65);display:none;align-items:center;justify-content:center;z-index:20}
 .modal.open{display:flex}
-.modal-box{background:var(--p1);border:1px solid var(--ln);border-radius:8px;padding:14px;width:min(680px,94vw);display:flex;flex-direction:column;gap:8px}
+.modal-box{background:var(--p1);border:1px solid var(--ln);border-radius:var(--rad);padding:14px;width:min(680px,94vw);display:flex;flex-direction:column;gap:8px}
 .mut{color:var(--mut)}
 </style>
 </head>
@@ -62,6 +62,7 @@ button.acc{background:var(--acc);color:#111;border-color:var(--acc);font-weight:
 )AHKUI";
 
 inline const char kPart2[] = R"AHKUI(
+<div class="eva-hazard"></div>
 <header>
   <div class="row">
     <span class="brand">AHK-MCP LIVE INSPECTOR</span>
@@ -69,6 +70,8 @@ inline const char kPart2[] = R"AHKUI(
     <span id="hubMeta" class="mut"></span>
   </div>
   <div class="row">
+    <label class="mut">Theme:</label>
+    <select id="themeSel" title="Switch UI theme (ahk-mcp-monitor palettes)"></select>
     <label class="mut">Session:</label>
     <select id="sessSel" style="min-width:220px"></select>
     <button id="btnLaunchDlg" class="acc">+ Launch</button>
@@ -509,6 +512,7 @@ function connectSse(){
 }
 
 (async function boot(){
+  if (window.__ahkInitTheme) window.__ahkInitTheme(document.getElementById("themeSel"));
   try {
     const info = await apiGet("/api/info");
     document.getElementById("hubMeta").textContent =
@@ -527,12 +531,18 @@ function connectSse(){
 inline std::string BuildWebUiHtml(const std::string &token)
 {
     std::string html;
-    html.reserve(sizeof(kPart1) + sizeof(kPart2) + sizeof(kPart3) + sizeof(kPart4) + sizeof(kPart5) + 256);
+    html.reserve(sizeof(kPart1) + sizeof(ui_themes::kThemesCss) + sizeof(kPart1b) + sizeof(kPart2) +
+                 sizeof(ui_themes::kThemesJs) + sizeof(kPart3) + sizeof(kPart4) + sizeof(kPart5) + 512);
     html.append(kPart1);
+    html.append(ui_themes::kThemesCss);
+    html.append(kPart1b);
     html.append("<script>window.__AHK_TOKEN__=");
     html.append(json::Dump(json::Value::String(token)));
     html.append(";</script>\n");
     html.append(kPart2);
+    html.append("<script>");
+    html.append(ui_themes::kThemesJs);
+    html.append("</script>\n");
     html.append(kPart3);
     html.append(kPart4);
     html.append(kPart5);

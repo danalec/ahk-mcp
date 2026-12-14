@@ -129,11 +129,10 @@ pub fn hit_test(state: &AppState, mx: i32, my: i32) -> Option<HitTarget> {
                 if clipped_y >= clipped_bottom {
                     continue;
                 }
-                if let Some(btn) = node.probe_btn {
-                    if btn.contains(lx, ly) {
+                if let Some(btn) = node.probe_btn
+                    && btn.contains(lx, ly) {
                         return Some(HitTarget::NodeProbe(idx));
                     }
-                }
             }
             if node.rect.contains(lx, ly) {
                 return Some(HitTarget::Node(idx));

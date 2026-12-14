@@ -2,6 +2,8 @@
 
 //! Switchable Studio VST hardware themes & canvas geometry (`#![no_std]`).
 
+#![allow(clippy::mistyped_literal_suffixes)]
+
 /// Drop-shadow margin around the floating chassis in model units.
 pub const SHADOW_PAD: i32 = 12;
 
@@ -32,6 +34,7 @@ pub enum ThemeId {
     SolarizedLab,
     TapeDeck808,
     BarbieShock,
+    EvangelionUi,
 }
 
 impl ThemeId {
@@ -49,6 +52,7 @@ impl ThemeId {
         ThemeId::SolarizedLab,
         ThemeId::TapeDeck808,
         ThemeId::BarbieShock,
+        ThemeId::EvangelionUi,
     ];
 
     pub fn next(self) -> Self {
@@ -76,6 +80,7 @@ impl ThemeId {
             ThemeId::SolarizedLab => "solarized",
             ThemeId::TapeDeck808 => "tr808",
             ThemeId::BarbieShock => "barbie",
+            ThemeId::EvangelionUi => "eva",
         }
     }
 
@@ -94,6 +99,7 @@ impl ThemeId {
             ThemeId::SolarizedLab => "Solarized Lab",
             ThemeId::TapeDeck808 => "TR-808 Drum Rack",
             ThemeId::BarbieShock => "Barbie Shock",
+            ThemeId::EvangelionUi => "Evangelion UI",
         }
     }
 
@@ -112,7 +118,12 @@ impl ThemeId {
             ThemeId::SolarizedLab => "SOLR",
             ThemeId::TapeDeck808 => "808",
             ThemeId::BarbieShock => "BARB",
+            ThemeId::EvangelionUi => "EVA",
         }
+    }
+
+    pub fn is_tactical_hud(self) -> bool {
+        matches!(self, ThemeId::EvangelionUi)
     }
 
     pub fn from_name(s: &str) -> Option<Self> {
@@ -136,6 +147,9 @@ impl ThemeId {
             "tr808" | "808" | "roland" | "tape" | "tapedeck" => Some(ThemeId::TapeDeck808),
             "barbie" | "barb" | "pink" | "shock" | "hotpink" | "hot-pink" | "rosa" => {
                 Some(ThemeId::BarbieShock)
+            }
+            "eva" | "evangelion" | "eva-ui" | "nerv" | "magi" | "eva01" => {
+                Some(ThemeId::EvangelionUi)
             }
             _ => None,
         }
@@ -208,6 +222,7 @@ pub fn palette(id: ThemeId) -> Palette {
         ThemeId::SolarizedLab => PALETTE_SOLARIZED_LAB,
         ThemeId::TapeDeck808 => PALETTE_TAPE_DECK_808,
         ThemeId::BarbieShock => PALETTE_BARBIE_SHOCK,
+        ThemeId::EvangelionUi => PALETTE_EVANGELION_UI,
     }
 }
 
@@ -861,6 +876,56 @@ pub const PALETTE_BARBIE_SHOCK: Palette = Palette {
     vu_red: 0xFF_FF_2E_4C,
 };
 
+pub const PALETTE_EVANGELION_UI: Palette = Palette {
+    chassis_top: 0xFF_0B_06_07,
+    chassis_bot: 0xFF_06_04_05,
+    chassis_border: 0xFF_F0_87_24,
+    chassis_specular: 0x66_F0_87_24,
+    well_bg: 0xFF_03_02_03,
+    well_border: 0xFF_9E_58_18,
+    well_dot: 0xFF_26_15_0A,
+    card_bg: 0xFF_0B_06_07,
+    card_bg_hover: 0xFF_16_0B_0D,
+    card_header_bg: 0xFF_12_09_0A,
+    card_bezel: 0xFF_B4_64_1B,
+    card_bevel_top: 0x38_F0_87_24,
+    card_bevel_bot: 0x55_00_00_00,
+    card_selected: 0xFF_FF_22_18,
+    card_rivet: 0xFF_F0_87_24,
+    oled_bg: 0xFF_05_03_04,
+    oled_border: 0xFF_F0_87_24,
+    text_primary: 0xFF_F4_E8_DC,
+    text_secondary: 0xFF_F6_C0_8A,
+    text_dim: 0xFF_B0_6A_33,
+    text_oled: 0xFF_F0_87_24,
+    sem_housing: 0xFF_03_02_03,
+    sem_housing_border: 0xFF_7A_3A_12,
+    sem_green: 0xFF_5E_E3_9B,
+    sem_green_dim: 0xFF_10_2E_1E,
+    sem_amber: 0xFF_F0_87_24,
+    sem_amber_dim: 0xFF_38_1E_08,
+    sem_red: 0xFF_FF_22_18,
+    sem_red_dim: 0xFF_3A_0B_09,
+    sem_off: 0xFF_5C_36_20,
+    sem_off_dim: 0xFF_15_09_09,
+    signal_cyan: 0xFF_4C_96_FF,
+    peer_violet: 0xFF_F0_87_24,
+    rest_gold: 0xFF_FF_22_18,
+    upstream_teal: 0xFF_55_F0_B1,
+    jack_brass: 0xFF_F0_87_24,
+    jack_steel: 0xFF_C9_74_2E,
+    jack_hole: 0xFF_03_02_03,
+    btn_bg: 0xFF_12_09_0A,
+    btn_bg_hover: 0xFF_26_12_0B,
+    btn_active_bg: 0xFF_4A_07_00,
+    btn_active_border: 0xFF_FF_22_18,
+    btn_close_hover: 0xFF_E3_1C_18,
+    vu_off: 0xFF_1A_08_08,
+    vu_green: 0xFF_5E_E3_9B,
+    vu_amber: 0xFF_F0_87_24,
+    vu_red: 0xFF_FF_22_18,
+};
+
 // Backwards-compatible aliases pointing to the default Obsidian palette.
 pub const CHASSIS_BG: u32 = PALETTE_OBSIDIAN.chassis_bot;
 pub const SEM_HOUSING: u32 = PALETTE_OBSIDIAN.sem_housing;
@@ -896,7 +961,7 @@ mod tests {
 
     #[test]
     fn all_themes_cycle_and_parse_round_trip() {
-        assert_eq!(ThemeId::ALL.len(), 13);
+        assert_eq!(ThemeId::ALL.len(), 14);
         for (i, &t) in ThemeId::ALL.iter().enumerate() {
             assert_eq!(ThemeId::from_name(t.name()), Some(t));
             assert!(!t.display_name().is_empty());

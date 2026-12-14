@@ -103,11 +103,10 @@ pub fn verify_hub_binaries(cfg: &LoadedConfig, exe_dir: Option<&Path>) -> Vec<Hu
             targets.push((String::from(name), dir.join(name)));
         }
     }
-    if let Some(ra) = &cfg.rust_ahk_path {
-        if !ra.is_empty() {
+    if let Some(ra) = &cfg.rust_ahk_path
+        && !ra.is_empty() {
             targets.push((String::from("ahk.exe"), PathBuf::from(ra)));
         }
-    }
     let mut out = Vec::with_capacity(targets.len());
     for (name, path) in targets {
         match hash_file_path(&path) {
@@ -181,11 +180,10 @@ fn smoke_one(spec: &ServerSpec) -> Vec<ParityResult> {
     for (k, v) in env {
         cmd.env(k, v);
     }
-    if let Some(dir) = cwd {
-        if !dir.is_empty() {
+    if let Some(dir) = cwd
+        && !dir.is_empty() {
             cmd.current_dir(dir);
         }
-    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -446,11 +444,10 @@ fn probe_stdio(
     for (k, v) in env_vars {
         cmd.env(k, v);
     }
-    if let Some(dir) = cwd {
-        if !dir.is_empty() {
+    if let Some(dir) = cwd
+        && !dir.is_empty() {
             cmd.current_dir(dir);
         }
-    }
 
     #[cfg(windows)]
     {
@@ -564,14 +561,12 @@ fn probe_stdio(
         .write_all(list_req.as_bytes())
         .and_then(|_| stdin.flush())
         .is_ok()
-    {
-        if let Ok(list_res) = wait_rpc_line(&line_rx, 2, Duration::from_millis(5_000)) {
+        && let Ok(list_res) = wait_rpc_line(&line_rx, 2, Duration::from_millis(5_000)) {
             let names = extract_tool_names(&list_res);
             tool_count = names.len();
             tool_preview = names.iter().take(8).cloned().collect();
             all_tools = names;
         }
-    }
 
     // 4. Deep introspection if this is ahk-mcp
     let mut telemetry: Option<AhkMcpTelemetry> = None;
@@ -582,11 +577,9 @@ fn probe_stdio(
             .write_all(ver_req.as_bytes())
             .and_then(|_| stdin.flush())
             .is_ok()
-        {
-            if let Ok(ver_res) = wait_rpc_line(&line_rx, 3, Duration::from_millis(5_000)) {
+            && let Ok(ver_res) = wait_rpc_line(&line_rx, 3, Duration::from_millis(5_000)) {
                 telemetry = parse_ahk_version_reply(&ver_res);
             }
-        }
 
         let compact = telemetry
             .as_ref()
@@ -608,16 +601,13 @@ fn probe_stdio(
             .write_all(gh_req.as_bytes())
             .and_then(|_| stdin.flush())
             .is_ok()
-        {
-            if let Ok(gh_res) = wait_rpc_line(&line_rx, 4, Duration::from_millis(3_000)) {
-                if let Some((conn, url, prog)) = parse_ghydra_status_reply(&gh_res) {
+            && let Ok(gh_res) = wait_rpc_line(&line_rx, 4, Duration::from_millis(3_000))
+                && let Some((conn, url, prog)) = parse_ghydra_status_reply(&gh_res) {
                     let tel = telemetry.get_or_insert_with(AhkMcpTelemetry::default);
                     tel.ghydra_connected = conn;
                     tel.ghydra_url = url;
                     tel.ghydra_program = prog;
                 }
-            }
-        }
 
         // Probe upstream_config (action: "list")
         let up_args = if compact {
@@ -633,15 +623,13 @@ fn probe_stdio(
             .write_all(format!("{up_args}\n").as_bytes())
             .and_then(|_| stdin.flush())
             .is_ok()
-        {
-            if let Ok(up_res) = wait_rpc_line(&line_rx, 5, Duration::from_millis(2_500)) {
+            && let Ok(up_res) = wait_rpc_line(&line_rx, 5, Duration::from_millis(2_500)) {
                 let ups = parse_upstream_list_reply(&up_res);
                 if !ups.is_empty() {
                     let tel = telemetry.get_or_insert_with(AhkMcpTelemetry::default);
                     tel.upstreams = ups;
                 }
             }
-        }
 
         // Probe debug_sessions
         let dbg_args = if compact {
@@ -657,24 +645,21 @@ fn probe_stdio(
             .write_all(format!("{dbg_args}\n").as_bytes())
             .and_then(|_| stdin.flush())
             .is_ok()
-        {
-            if let Ok(dbg_res) = wait_rpc_line(&line_rx, 6, Duration::from_millis(2_500)) {
+            && let Ok(dbg_res) = wait_rpc_line(&line_rx, 6, Duration::from_millis(2_500)) {
                 let cnt = parse_debug_sessions_reply(&dbg_res);
                 let tel = telemetry.get_or_insert_with(AhkMcpTelemetry::default);
                 tel.active_debug_sessions = cnt;
             }
-        }
     }
 
     drop(stdin);
     cleanup_child(&mut child);
 
     let mut state = SemaphoreState::Ok;
-    if let Some(tel) = &telemetry {
-        if tel.oracles.is_empty() || tel.oracles.iter().any(|o| !o.checksum_matched) {
+    if let Some(tel) = &telemetry
+        && (tel.oracles.is_empty() || tel.oracles.iter().any(|o| !o.checksum_matched)) {
             state = SemaphoreState::Degraded;
         }
-    }
 
     ProbeUpdate {
         server_name: spec.name.clone(),
@@ -859,16 +844,14 @@ fn probe_http(spec: &ServerSpec, url: &str, headers: &[(String, String)]) -> Pro
         headers,
         sess_id.as_deref(),
         &mcp::build_tools_list_req(2),
-    ) {
-        if (200..300).contains(&st2) {
-            if let Some(Ok(list_val)) = parse_sse_json_payload(&list_body, 2) {
+    )
+        && (200..300).contains(&st2)
+            && let Some(Ok(list_val)) = parse_sse_json_payload(&list_body, 2) {
                 let names = extract_tool_names(&list_val);
                 tool_count = names.len();
                 tool_preview = names.iter().take(8).cloned().collect();
                 all_tools = names;
             }
-        }
-    }
 
     ProbeUpdate {
         server_name: spec.name.clone(),
@@ -972,11 +955,10 @@ fn http_post_json(
         .unwrap_or(0);
     let mut new_sid = None;
     for hl in lines {
-        if let Some((k, v)) = hl.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("mcp-session-id") {
+        if let Some((k, v)) = hl.split_once(':')
+            && k.trim().eq_ignore_ascii_case("mcp-session-id") {
                 new_sid = Some(v.trim().to_string());
             }
-        }
     }
     Ok((status, new_sid, resp_body.to_string()))
 }

@@ -226,6 +226,7 @@ fn sym(i: usize) -> *mut c_void {
 
 macro_rules! xfn {
     ($idx:expr, $name:ident ( $($a:ident : $t:ty),* ) -> $r:ty) => {
+        #[allow(clippy::too_many_arguments)]
         pub unsafe fn $name($($a: $t),*) -> $r {
             const _: () = assert!($idx < XL);
             let p = sym($idx);

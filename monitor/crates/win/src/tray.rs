@@ -132,7 +132,7 @@ impl Drop for Tray {
     }
 }
 
-pub fn append_str(menu: HMENU, id: usize, text: &str) {
+pub(crate) fn append_str(menu: HMENU, id: usize, text: &str) {
     let mut w: Vec<u16> = text.encode_utf16().collect();
     w.push(0);
     unsafe {

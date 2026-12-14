@@ -21,8 +21,8 @@ pub fn load_workspace_config(
         .map(PathBuf::from)
         .or_else(find_default_mcp_config);
 
-    if let Some(p) = mcp_path {
-        if let Ok(text) = fs::read_to_string(&p) {
+    if let Some(p) = mcp_path
+        && let Ok(text) = fs::read_to_string(&p) {
             let label = p
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -30,37 +30,34 @@ pub fn load_workspace_config(
             cfg.servers = parse_mcp_config_json(&text, label);
             cfg.config_label = p.to_string_lossy().into_owned();
         }
-    }
 
     // 2. Discover oracles.json
     let oracles_path = explicit_oracles
         .map(PathBuf::from)
         .or_else(find_default_oracles_json);
 
-    if let Some(p) = oracles_path {
-        if let Ok(text) = fs::read_to_string(&p) {
+    if let Some(p) = oracles_path
+        && let Ok(text) = fs::read_to_string(&p) {
             parse_oracles_json(&text, &mut cfg);
         }
-    }
 
     // 3. Fallback: if ahk-mcp is not in mcp_config.json, look next to self or cwd/bin
     let has_ahk_mcp = cfg
         .servers
         .iter()
         .any(|s| s.name.eq_ignore_ascii_case("ahk-mcp"));
-    if !has_ahk_mcp {
-        if let Some(exe) = find_local_ahk_mcp() {
+    if !has_ahk_mcp
+        && let Some(exe) = find_local_ahk_mcp() {
             let mut args = Vec::new();
             if let Some(op) = find_default_oracles_json() {
                 args.push(String::from("--config"));
                 args.push(op.to_string_lossy().into_owned());
             }
-            if let Some(prof) = exe.parent().and_then(|d| d.parent()).map(|r| r.join("profiles")) {
-                if prof.is_dir() {
+            if let Some(prof) = exe.parent().and_then(|d| d.parent()).map(|r| r.join("profiles"))
+                && prof.is_dir() {
                     args.push(String::from("--profiles-dir"));
                     args.push(prof.to_string_lossy().into_owned());
                 }
-            }
             cfg.servers.insert(
                 0,
                 ServerSpec {
@@ -82,7 +79,6 @@ pub fn load_workspace_config(
                 cfg.config_label = String::from("local ahk-mcp.exe");
             }
         }
-    }
 
     // 4. Merge any upstreams from oracles.json that aren't already listed
     for up in cfg.upstreams.clone() {
@@ -113,14 +109,13 @@ pub fn find_default_mcp_config() -> Option<PathBuf> {
 
 pub fn find_default_oracles_json() -> Option<PathBuf> {
     let mut candidates = Vec::new();
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent() {
             candidates.push(dir.join("oracles.json"));
             if let Some(parent) = dir.parent() {
                 candidates.push(parent.join("oracles.json"));
             }
         }
-    }
     if let Ok(cwd) = env::current_dir() {
         candidates.push(cwd.join("oracles.json"));
         if let Some(parent) = cwd.parent() {
@@ -132,11 +127,10 @@ pub fn find_default_oracles_json() -> Option<PathBuf> {
 
 fn find_local_ahk_mcp() -> Option<PathBuf> {
     let mut candidates = Vec::new();
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent() {
             candidates.push(dir.join("ahk-mcp.exe"));
         }
-    }
     if let Ok(cwd) = env::current_dir() {
         candidates.push(cwd.join("bin").join("ahk-mcp.exe"));
         candidates.push(cwd.join("ahk-mcp.exe"));

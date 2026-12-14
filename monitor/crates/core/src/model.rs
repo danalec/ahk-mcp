@@ -654,8 +654,8 @@ impl AppState {
                     cnt += 1;
                 }
             }
-            if cnt > 0 {
-                self.host_rtt_history.push(sum / cnt);
+            if let Some(avg) = sum.checked_div(cnt) {
+                self.host_rtt_history.push(avg);
                 if self.host_rtt_history.len() > 24 {
                     self.host_rtt_history.remove(0);
                 }
@@ -721,25 +721,20 @@ impl AppState {
     pub fn selected_binary_path(&self) -> Option<String> {
         let focus = self.selected_node.or(self.hovered_node).unwrap_or(0);
         if let Some(node) = self.nodes.get(focus) {
-            if let Some(sidx) = node.server_idx {
-                if let TransportSpec::Stdio { command, .. } = &self.config.servers[sidx].transport {
-                    if command.contains('\\') || command.contains('/') {
+            if let Some(sidx) = node.server_idx
+                && let TransportSpec::Stdio { command, .. } = &self.config.servers[sidx].transport
+                    && (command.contains('\\') || command.contains('/')) {
                         return Some(command.clone());
                     }
-                }
-            }
-            if matches!(node.kind, NodeKind::OracleBank) {
-                if let Some(first) = self.config.oracles.first() {
-                    if !first.path.is_empty() {
+            if matches!(node.kind, NodeKind::OracleBank)
+                && let Some(first) = self.config.oracles.first()
+                    && !first.path.is_empty() {
                         return Some(first.path.clone());
                     }
-                }
-            }
-            if matches!(node.kind, NodeKind::RustBridge) {
-                if let Some(p) = &self.config.rust_ahk_path {
+            if matches!(node.kind, NodeKind::RustBridge)
+                && let Some(p) = &self.config.rust_ahk_path {
                     return Some(p.clone());
                 }
-            }
         }
         if !self.config.config_label.is_empty()
             && (self.config.config_label.contains('\\') || self.config.config_label.contains('/'))
@@ -805,17 +800,13 @@ impl AppState {
             SemaphoreState::Idle
         };
 
-        let avg_rtt = if rtt_cnt > 0 {
-            Some(rtt_sum / rtt_cnt)
-        } else {
-            None
-        };
+        let avg_rtt = rtt_sum.checked_div(rtt_cnt);
 
         // Node 0: MCP HOST BUS (Col 0)
         let host_rect = Rect::new(24, 78, 210, 376);
         let mut host_out_jacks = Vec::with_capacity(visible.len());
         let jack_count = visible.len().max(1);
-        for slot in 0..visible.len() {
+        for (slot, &sidx) in visible.iter().enumerate() {
             let jy = if jack_count == 1 {
                 host_rect.y + 188
             } else {
@@ -823,7 +814,6 @@ impl AppState {
                 let span = 276;
                 top + (slot as i32 * span) / (jack_count as i32 - 1)
             };
-            let sidx = visible[slot];
             host_out_jacks.push(Jack {
                 x: host_rect.x + host_rect.w,
                 y: jy,
@@ -1196,12 +1186,11 @@ impl AppState {
             host_node.hash_state = Some(self.hash_state);
             host_node.hash_summary = agg_hash_summary.clone();
         }
-        if let Some(am_idx) = ahk_mcp_node {
-            if let Some(am_node) = self.nodes.get_mut(am_idx) {
+        if let Some(am_idx) = ahk_mcp_node
+            && let Some(am_node) = self.nodes.get_mut(am_idx) {
                 am_node.hash_state = Some(self.hash_state);
                 am_node.hash_summary = agg_hash_summary.clone();
             }
-        }
 
         let oracle_node_idx = self.nodes.len();
         self.nodes.push(RackNode {

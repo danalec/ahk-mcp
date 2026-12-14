@@ -106,11 +106,10 @@ pub fn parse_sse_json_payload(body: &str, want_id: i64) -> Option<Result<JsonVal
             data_buf.push_str(chunk);
         }
     }
-    if !data_buf.is_empty() {
-        if let Some(found) = parse_rpc_response(&data_buf, want_id) {
+    if !data_buf.is_empty()
+        && let Some(found) = parse_rpc_response(&data_buf, want_id) {
             return Some(found);
         }
-    }
     None
 }
 
@@ -154,18 +153,16 @@ pub fn extract_tool_names(result: &JsonValue) -> Vec<String> {
 
 /// Unwrap an MCP `CallToolResult` (`structuredContent` or `content[0].text` JSON).
 pub fn unwrap_tool_call_json(call_result: &JsonValue) -> Option<JsonValue> {
-    if let Some(sc) = call_result.get("structuredContent") {
-        if matches!(sc, JsonValue::Obj(_)) {
+    if let Some(sc) = call_result.get("structuredContent")
+        && matches!(sc, JsonValue::Obj(_)) {
             return Some(sc.clone());
         }
-    }
     let content = call_result.get("content")?.as_arr()?;
     for item in content {
-        if let Some(text) = item.get("text").and_then(JsonValue::as_str) {
-            if let Ok(parsed) = json::parse(text) {
+        if let Some(text) = item.get("text").and_then(JsonValue::as_str)
+            && let Ok(parsed) = json::parse(text) {
                 return Some(parsed);
             }
-        }
     }
     None
 }
@@ -299,15 +296,14 @@ pub fn parse_ahk_version_reply(call_result: &JsonValue) -> Option<AhkMcpTelemetr
 pub fn parse_ghydra_status_reply(call_result: &JsonValue) -> Option<(bool, String, String)> {
     let mut payload = unwrap_tool_call_json(call_result)?;
     // `tool_call` in compact profile may wrap the inner reply under `result` or return verbatim.
-    if payload.get("connected").is_none() {
-        if let Some(inner) = payload.get("result") {
+    if payload.get("connected").is_none()
+        && let Some(inner) = payload.get("result") {
             if let Some(unwrapped) = unwrap_tool_call_json(inner) {
                 payload = unwrapped;
             } else if matches!(inner, JsonValue::Obj(_)) {
                 payload = inner.clone();
             }
         }
-    }
     let connected = payload
         .get("connected")
         .and_then(JsonValue::as_bool)
@@ -330,15 +326,14 @@ pub fn parse_upstream_list_reply(call_result: &JsonValue) -> Vec<UpstreamInfo> {
     let Some(mut payload) = unwrap_tool_call_json(call_result) else {
         return Vec::new();
     };
-    if payload.get("upstreams").is_none() {
-        if let Some(inner) = payload.get("result") {
+    if payload.get("upstreams").is_none()
+        && let Some(inner) = payload.get("result") {
             if let Some(unwrapped) = unwrap_tool_call_json(inner) {
                 payload = unwrapped;
             } else if matches!(inner, JsonValue::Obj(_)) {
                 payload = inner.clone();
             }
         }
-    }
     let Some(arr) = payload.get("upstreams").and_then(JsonValue::as_arr) else {
         return Vec::new();
     };
@@ -382,15 +377,14 @@ pub fn parse_debug_sessions_reply(call_result: &JsonValue) -> usize {
     let Some(mut payload) = unwrap_tool_call_json(call_result) else {
         return 0;
     };
-    if payload.get("sessions").is_none() {
-        if let Some(inner) = payload.get("result") {
+    if payload.get("sessions").is_none()
+        && let Some(inner) = payload.get("result") {
             if let Some(unwrapped) = unwrap_tool_call_json(inner) {
                 payload = unwrapped;
             } else if matches!(inner, JsonValue::Obj(_)) {
                 payload = inner.clone();
             }
         }
-    }
     payload
         .get("sessions")
         .and_then(JsonValue::as_arr)

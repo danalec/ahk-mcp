@@ -312,11 +312,10 @@ impl<'a> Parser<'a> {
         }
         let slice = core::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| "invalid utf-8 in number")?;
-        if !is_float {
-            if let Ok(i) = slice.parse::<i64>() {
+        if !is_float
+            && let Ok(i) = slice.parse::<i64>() {
                 return Ok(JsonValue::Int(i));
             }
-        }
         let f = slice.parse::<f64>().map_err(|_| "invalid float literal")?;
         Ok(JsonValue::Num(f))
     }

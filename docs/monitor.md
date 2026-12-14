@@ -8,6 +8,12 @@ A separate, zero-dependency Rust (`#![no_std]` core + Win32 GDI/layered window &
 
 ![AHK-MCP Patchbay Monitor (Compact Mini-Rack)](./images/ahk-mcp-monitor-mini.png)
 
+### Evangelion UI Theme (`--theme eva`)
+
+![AHK-MCP Patchbay Monitor — Evangelion UI](./images/ahk-mcp-monitor-eva.png)
+
+![AHK-MCP Patchbay Monitor — Evangelion UI Mini-Rack](./images/ahk-mcp-monitor-eva-mini.png)
+
 ## Build & CLI Usage
 
 ```powershell
@@ -43,5 +49,5 @@ See [Setup by OS](./setup-by-os.md) for OS-specific prerequisites and remote Win
 
 ## Features & Controls
 
-- **Themes & Chassis**: 13 built-in hardware themes (`[t]` / left-click next, `Shift+T` / right-click previous, or `--theme`): `obsidian`, `amber`, `nord`, `oled`, `crt`, `synthwave`, `silver` (light brushed aluminum), `dracula`, `gruvbox`, `mocha`, `solarized`, `tr808`, and `barbie`. Brushed gradient aluminum + drop shadow, `[M]` Compact Mini-Rack (`560x48`), `Ctrl +/-/0` zoom (`85..150%`), `Alt+Wheel` opacity, `Ctrl+Alt+M` global show/hide + dynamic notification-area semaphore tray icon, and per-monitor position persistence (`state.json`).
+- **Themes & Chassis**: 14 built-in hardware themes (`[t]` / left-click next, `Shift+T` / right-click previous, or `--theme`): `obsidian`, `amber`, `nord`, `oled`, `crt`, `synthwave`, `silver` (light brushed aluminum), `dracula`, `gruvbox`, `mocha`, `solarized`, `tr808`, `barbie`, and `eva` (Evangelion NERV/MAGI tactical CRT HUD). Brushed gradient aluminum + drop shadow, `[M]` Compact Mini-Rack (`560x48`), `Ctrl +/-/0` zoom (`85..150%`), `Alt+Wheel` opacity, `Ctrl+Alt+M` global show/hide + dynamic notification-area semaphore tray icon, and per-monitor position persistence (`state.json`).
 - **Diagnostics**: `[R]` / `[F5]` re-probe (`--probe-lazy` includes slow `npx`/`uvx` servers), `[S]` / `--smoke` live syntax-check parity runner (`x := 1 + 1`), `[F]` toggle `AHK`/`ALL`, `[A]` cycle auto-reprobe interval (`0|15|30|60s`), automatic file watcher (`mcp_config.json`, `oracles.json`, binaries), `[Tab]` / `[TOOLS]` paginated tool inspector, `Ctrl+C` copy diagnostics, `[O]` open binary folder, `[P]` pin topmost, right-click card menu, `[Esc]` quit.

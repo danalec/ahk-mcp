@@ -129,7 +129,7 @@ impl FloatingWindow {
             XStoreName(dpy, win, title_c.as_ptr().cast::<c_char>());
 
             // Borderless floating window via _MOTIF_WM_HINTS
-            let motif_atom = XInternAtom(dpy, b"_MOTIF_WM_HINTS\0".as_ptr().cast(), 0);
+            let motif_atom = XInternAtom(dpy, c"_MOTIF_WM_HINTS".as_ptr(), 0);
             if motif_atom != 0 {
                 let hints: [c_long; 5] = [2, 0, 0, 0, 0]; // MWM_HINTS_DECORATIONS = 0
                 XChangeProperty(
@@ -144,12 +144,12 @@ impl FloatingWindow {
                 );
             }
 
-            let mut wm_delete = XInternAtom(dpy, b"WM_DELETE_WINDOW\0".as_ptr().cast(), 0);
+            let mut wm_delete = XInternAtom(dpy, c"WM_DELETE_WINDOW".as_ptr(), 0);
             if wm_delete != 0 {
                 XSetWMProtocols(dpy, win, &mut wm_delete, 1);
             }
-            let net_wm_state = XInternAtom(dpy, b"_NET_WM_STATE\0".as_ptr().cast(), 0);
-            let net_wm_above = XInternAtom(dpy, b"_NET_WM_STATE_ABOVE\0".as_ptr().cast(), 0);
+            let net_wm_state = XInternAtom(dpy, c"_NET_WM_STATE".as_ptr(), 0);
+            let net_wm_above = XInternAtom(dpy, c"_NET_WM_STATE_ABOVE".as_ptr(), 0);
 
             XSelectInput(
                 dpy,
@@ -466,12 +466,11 @@ impl FloatingWindow {
                         };
                         self.events.push_back(Event::Key(key));
                     }
-                    ClientMessage => {
-                        if self.wm_delete != 0 && ev_client_data0(&ev) == self.wm_delete {
+                    ClientMessage
+                        if self.wm_delete != 0 && ev_client_data0(&ev) == self.wm_delete => {
                             self.closed = true;
                             self.events.push_back(Event::Closed);
                         }
-                    }
                     _ => {}
                 }
             }

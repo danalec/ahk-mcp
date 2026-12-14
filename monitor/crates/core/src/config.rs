@@ -241,7 +241,8 @@ fn parse_server_entry(name: &str, val: &JsonValue, source_label: &str) -> Option
             env,
             cwd,
         }
-    } else if let Some(cmdline) = val.get("commandLine").and_then(JsonValue::as_str) {
+    } else {
+        let cmdline = val.get("commandLine").and_then(JsonValue::as_str)?;
         let parts: Vec<String> = cmdline.split_whitespace().map(String::from).collect();
         let command = parts.first().cloned().unwrap_or_default();
         let args = if parts.len() > 1 {
@@ -255,8 +256,6 @@ fn parse_server_entry(name: &str, val: &JsonValue, source_label: &str) -> Option
             env: Vec::new(),
             cwd: None,
         }
-    } else {
-        return None;
     };
 
     let is_ahk_ecosystem = is_ahk_server(name, &transport, &reference_mcp);
@@ -301,16 +300,14 @@ pub fn parse_oracles_json(text: &str, out: &mut LoadedConfig) {
             });
         }
     }
-    if let Some(ra) = doc.get("rustAhk").and_then(JsonValue::as_str) {
-        if !ra.is_empty() {
+    if let Some(ra) = doc.get("rustAhk").and_then(JsonValue::as_str)
+        && !ra.is_empty() {
             out.rust_ahk_path = Some(ra.to_string());
         }
-    }
-    if let Some(tp) = doc.get("toolProfile").and_then(JsonValue::as_str) {
-        if !tp.is_empty() {
+    if let Some(tp) = doc.get("toolProfile").and_then(JsonValue::as_str)
+        && !tp.is_empty() {
             out.tool_profile = Some(tp.to_string());
         }
-    }
     if let Some(ups) = doc
         .get("upstreams")
         .or_else(|| doc.get("mcpServers"))

@@ -274,6 +274,7 @@ impl Surface {
     }
 
     /// Soft outer drop shadow around the floating chassis (`spread` in model units).
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_drop_shadow(
         &mut self,
         x: i32,
@@ -299,11 +300,12 @@ impl Surface {
                 w + expand * 2,
                 h + expand + y_shift,
                 radius + (expand as u32 / 2),
-                (a.min(255) as u32) << 24,
+                (a.min(255)) << 24,
             );
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn stroke_round_rect(
         &mut self,
         x: i32,
@@ -696,6 +698,51 @@ impl Surface {
         draw_text(self, tx + 7, ty + 6, text, pal.text_primary, 1);
     }
 
+    /// Fill rectangle `(x, y, w, h)` with crisp 45-degree alternating hazard stripes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_hazard_stripes(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        col_a: u32,
+        col_b: u32,
+        pitch: i32,
+    ) {
+        let x0 = self.px_x(x);
+        let y0 = self.px_y(y);
+        let x1 = self.px_x(x + w);
+        let y1 = self.px_y(y + h);
+        let Some((vx0, vy0, vx1, vy1)) = self.visible(x0, y0, x1 - x0, y1 - y0) else {
+            return;
+        };
+        let p = self.px(pitch).max(2);
+        for py in vy0..vy1 {
+            let row_off = (py as usize) * (self.width as usize);
+            for px in vx0..vx1 {
+                let stripe = (((px - x0) + (py - y0)).rem_euclid(p * 2)) < p;
+                self.pixels[row_off + px as usize] = if stripe { col_a } else { col_b };
+            }
+        }
+    }
+
+    /// Subtle alternating 1px CRT scanline overlay across `(x, y, w, h)`.
+    pub fn draw_scanlines(&mut self, x: i32, y: i32, w: i32, h: i32, tint_argb: u32) {
+        let x0 = self.px_x(x);
+        let y0 = self.px_y(y);
+        let x1 = self.px_x(x + w);
+        let y1 = self.px_y(y + h);
+        let Some((vx0, vy0, vx1, vy1)) = self.visible(x0, y0, x1 - x0, y1 - y0) else {
+            return;
+        };
+        for py in (vy0..vy1).step_by(2) {
+            for px in vx0..vx1 {
+                self.blend_px(px, py, tint_argb);
+            }
+        }
+    }
+
     fn draw_pulse_dot_px(&mut self, cx: f32, cy: f32, rgb: u32) {
         let r = self.px(6).max(4) as f32;
         let box_r = r as i32 + 1;
@@ -758,19 +805,17 @@ impl Surface {
 
     /// Write premultiplied BGRA pixels (`0xAARRGGBB` little-endian `[B, G, R, A]`) for Win32 `UpdateLayeredWindow`.
     pub fn to_premultiplied_bgra(&self, out: &mut [u32]) {
-        let count = self.pixels.len().min(out.len());
-        for i in 0..count {
-            let p = self.pixels[i];
+        for (dst, &p) in out.iter_mut().zip(self.pixels.iter()) {
             let a = (p >> 24) & 0xFF;
             if a == 0 {
-                out[i] = 0;
+                *dst = 0;
             } else if a == 255 {
-                out[i] = p;
+                *dst = p;
             } else {
                 let r = (((p >> 16) & 0xFF) * a + 127) / 255;
                 let g = (((p >> 8) & 0xFF) * a + 127) / 255;
                 let b = ((p & 0xFF) * a + 127) / 255;
-                out[i] = (a << 24) | (r << 16) | (g << 8) | b;
+                *dst = (a << 24) | (r << 16) | (g << 8) | b;
             }
         }
     }
@@ -778,9 +823,8 @@ impl Surface {
     /// Composite pixels onto solid `bg_rgb` for X11 24/32-bit `XPutImage`.
     pub fn composite_opaque(&self, out: &mut [u32], bg_rgb: u32) {
         let bg = 0xFF00_0000 | (bg_rgb & 0x00FF_FFFF);
-        let count = self.pixels.len().min(out.len());
-        for i in 0..count {
-            out[i] = blend_pixel(bg, self.pixels[i]);
+        for (dst, &p) in out.iter_mut().zip(self.pixels.iter()) {
+            *dst = blend_pixel(bg, p);
         }
     }
 
@@ -821,9 +865,7 @@ impl Surface {
                 out.push(((comp >> 8) & 0xFF) as u8);
                 out.push(((comp >> 16) & 0xFF) as u8);
             }
-            for _ in 0..pad {
-                out.push(0);
-            }
+            out.resize(out.len() + pad, 0);
         }
         out
     }

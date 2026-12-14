@@ -6,7 +6,7 @@ An in-memory MCP debugger, flight recorder, profiler, hardware watchpoint, key-h
 
 ![AHK-MCP Patchbay Monitor (Compact Mini-Rack)](./docs/images/ahk-mcp-monitor-mini.png)
 
-*Optional floating VST-Patchbay monitor (`bin\ahk-mcp-monitor.exe`) — probes configured MCP servers in parallel with traffic-light semaphores, SHA-256 hash LEDs, RTT sparklines, and 13 hardware themes. See [docs/monitor.md](./docs/monitor.md).*
+*Optional floating VST-Patchbay monitor (`bin\ahk-mcp-monitor.exe`) — probes configured MCP servers in parallel with traffic-light semaphores, SHA-256 hash LEDs, RTT sparklines, and 14 hardware themes. See [docs/monitor.md](./docs/monitor.md).*
 
 ## Highlights
 

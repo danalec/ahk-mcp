@@ -150,24 +150,20 @@ fn resolve_oracles_path(explicit_oracles: Option<&Path>) -> Option<PathBuf> {
 
 fn resolve_hub_bin_dir(cfg: &LoadedConfig) -> Option<PathBuf> {
     for srv in &cfg.servers {
-        if srv.name.eq_ignore_ascii_case("ahk-mcp") {
-            if let TransportSpec::Stdio { command, .. } = &srv.transport {
+        if srv.name.eq_ignore_ascii_case("ahk-mcp")
+            && let TransportSpec::Stdio { command, .. } = &srv.transport {
                 let p = Path::new(command);
-                if p.is_file() {
-                    if let Some(dir) = p.parent() {
+                if p.is_file()
+                    && let Some(dir) = p.parent() {
                         return Some(dir.to_path_buf());
                     }
-                }
             }
-        }
     }
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            if dir.join("ahk-mcp.exe").is_file() {
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+            && dir.join("ahk-mcp.exe").is_file() {
                 return Some(dir.to_path_buf());
             }
-        }
-    }
     if let Ok(cwd) = env::current_dir() {
         let b = cwd.join("bin");
         if b.join("ahk-mcp.exe").is_file() {
@@ -235,7 +231,7 @@ fn step_tools_page(state: &mut AppState, delta: isize) {
         .get(sel_idx)
         .map(|n| n.all_tools.len())
         .unwrap_or(0);
-    let total_pages = (count + 5) / 6;
+    let total_pages = count.div_ceil(6);
     if total_pages <= 1 {
         state.inspector_tool_page = 0;
         return;
@@ -1211,11 +1207,10 @@ fn unix_copy_clipboard(text: &str) -> bool {
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(text.as_bytes());
             }
-            if let Ok(st) = child.wait() {
-                if st.success() {
+            if let Ok(st) = child.wait()
+                && st.success() {
                     return true;
                 }
-            }
         }
     }
     false
@@ -1339,7 +1334,7 @@ fn run_x11_gui(
                     if state.probing_active
                         || matches!(state.parity_state, ParityState::Running)
                         || state.toast_ticks > 0
-                        || (tick % 3 == 0)
+                        || tick.is_multiple_of(3)
                     {
                         need_redraw = true;
                     }
@@ -1442,11 +1437,10 @@ fn run_x11_gui(
                                 need_redraw = true;
                             }
                             HitTarget::OpenBtn => {
-                                if let Some(path) = state.selected_binary_path() {
-                                    if unix_open_path(&path) {
+                                if let Some(path) = state.selected_binary_path()
+                                    && unix_open_path(&path) {
                                         state.show_toast("OPENED FOLDER");
                                     }
-                                }
                                 need_redraw = true;
                             }
                             HitTarget::ToolsToggleBtn => {
@@ -1567,11 +1561,10 @@ fn run_x11_gui(
                         }
                     }
                     Key::Char('o') | Key::Char('O') => {
-                        if let Some(path) = state.selected_binary_path() {
-                            if unix_open_path(&path) {
+                        if let Some(path) = state.selected_binary_path()
+                            && unix_open_path(&path) {
                                 state.show_toast("OPENED FOLDER");
                             }
-                        }
                         need_redraw = true;
                     }
                     Key::CtrlC => {
@@ -1619,15 +1612,14 @@ fn run_x11_gui(
                             need_redraw = true;
                         }
                     }
-                    Key::Down => {
-                        if !state.nodes.is_empty() {
+                    Key::Down
+                        if !state.nodes.is_empty() => {
                             let cur = state.selected_node.unwrap_or(0);
                             let next = (cur + 1) % state.nodes.len();
                             state.selected_node = Some(next);
                             state.inspector_tool_page = 0;
                             need_redraw = true;
                         }
-                    }
                     _ => {}
                 },
             }

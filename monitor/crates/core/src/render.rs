@@ -36,8 +36,11 @@ pub fn render_frame(surface: &mut Surface, state: &AppState, tick: u32) {
         (MODEL_WIDTH, MODEL_HEIGHT)
     };
 
+    let hud = state.theme.is_tactical_hud();
+    let chassis_r = if hud { 2 } else { CHASSIS_RADIUS };
+
     // Soft outer drop shadow in the SHADOW_PAD margin
-    surface.draw_drop_shadow(SHADOW_PAD, SHADOW_PAD, cw, ch, CHASSIS_RADIUS, 10, 145);
+    surface.draw_drop_shadow(SHADOW_PAD, SHADOW_PAD, cw, ch, chassis_r, 10, 145);
 
     // Shift origin to chassis top-left
     surface.set_origin(SHADOW_PAD, SHADOW_PAD);
@@ -48,13 +51,13 @@ pub fn render_frame(surface: &mut Surface, state: &AppState, tick: u32) {
         0,
         cw,
         ch,
-        CHASSIS_RADIUS,
+        chassis_r,
         pal.chassis_top,
         pal.chassis_bot,
         state.chassis_alpha,
     );
-    surface.stroke_round_rect(0, 0, cw, ch, CHASSIS_RADIUS, 1, pal.chassis_border);
-    surface.hline(16, cw - 16, 1, pal.chassis_specular);
+    surface.stroke_round_rect(0, 0, cw, ch, chassis_r, 1, pal.chassis_border);
+    surface.hline(if hud { 2 } else { 16 }, cw - if hud { 2 } else { 16 }, 1, pal.chassis_specular);
 
     if state.compact_mode {
         render_mini_rack(surface, state, &pal, tick);
@@ -62,6 +65,10 @@ pub fn render_frame(surface: &mut Surface, state: &AppState, tick: u32) {
         render_header(surface, state, &pal, tick);
         render_patchbay_well(surface, state, &pal, tick);
         render_inspector(surface, state, &pal);
+    }
+
+    if hud {
+        surface.draw_scanlines(1, 1, cw - 2, ch - 2, 0x18_00_00_00);
     }
 
     // Transient feedback toast (e.g. "COPIED DIAGNOSTICS")
@@ -75,17 +82,23 @@ pub fn render_frame(surface: &mut Surface, state: &AppState, tick: u32) {
     }
 
     // Floating tooltip when hovering interactive controls
-    if let (Some(hit), Some((mx, my))) = (state.hovered_hit, state.hover_pos) {
-        if let Some(tip) = tooltip_for(state, hit) {
+    if let (Some(hit), Some((mx, my))) = (state.hovered_hit, state.hover_pos)
+        && let Some(tip) = tooltip_for(state, hit) {
             surface.draw_tooltip(mx - SHADOW_PAD, my - SHADOW_PAD, cw, ch, &tip, &pal);
         }
-    }
 
     surface.set_origin(0, 0);
 }
 
 fn render_mini_rack(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u32) {
-    surface.fill_round_rect(250, 3, 60, 3, 1, pal.card_bezel);
+    let hud = state.theme.is_tactical_hud();
+    let rad5 = if hud { 0 } else { 5 };
+    if hud {
+        surface.draw_hazard_stripes(240, 2, 80, 5, 0xFF_EA_A6_26, 0xFF_47_19_0D, 5);
+        surface.stroke_round_rect(240, 2, 80, 5, 0, 1, pal.card_bezel);
+    } else {
+        surface.fill_round_rect(250, 3, 60, 3, 1, pal.card_bezel);
+    }
 
     let master_state = if state.probing_active {
         SemaphoreState::Probing
@@ -102,7 +115,14 @@ fn render_mini_rack(surface: &mut Surface, state: &AppState, pal: &Palette, tick
     let pulse = matches!(master_state, SemaphoreState::Probing);
     surface.draw_led_jewel(20, 24, 6, master_state.color_in(pal), lit, pulse, pal, tick);
 
-    draw_text(surface, 34, 13, "AHK-MCP", pal.text_primary, 1);
+    draw_text(
+        surface,
+        34,
+        13,
+        "AHK-MCP",
+        if hud { pal.text_oled } else { pal.text_primary },
+        1,
+    );
     let sum = format!("{}/{} OK", state.count_ok, state.count_ok + state.count_warn + state.count_err + state.count_off);
     draw_text(surface, 34, 27, &sum, master_state.color_in(pal), 1);
 
@@ -119,13 +139,13 @@ fn render_mini_rack(surface: &mut Surface, state: &AppState, pal: &Palette, tick
     let h_lit = !matches!(state.hash_state, HashMatchState::Unknown);
     let h_pulse = matches!(state.hash_state, HashMatchState::Checking);
     let hw = measure_text(&htxt, 1) + 24;
-    surface.fill_round_rect(94, 13, hw, 22, 5, pal.oled_bg);
+    surface.fill_round_rect(94, 13, hw, 22, rad5, pal.oled_bg);
     surface.stroke_round_rect(
         94,
         13,
         hw,
         22,
-        5,
+        rad5,
         1,
         if h_lit { with_alpha(state.hash_state.color_in(pal), 140) } else { pal.well_border },
     );
@@ -138,13 +158,13 @@ fn render_mini_rack(surface: &mut Surface, state: &AppState, pal: &Palette, tick
     let pw = measure_text(&ptxt, 1) + 24;
     let p_lit = !matches!(state.parity_state, ParityState::Unknown);
     let p_pulse = matches!(state.parity_state, ParityState::Running);
-    surface.fill_round_rect(p_x, 13, pw, 22, 5, pal.oled_bg);
+    surface.fill_round_rect(p_x, 13, pw, 22, rad5, pal.oled_bg);
     surface.stroke_round_rect(
         p_x,
         13,
         pw,
         22,
-        5,
+        rad5,
         1,
         if p_lit { with_alpha(state.parity_state.color_in(pal), 140) } else { pal.well_border },
     );
@@ -174,6 +194,7 @@ fn render_mini_rack(surface: &mut Surface, state: &AppState, pal: &Palette, tick
         if state.probing_active { "..." } else { "PROBE" },
         matches!(state.hovered_hit, Some(HitTarget::ProbeAllBtn)),
         state.probing_active,
+        hud,
         pal,
     );
     draw_button(
@@ -182,6 +203,7 @@ fn render_mini_rack(surface: &mut Surface, state: &AppState, pal: &Palette, tick
         "EXP",
         matches!(state.hovered_hit, Some(HitTarget::CompactBtn)),
         false,
+        hud,
         pal,
     );
     draw_button(
@@ -190,17 +212,34 @@ fn render_mini_rack(surface: &mut Surface, state: &AppState, pal: &Palette, tick
         "PIN",
         matches!(state.hovered_hit, Some(HitTarget::PinBtn)),
         state.pinned,
+        hud,
         pal,
     );
-    draw_close_btn(surface, MINI_BTN_CLOSE_RECT, state.hovered_hit, pal);
+    draw_close_btn(surface, MINI_BTN_CLOSE_RECT, state.hovered_hit, hud, pal);
 }
 
 fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u32) {
-    // Drag grip bar
-    surface.fill_round_rect(440, 5, 80, 4, 2, pal.card_bezel);
+    let hud = state.theme.is_tactical_hud();
+    let rad6 = if hud { 0 } else { 6 };
+
+    // Drag grip bar / Evangelion diagonal hazard strip
+    if hud {
+        surface.draw_hazard_stripes(424, 4, 112, 6, 0xFF_EA_A6_26, 0xFF_47_19_0D, 5);
+        surface.stroke_round_rect(424, 4, 112, 6, 0, 1, pal.card_bezel);
+        surface.hline(12, MODEL_WIDTH - 12, 46, pal.chassis_border);
+    } else {
+        surface.fill_round_rect(440, 5, 80, 4, 2, pal.card_bezel);
+    }
 
     // Brand Title
-    draw_text(surface, 18, 17, "AHK-MCP", pal.text_primary, 2);
+    draw_text(
+        surface,
+        18,
+        17,
+        "AHK-MCP",
+        if hud { pal.text_oled } else { pal.text_primary },
+        2,
+    );
 
     // Semaphore status pills
     let mut px = 114;
@@ -213,8 +252,8 @@ fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u
     for (col, label, count) in pills {
         let txt = format!("{label}:{count}");
         let pw = measure_text(&txt, 1) + 20;
-        surface.fill_round_rect(px, 14, pw, 22, 6, pal.oled_bg);
-        surface.stroke_round_rect(px, 14, pw, 22, 6, 1, pal.well_border);
+        surface.fill_round_rect(px, 14, pw, 22, rad6, pal.oled_bg);
+        surface.stroke_round_rect(px, 14, pw, 22, rad6, 1, pal.well_border);
         surface.fill_circle(px + 8, 25, 3, col);
         draw_text(surface, px + 14, 22, &txt, pal.text_secondary, 1);
         px += pw + 5;
@@ -238,8 +277,8 @@ fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u
     } else {
         pal.well_border
     };
-    surface.fill_round_rect(px, 14, hpw, 22, 6, pal.oled_bg);
-    surface.stroke_round_rect(px, 14, hpw, 22, 6, 1, h_border);
+    surface.fill_round_rect(px, 14, hpw, 22, rad6, pal.oled_bg);
+    surface.stroke_round_rect(px, 14, hpw, 22, rad6, 1, h_border);
     surface.draw_led_jewel(px + 10, 25, 4, state.hash_state.color_in(pal), h_lit, h_pulse, pal, tick);
     draw_text(surface, px + 19, 22, &hash_txt, pal.text_primary, 1);
     px += hpw + 5;
@@ -254,8 +293,8 @@ fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u
     } else {
         pal.well_border
     };
-    surface.fill_round_rect(px, 14, ppw, 22, 6, pal.oled_bg);
-    surface.stroke_round_rect(px, 14, ppw, 22, 6, 1, p_border);
+    surface.fill_round_rect(px, 14, ppw, 22, rad6, pal.oled_bg);
+    surface.stroke_round_rect(px, 14, ppw, 22, rad6, 1, p_border);
     surface.draw_led_jewel(px + 10, 25, 4, state.parity_state.color_in(pal), p_lit, p_pulse, pal, tick);
     draw_text(surface, px + 19, 22, &par_txt, pal.text_primary, 1);
 
@@ -270,6 +309,7 @@ fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u
         filter_txt,
         matches!(state.hovered_hit, Some(HitTarget::FilterBtn)),
         matches!(state.filter, FilterMode::All),
+        hud,
         pal,
     );
     draw_button(
@@ -278,6 +318,7 @@ fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u
         if state.probing_active { "PROBING" } else { "PROBE" },
         matches!(state.hovered_hit, Some(HitTarget::ProbeAllBtn)),
         state.probing_active,
+        hud,
         pal,
     );
     draw_button(
@@ -286,6 +327,7 @@ fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u
         "SMK",
         matches!(state.hovered_hit, Some(HitTarget::SmokeBtn)),
         matches!(state.parity_state, ParityState::Running),
+        hud,
         pal,
     );
     let auto_lbl = if state.auto_interval_secs == 0 {
@@ -299,6 +341,7 @@ fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u
         &auto_lbl,
         matches!(state.hovered_hit, Some(HitTarget::AutoBtn)),
         state.auto_interval_secs > 0,
+        hud,
         pal,
     );
     draw_button(
@@ -307,6 +350,7 @@ fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u
         state.theme.short_label(),
         matches!(state.hovered_hit, Some(HitTarget::ThemeBtn)),
         false,
+        hud,
         pal,
     );
     draw_button(
@@ -315,6 +359,7 @@ fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u
         "MINI",
         matches!(state.hovered_hit, Some(HitTarget::CompactBtn)),
         false,
+        hud,
         pal,
     );
     draw_button(
@@ -323,20 +368,22 @@ fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u
         "PIN",
         matches!(state.hovered_hit, Some(HitTarget::PinBtn)),
         state.pinned,
+        hud,
         pal,
     );
-    draw_close_btn(surface, BTN_CLOSE_RECT, state.hovered_hit, pal);
+    draw_close_btn(surface, BTN_CLOSE_RECT, state.hovered_hit, hud, pal);
 }
 
-fn draw_close_btn(surface: &mut Surface, r: Rect, hovered_hit: Option<HitTarget>, pal: &Palette) {
+fn draw_close_btn(surface: &mut Surface, r: Rect, hovered_hit: Option<HitTarget>, sharp: bool, pal: &Palette) {
     let close_hover = matches!(hovered_hit, Some(HitTarget::CloseBtn));
     let close_bg = if close_hover {
         pal.btn_close_hover
     } else {
         pal.btn_bg
     };
-    surface.fill_round_rect(r.x, r.y, r.w, r.h, 5, close_bg);
-    surface.stroke_round_rect(r.x, r.y, r.w, r.h, 5, 1, pal.card_bezel);
+    let rad = if sharp { 0 } else { 5 };
+    surface.fill_round_rect(r.x, r.y, r.w, r.h, rad, close_bg);
+    surface.stroke_round_rect(r.x, r.y, r.w, r.h, rad, 1, pal.card_bezel);
     let xw = measure_text("X", 1);
     draw_text(surface, r.x + (r.w - xw) / 2, r.y + 9, "X", pal.text_primary, 1);
 }
@@ -347,6 +394,7 @@ fn draw_button(
     label: &str,
     hovered: bool,
     active: bool,
+    sharp: bool,
     pal: &Palette,
 ) {
     let bg = if active {
@@ -361,8 +409,9 @@ fn draw_button(
     } else {
         pal.card_bezel
     };
-    surface.fill_round_rect(r.x, r.y, r.w, r.h, 5, bg);
-    surface.stroke_round_rect(r.x, r.y, r.w, r.h, 5, 1, border);
+    let rad = if sharp { 0 } else { 5 };
+    surface.fill_round_rect(r.x, r.y, r.w, r.h, rad, bg);
+    surface.stroke_round_rect(r.x, r.y, r.w, r.h, rad, 1, border);
     let tw = measure_text(label, 1);
     let tc = if active {
         pal.text_primary
@@ -373,8 +422,9 @@ fn draw_button(
 }
 
 fn render_patchbay_well(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u32) {
-    surface.fill_round_rect(12, 50, 936, 416, 8, pal.well_bg);
-    surface.stroke_round_rect(12, 50, 936, 416, 8, 1, pal.well_border);
+    let well_r = if state.theme.is_tactical_hud() { 0 } else { 8 };
+    surface.fill_round_rect(12, 50, 936, 416, well_r, pal.well_bg);
+    surface.stroke_round_rect(12, 50, 936, 416, well_r, 1, pal.well_border);
 
     for gy in (68..458).step_by(20) {
         for gx in (24..940).step_by(24) {
@@ -402,13 +452,11 @@ fn render_patchbay_well(surface: &mut Surface, state: &AppState, pal: &Palette, 
     let mut mid_labels: Vec<(i32, i32, String, u32)> = Vec::new();
     for cable in &state.cables {
         let is_focused = focus_node == Some(cable.src_node) || focus_node == Some(cable.dst_node);
-        if is_focused {
-            if let Some((mx, my, col)) = draw_single_cable(surface, state, cable, true, pal, tick) {
-                if !cable.label.is_empty() {
+        if is_focused
+            && let Some((mx, my, col)) = draw_single_cable(surface, state, cable, true, pal, tick)
+                && !cable.label.is_empty() {
                     mid_labels.push((mx, my, cable.label.clone(), col));
                 }
-            }
-        }
     }
 
     // Rack nodes
@@ -509,13 +557,17 @@ fn render_rack_node(
         pal.card_bezel
     };
 
-    surface.fill_round_rect(r.x, r.y, r.w, r.h, 7, bg);
-    surface.fill_round_rect(r.x + 1, r.y + 1, r.w - 2, 19, 6, pal.card_header_bg);
+    let hud = state.theme.is_tactical_hud();
+    let rad_card = if hud { 0 } else { 7 };
+    let rad_hdr = if hud { 0 } else { 6 };
+    let rad_pill = if hud { 0 } else { 3 };
+    surface.fill_round_rect(r.x, r.y, r.w, r.h, rad_card, bg);
+    surface.fill_round_rect(r.x + 1, r.y + 1, r.w - 2, 19, rad_hdr, pal.card_header_bg);
     surface.hline(r.x + 2, r.x + r.w - 2, r.y + 20, pal.well_border);
     // 1px hardware bevels (top specular, bottom shadow)
     surface.hline(r.x + 6, r.x + r.w - 6, r.y + 1, pal.card_bevel_top);
     surface.hline(r.x + 6, r.x + r.w - 6, r.y + r.h - 2, pal.card_bevel_bot);
-    surface.stroke_round_rect(r.x, r.y, r.w, r.h, 7, if selected { 2 } else { 1 }, border);
+    surface.stroke_round_rect(r.x, r.y, r.w, r.h, rad_card, if selected { 2 } else { 1 }, border);
 
     // Rack corner rivets
     surface.fill_rect(r.x + 5, r.y + 5, 2, 2, pal.card_rivet);
@@ -524,7 +576,7 @@ fn render_rack_node(
     // Header title + optional SHA LED pill + transport badge
     let badge_w = measure_text(&node.transport_badge, 1) + 10;
     let badge_x = r.x + r.w - badge_w - 12;
-    surface.fill_round_rect(badge_x, r.y + 4, badge_w, 13, 3, pal.oled_bg);
+    surface.fill_round_rect(badge_x, r.y + 4, badge_w, 13, rad_pill, pal.oled_bg);
     draw_text_clipped(
         surface,
         badge_x + 5,
@@ -541,13 +593,13 @@ fn render_rack_node(
             let pill_x = badge_x - pill_w - 6;
             let lit = !matches!(hst, HashMatchState::Unknown);
             let pulse = matches!(hst, HashMatchState::Checking);
-            surface.fill_round_rect(pill_x, r.y + 4, pill_w, 13, 3, pal.oled_bg);
+            surface.fill_round_rect(pill_x, r.y + 4, pill_w, 13, rad_pill, pal.oled_bg);
             surface.stroke_round_rect(
                 pill_x,
                 r.y + 4,
                 pill_w,
                 13,
-                3,
+                rad_pill,
                 1,
                 if lit { with_alpha(hst.color_in(pal), 140) } else { pal.well_border },
             );
@@ -565,7 +617,7 @@ fn render_rack_node(
         } else if node.manual_only {
             let pill_w = 34;
             let pill_x = badge_x - pill_w - 6;
-            surface.fill_round_rect(pill_x, r.y + 4, pill_w, 13, 3, pal.oled_bg);
+            surface.fill_round_rect(pill_x, r.y + 4, pill_w, 13, rad_pill, pal.oled_bg);
             draw_text_clipped(
                 surface,
                 pill_x + 5,
@@ -590,7 +642,7 @@ fn render_rack_node(
 
     match node.kind {
         NodeKind::HostBus => render_host_body(surface, state, node, pal, tick),
-        NodeKind::McpServer => render_server_body(surface, node, state.hovered_hit, node_idx, pal, tick),
+        NodeKind::McpServer => render_server_body(surface, node, state.hovered_hit, node_idx, hud, pal, tick),
         NodeKind::OracleBank => render_oracle_bank_body(surface, node, pal, tick),
         NodeKind::RustBridge | NodeKind::GhydraBridge | NodeKind::UpstreamBank => {
             render_bridge_body(surface, node, pal, tick)
@@ -677,16 +729,17 @@ fn render_host_body(
 
     // Recessed Binary SHA-256 Hash Match LED Panel
     let hbox = Rect::new(r.x + 12, r.y + 224, r.w - 26, 68);
+    let hbox_r = if state.theme.is_tactical_hud() { 0 } else { 6 };
     let hst = node.hash_state.unwrap_or(HashMatchState::Unknown);
     let lit = !matches!(hst, HashMatchState::Unknown);
     let pulse = matches!(hst, HashMatchState::Checking);
-    surface.fill_round_rect(hbox.x, hbox.y, hbox.w, hbox.h, 6, pal.oled_bg);
+    surface.fill_round_rect(hbox.x, hbox.y, hbox.w, hbox.h, hbox_r, pal.oled_bg);
     surface.stroke_round_rect(
         hbox.x,
         hbox.y,
         hbox.w,
         hbox.h,
-        6,
+        hbox_r,
         1,
         if lit { with_alpha(hst.color_in(pal), 135) } else { pal.well_border },
     );
@@ -747,6 +800,7 @@ fn render_server_body(
     node: &RackNode,
     hovered_hit: Option<HitTarget>,
     node_idx: usize,
+    sharp: bool,
     pal: &Palette,
     tick: u32,
 ) {
@@ -810,7 +864,7 @@ fn render_server_body(
 
     if let Some(btn) = node.probe_btn {
         let is_hov = hovered_hit == Some(HitTarget::NodeProbe(node_idx));
-        draw_button(surface, btn, "PING", is_hov, false, pal);
+        draw_button(surface, btn, "PING", is_hov, false, sharp, pal);
     }
 }
 
@@ -876,9 +930,11 @@ fn render_bridge_body(surface: &mut Surface, node: &RackNode, pal: &Palette, tic
 }
 
 fn render_inspector(surface: &mut Surface, state: &AppState, pal: &Palette) {
+    let hud = state.theme.is_tactical_hud();
     let r = Rect::new(12, 474, 936, 94);
-    surface.fill_round_rect(r.x, r.y, r.w, r.h, 8, pal.oled_bg);
-    surface.stroke_round_rect(r.x, r.y, r.w, r.h, 8, 1, pal.oled_border);
+    let rad = if hud { 0 } else { 8 };
+    surface.fill_round_rect(r.x, r.y, r.w, r.h, rad, pal.oled_bg);
+    surface.stroke_round_rect(r.x, r.y, r.w, r.h, rad, 1, pal.oled_border);
 
     let focus = state.selected_node.or(state.hovered_node).unwrap_or(0);
     if let Some(node) = state.nodes.get(focus) {
@@ -893,7 +949,7 @@ fn render_inspector(surface: &mut Surface, state: &AppState, pal: &Palette) {
 
         if state.inspector_tools_mode && !node.all_tools.is_empty() {
             let per_page = 6usize;
-            let total_pages = (node.all_tools.len() + per_page - 1) / per_page;
+            let total_pages = node.all_tools.len().div_ceil(per_page);
             let page = state.inspector_tool_page.min(total_pages.saturating_sub(1));
             let start = page * per_page;
             let end = (start + per_page).min(node.all_tools.len());
@@ -1019,12 +1075,14 @@ fn render_inspector(surface: &mut Surface, state: &AppState, pal: &Palette) {
     }
 
     // Inspector quick-action buttons
+    let hud = state.theme.is_tactical_hud();
     draw_button(
         surface,
         BTN_TOOLS_RECT,
         "TOOLS",
         matches!(state.hovered_hit, Some(HitTarget::ToolsToggleBtn)),
         state.inspector_tools_mode,
+        hud,
         pal,
     );
     if state.inspector_tools_mode {
@@ -1034,6 +1092,7 @@ fn render_inspector(surface: &mut Surface, state: &AppState, pal: &Palette) {
             "<",
             matches!(state.hovered_hit, Some(HitTarget::ToolsPrevBtn)),
             false,
+            hud,
             pal,
         );
         draw_button(
@@ -1042,6 +1101,7 @@ fn render_inspector(surface: &mut Surface, state: &AppState, pal: &Palette) {
             ">",
             matches!(state.hovered_hit, Some(HitTarget::ToolsNextBtn)),
             false,
+            hud,
             pal,
         );
     }
@@ -1051,6 +1111,7 @@ fn render_inspector(surface: &mut Surface, state: &AppState, pal: &Palette) {
         "COPY",
         matches!(state.hovered_hit, Some(HitTarget::CopyBtn)),
         false,
+        hud,
         pal,
     );
     draw_button(
@@ -1059,6 +1120,7 @@ fn render_inspector(surface: &mut Surface, state: &AppState, pal: &Palette) {
         "OPEN",
         matches!(state.hovered_hit, Some(HitTarget::OpenBtn)),
         false,
+        hud,
         pal,
     );
 

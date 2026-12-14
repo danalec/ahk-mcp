@@ -162,11 +162,10 @@ impl PersistedSettings {
         let Ok(doc) = json::parse(text) else {
             return out;
         };
-        if let Some(t) = doc.get("theme").and_then(JsonValue::as_str) {
-            if let Some(id) = ThemeId::from_name(t) {
+        if let Some(t) = doc.get("theme").and_then(JsonValue::as_str)
+            && let Some(id) = ThemeId::from_name(t) {
                 out.theme = id;
             }
-        }
         if let Some(v) = doc.get("compact").and_then(JsonValue::as_bool) {
             out.compact = v;
         }
@@ -226,12 +225,14 @@ mod tests {
         assert!((b.x - 480).abs() <= 1);
         assert!((b.y - 230).abs() <= 1);
 
-        let mut cfg = PersistedSettings::default();
-        cfg.theme = ThemeId::NordStudio;
-        cfg.compact = true;
-        cfg.zoom_percent = 115;
-        cfg.opacity = 220;
-        cfg.auto_interval_secs = 30;
+        let mut cfg = PersistedSettings {
+            theme: ThemeId::NordStudio,
+            compact: true,
+            zoom_percent: 115,
+            opacity: 220,
+            auto_interval_secs: 30,
+            ..Default::default()
+        };
         cfg.upsert_placement(String::from("mon0"), a);
 
         let raw = cfg.to_json();

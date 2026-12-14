@@ -638,11 +638,10 @@ impl FloatingWindow {
                     st.closed = true;
                     return Some(Event::Closed);
                 }
-                if st.tray_msg_created != 0 && msg.message == st.tray_msg_created {
-                    if let Some(t) = self.tray.as_mut() {
+                if st.tray_msg_created != 0 && msg.message == st.tray_msg_created
+                    && let Some(t) = self.tray.as_mut() {
                         t.readd("AHK-MCP Patchbay Monitor");
                     }
-                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -846,7 +845,7 @@ unsafe extern "system" fn wnd_proc(
         match msg {
             WM_ERASEBKGND => 1,
             WM_SETCURSOR => {
-                if (lparam & 0xFFFF) as isize == HTCLIENT {
+                if (lparam & 0xFFFF) == HTCLIENT {
                     SetCursor(if st.hand_cursor {
                         st.hand_hcursor
                     } else {
@@ -987,13 +986,11 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_CHAR => {
                 let ctrl_down = (GetKeyState(VK_CONTROL) as u16 & 0x8000) != 0;
-                if !ctrl_down {
-                    if let Some(ch) = char::from_u32(wparam as u32) {
-                        if !ch.is_control() {
+                if !ctrl_down
+                    && let Some(ch) = char::from_u32(wparam as u32)
+                        && !ch.is_control() {
                             st.events.push_back(Event::Key(Key::Char(ch)));
                         }
-                    }
-                }
                 0
             }
             WM_DPICHANGED => {

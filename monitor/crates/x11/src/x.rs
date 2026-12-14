@@ -29,6 +29,7 @@ pub const POLLIN: i16 = 0x001;
 pub const KeyPressMask: c_long = 1 << 0;
 pub const ButtonPressMask: c_long = 1 << 2;
 pub const ButtonReleaseMask: c_long = 1 << 3;
+pub const LeaveWindowMask: c_long = 1 << 5;
 pub const PointerMotionMask: c_long = 1 << 6;
 pub const ExposureMask: c_long = 1 << 15;
 pub const StructureNotifyMask: c_long = 1 << 17;
@@ -37,6 +38,7 @@ pub const KeyPress: c_int = 2;
 pub const ButtonPress: c_int = 4;
 pub const ButtonRelease: c_int = 5;
 pub const MotionNotify: c_int = 6;
+pub const LeaveNotify: c_int = 8;
 pub const Expose: c_int = 12;
 pub const ClientMessage: c_int = 33;
 
@@ -44,10 +46,18 @@ pub const ShiftMask: u32 = 1 << 0;
 pub const ControlMask: u32 = 1 << 2;
 pub const Mod1Mask: u32 = 1 << 3;
 
-pub const XK_Escape: KeySym = 0xFF1B;
+pub const XK_BackSpace: KeySym = 0xFF08;
 pub const XK_Tab: KeySym = 0xFF09;
+pub const XK_Return: KeySym = 0xFF0D;
+pub const XK_Escape: KeySym = 0xFF1B;
+pub const XK_Home: KeySym = 0xFF50;
+pub const XK_Left: KeySym = 0xFF51;
 pub const XK_Up: KeySym = 0xFF52;
+pub const XK_Right: KeySym = 0xFF53;
 pub const XK_Down: KeySym = 0xFF54;
+pub const XK_Page_Up: KeySym = 0xFF55;
+pub const XK_Page_Down: KeySym = 0xFF56;
+pub const XK_End: KeySym = 0xFF57;
 pub const XK_F5: KeySym = 0xFFC2;
 
 pub const XC_left_ptr: c_uint = 68;
@@ -121,6 +131,9 @@ pub fn ev_button(e: &XEvent) -> u32 {
 pub fn ev_client_data0(e: &XEvent) -> c_ulong {
     e.data[7]
 }
+pub fn ev_time(e: &XEvent) -> c_ulong {
+    e.data[7]
+}
 
 const RTLD_LAZY: c_int = 1;
 const XLIB: &[u8] = b"libX11.so.6\0";
@@ -171,6 +184,7 @@ const SYMBOLS: &[&[u8]] = &[
     b"XDefineCursor\0",       // 32
     b"XGrabPointer\0",        // 33
     b"XUngrabPointer\0",      // 34
+    b"XFreeCursor\0",         // 35
 ];
 
 const XL: usize = SYMBOLS.len();
@@ -277,6 +291,7 @@ xfn!(31, XCreateFontCursor(display: *mut Display, shape: c_uint) -> Cursor);
 xfn!(32, XDefineCursor(display: *mut Display, w: Window, cursor: Cursor) -> c_int);
 xfn!(33, XGrabPointer(display: *mut Display, grab_w: Window, owner: Bool, mask: c_uint, pmode: c_int, kmode: c_int, confine: Window, cursor: Cursor, time: c_ulong) -> c_int);
 xfn!(34, XUngrabPointer(display: *mut Display, time: c_ulong) -> c_int);
+xfn!(35, XFreeCursor(display: *mut Display, cursor: Cursor) -> c_int);
 
 pub fn set_client_message(e: &mut XEvent, window: Window, msg_type: Atom, data: &[c_long; 5]) {
     e.data[0] = ClientMessage as c_ulong;
@@ -293,4 +308,13 @@ pub unsafe fn malloc_buf(bytes: usize) -> *mut u8 {
         fn malloc(size: usize) -> *mut c_void;
     }
     unsafe { malloc(bytes).cast::<u8>() }
+}
+
+pub unsafe fn free_buf(ptr: *mut u8) {
+    unsafe extern "C" {
+        fn free(ptr: *mut c_void);
+    }
+    if !ptr.is_null() {
+        unsafe { free(ptr.cast::<c_void>()) };
+    }
 }

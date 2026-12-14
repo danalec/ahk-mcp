@@ -12,8 +12,9 @@ use core::ptr::NonNull;
 
 use ahk_mcp_monitor_core::placement::{self, Anchor, WorkRect};
 use ahk_mcp_monitor_core::raster::{SCALE_PERCENT, Surface, device_pixels, model_pixels};
+use ahk_mcp_monitor_core::theme::ThemeId;
 
-use crate::tray::{Tray, WM_TRAY, append_str};
+use crate::tray::{Tray, WM_TRAY, append_str, build_theme_menu};
 use crate::win::*;
 
 pub use crate::tray::TrayCmd;
@@ -54,10 +55,19 @@ pub enum ContextAction {
 pub enum Key {
     Up,
     Down,
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    Home,
+    End,
     Tab,
+    Enter,
+    Backspace,
     Escape,
     Refresh,
     CtrlC,
+    CtrlS,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -70,7 +80,9 @@ pub enum Event {
     Tick,
     Wake,
     MouseMove(i32, i32),
+    MouseLeave,
     MouseDown(i32, i32),
+    MouseDoubleClick(i32, i32),
     MouseRightDown(i32, i32),
     Wheel(i32),
     AltWheel(i32),
@@ -200,6 +212,7 @@ struct WindowState {
     closed: bool,
     layered: bool,
     hand_cursor: bool,
+    mouse_tracked: bool,
     arrow_cursor: HCURSOR,
     hand_hcursor: HCURSOR,
     layer: Option<Layer>,
@@ -239,6 +252,7 @@ impl FloatingWindow {
             closed: false,
             layered: true,
             hand_cursor: false,
+            mouse_tracked: false,
             arrow_cursor,
             hand_hcursor,
             layer: None,
@@ -494,10 +508,37 @@ impl FloatingWindow {
         }
     }
 
-    pub fn show_tray_menu(&self, compact: bool) -> Option<TrayCmd> {
+    pub fn show_tray_menu(&self, compact: bool, current_theme: ThemeId) -> Option<TrayCmd> {
         self.tray
             .as_ref()
-            .and_then(|t| t.show_menu(self.is_visible(), compact))
+            .and_then(|t| t.show_menu(self.is_visible(), compact, current_theme))
+    }
+
+    pub fn show_theme_menu(&self, current: ThemeId) -> Option<ThemeId> {
+        unsafe {
+            let menu = build_theme_menu(current);
+            if menu.is_null() {
+                return None;
+            }
+            let mut pt = POINT::default();
+            GetCursorPos(&mut pt);
+            SetForegroundWindow(self.hwnd);
+            let cmd = TrackPopupMenu(
+                menu,
+                TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                pt.x,
+                pt.y,
+                0,
+                self.hwnd,
+                core::ptr::null(),
+            );
+            DestroyMenu(menu);
+            if cmd >= 100 {
+                ThemeId::ALL.get((cmd - 100) as usize).copied()
+            } else {
+                None
+            }
+        }
     }
 
     pub fn show_server_context_menu(&self, is_lazy: bool) -> Option<ContextAction> {
@@ -808,7 +849,7 @@ fn register_class() -> Result<(), String> {
         let cursor = LoadCursorW(core::ptr::null_mut(), IDC_ARROW);
         let wc = WNDCLASSEXW {
             cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             lpfnWndProc: Some(wnd_proc),
             cbClsExtra: 0,
             cbWndExtra: 0,
@@ -915,11 +956,35 @@ unsafe extern "system" fn wnd_proc(
                     }
                     return 0;
                 }
+                if !st.mouse_tracked {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: core::mem::size_of::<TRACKMOUSEEVENT>() as DWORD,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    if TrackMouseEvent(&mut tme) != 0 {
+                        st.mouse_tracked = true;
+                    }
+                }
                 let px = (lparam as u16 as i16) as i32;
                 let py = ((lparam >> 16) as u16 as i16) as i32;
                 let mx = model_pixels(px, st.effective_scale);
                 let my = model_pixels(py, st.effective_scale);
                 st.events.push_back(Event::MouseMove(mx, my));
+                0
+            }
+            WM_MOUSELEAVE => {
+                st.mouse_tracked = false;
+                st.events.push_back(Event::MouseLeave);
+                0
+            }
+            WM_LBUTTONDBLCLK => {
+                let px = (lparam as u16 as i16) as i32;
+                let py = ((lparam >> 16) as u16 as i16) as i32;
+                let mx = model_pixels(px, st.effective_scale);
+                let my = model_pixels(py, st.effective_scale);
+                st.events.push_back(Event::MouseDoubleClick(mx, my));
                 0
             }
             WM_LBUTTONDOWN => {
@@ -964,6 +1029,7 @@ unsafe extern "system" fn wnd_proc(
                 let k = if ctrl_down {
                     match wparam {
                         VK_C => Some(Key::CtrlC),
+                        VK_S => Some(Key::CtrlS),
                         VK_OEM_PLUS | VK_ADD => Some(Key::ZoomIn),
                         VK_OEM_MINUS | VK_SUBTRACT => Some(Key::ZoomOut),
                         VK_0 | VK_NUMPAD0 => Some(Key::ZoomReset),
@@ -972,8 +1038,16 @@ unsafe extern "system" fn wnd_proc(
                 } else {
                     match wparam {
                         VK_ESCAPE => Some(Key::Escape),
+                        VK_RETURN => Some(Key::Enter),
+                        VK_BACK => Some(Key::Backspace),
                         VK_UP => Some(Key::Up),
                         VK_DOWN => Some(Key::Down),
+                        VK_LEFT => Some(Key::Left),
+                        VK_RIGHT => Some(Key::Right),
+                        VK_PRIOR => Some(Key::PageUp),
+                        VK_NEXT => Some(Key::PageDown),
+                        VK_HOME => Some(Key::Home),
+                        VK_END => Some(Key::End),
                         VK_TAB => Some(Key::Tab),
                         VK_F5 => Some(Key::Refresh),
                         _ => None,
@@ -1015,6 +1089,9 @@ unsafe extern "system" fn wnd_proc(
                     dev_h,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
+                if !matches!(st.events.back(), Some(Event::Tick)) {
+                    st.events.push_back(Event::Tick);
+                }
                 0
             }
             WM_CLOSE | WM_DESTROY => {

@@ -5,6 +5,8 @@
 use alloc::vec::Vec;
 use core::ffi::c_void;
 
+use ahk_mcp_monitor_core::theme::ThemeId;
+
 use crate::win::*;
 
 pub const WM_TRAY: UINT = WM_APP + 2;
@@ -16,6 +18,8 @@ pub enum TrayCmd {
     ToggleCompact,
     ProbeAll,
     SmokeParity,
+    SaveSnapshot,
+    SetTheme(ThemeId),
     Exit,
 }
 
@@ -79,7 +83,7 @@ impl Tray {
         }
     }
 
-    pub fn show_menu(&self, visible: bool, compact: bool) -> Option<TrayCmd> {
+    pub fn show_menu(&self, visible: bool, compact: bool, current_theme: ThemeId) -> Option<TrayCmd> {
         unsafe {
             let menu = CreatePopupMenu();
             if menu.is_null() {
@@ -92,6 +96,16 @@ impl Tray {
             AppendMenuW(menu, MF_SEPARATOR, 0, core::ptr::null());
             append_str(menu, 3, "Probe All MCPs");
             append_str(menu, 4, "Run Parity Smoke");
+            append_str(menu, 6, "Save Snapshot (BMP)");
+
+            let theme_sub = build_theme_menu(current_theme);
+            if !theme_sub.is_null() {
+                AppendMenuW(menu, MF_SEPARATOR, 0, core::ptr::null());
+                let mut label: Vec<u16> = "Theme".encode_utf16().collect();
+                label.push(0);
+                AppendMenuW(menu, MF_POPUP, theme_sub as usize, label.as_ptr());
+            }
+
             AppendMenuW(menu, MF_SEPARATOR, 0, core::ptr::null());
             append_str(menu, 5, "Exit");
 
@@ -114,9 +128,27 @@ impl Tray {
                 3 => Some(TrayCmd::ProbeAll),
                 4 => Some(TrayCmd::SmokeParity),
                 5 => Some(TrayCmd::Exit),
+                6 => Some(TrayCmd::SaveSnapshot),
+                id if id >= 100 => ThemeId::ALL.get((id - 100) as usize).copied().map(TrayCmd::SetTheme),
                 _ => None,
             }
         }
+    }
+}
+
+pub(crate) fn build_theme_menu(current: ThemeId) -> HMENU {
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return menu;
+        }
+        for (idx, &t) in ThemeId::ALL.iter().enumerate() {
+            let mut w: Vec<u16> = t.display_name().encode_utf16().collect();
+            w.push(0);
+            let flags = MF_STRING | if t == current { MF_CHECKED } else { 0 };
+            AppendMenuW(menu, flags, 100 + idx, w.as_ptr());
+        }
+        menu
     }
 }
 

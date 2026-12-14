@@ -17,10 +17,19 @@ use crate::x::*;
 pub enum Key {
     Up,
     Down,
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    Home,
+    End,
     Tab,
+    Enter,
+    Backspace,
     Escape,
     Refresh,
     CtrlC,
+    CtrlS,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -33,7 +42,9 @@ pub enum Event {
     Tick,
     Wake,
     MouseMove(i32, i32),
+    MouseLeave,
     MouseDown(i32, i32),
+    MouseDoubleClick(i32, i32),
     MouseRightDown(i32, i32),
     Wheel(i32),
     AltWheel(i32),
@@ -83,6 +94,8 @@ pub struct FloatingWindow {
     dragging: bool,
     drag_start_root: (i32, i32),
     win_pos: (i32, i32),
+    last_click_ms: core::ffi::c_ulong,
+    last_click_pos: (i32, i32),
     events: VecDeque<Event>,
     closed: bool,
 }
@@ -158,6 +171,7 @@ impl FloatingWindow {
                     | ButtonPressMask
                     | ButtonReleaseMask
                     | PointerMotionMask
+                    | LeaveWindowMask
                     | ExposureMask
                     | StructureNotifyMask,
             );
@@ -190,6 +204,8 @@ impl FloatingWindow {
                 dragging: false,
                 drag_start_root: (0, 0),
                 win_pos: (wx, wy),
+                last_click_ms: 0,
+                last_click_pos: (0, 0),
                 events: VecDeque::with_capacity(64),
                 closed: false,
             };
@@ -288,7 +304,7 @@ impl FloatingWindow {
         }
     }
 
-    pub fn present(&mut self, surface: &Surface) {
+    pub fn present(&mut self, surface: &Surface, bg_rgb: u32) {
         let w = surface.width as usize;
         let h = surface.height as usize;
         if w == 0 || h == 0 {
@@ -304,7 +320,7 @@ impl FloatingWindow {
                 return;
             }
             let slice = core::slice::from_raw_parts_mut(buf.cast::<u32>(), w * h);
-            surface.composite_opaque(slice, 0x000D_0F13);
+            surface.composite_opaque(slice, bg_rgb);
             let img = XCreateImage(
                 self.dpy,
                 visual,
@@ -317,7 +333,9 @@ impl FloatingWindow {
                 32,
                 (w * 4) as c_int,
             );
-            if !img.is_null() {
+            if img.is_null() {
+                free_buf(buf);
+            } else {
                 XPutImage(self.dpy, self.win, self.gc, img, 0, 0, 0, 0, w as u32, h as u32);
                 XDestroyImage(img);
                 XFlush(self.dpy);
@@ -400,6 +418,9 @@ impl FloatingWindow {
                             self.events.push_back(Event::MouseMove(mx, my));
                         }
                     }
+                    LeaveNotify => {
+                        self.events.push_back(Event::MouseLeave);
+                    }
                     ButtonPress => {
                         let btn = ev_button(&ev);
                         let mx = model_pixels(ev_x(&ev), self.zoom_percent);
@@ -407,7 +428,23 @@ impl FloatingWindow {
                         self.drag_start_root = (ev_x_root(&ev), ev_y_root(&ev));
                         let alt = (ev_state(&ev) & Mod1Mask) != 0;
                         match btn {
-                            1 => self.events.push_back(Event::MouseDown(mx, my)),
+                            1 => {
+                                let now = ev_time(&ev);
+                                let dx = (mx - self.last_click_pos.0).abs();
+                                let dy = (my - self.last_click_pos.1).abs();
+                                if self.last_click_ms != 0
+                                    && now.wrapping_sub(self.last_click_ms) <= 400
+                                    && dx <= 6
+                                    && dy <= 6
+                                {
+                                    self.last_click_ms = 0;
+                                    self.events.push_back(Event::MouseDoubleClick(mx, my));
+                                } else {
+                                    self.last_click_ms = now;
+                                    self.last_click_pos = (mx, my);
+                                    self.events.push_back(Event::MouseDown(mx, my));
+                                }
+                            }
                             3 => self.events.push_back(Event::MouseRightDown(mx, my)),
                             4 => self.events.push_back(if alt {
                                 Event::AltWheel(1)
@@ -435,6 +472,7 @@ impl FloatingWindow {
                         let key = if ctrl {
                             match sym as u32 {
                                 0x63 | 0x43 => Key::CtrlC,
+                                0x73 | 0x53 => Key::CtrlS,
                                 0x2B | 0x3D => Key::ZoomIn,
                                 0x2D => Key::ZoomOut,
                                 0x30 => Key::ZoomReset,
@@ -443,8 +481,16 @@ impl FloatingWindow {
                         } else {
                             match sym {
                                 XK_Escape => Key::Escape,
+                                XK_Return => Key::Enter,
+                                XK_BackSpace => Key::Backspace,
                                 XK_Up => Key::Up,
                                 XK_Down => Key::Down,
+                                XK_Left => Key::Left,
+                                XK_Right => Key::Right,
+                                XK_Page_Up => Key::PageUp,
+                                XK_Page_Down => Key::PageDown,
+                                XK_Home => Key::Home,
+                                XK_End => Key::End,
                                 XK_Tab => Key::Tab,
                                 XK_F5 => Key::Refresh,
                                 _ => {
@@ -486,6 +532,12 @@ impl Drop for FloatingWindow {
             }
             if self.wake_w >= 0 {
                 close(self.wake_w);
+            }
+            if self.arrow_cursor != 0 {
+                XFreeCursor(self.dpy, self.arrow_cursor);
+            }
+            if self.hand_cursor != 0 {
+                XFreeCursor(self.dpy, self.hand_cursor);
             }
             if !self.gc.is_null() {
                 XFreeGC(self.dpy, self.gc);

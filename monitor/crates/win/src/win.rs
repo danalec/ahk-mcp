@@ -204,6 +204,7 @@ pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 pub const WS_EX_LAYERED: u32 = 0x0008_0000;
 pub const CS_VREDRAW: u32 = 0x0001;
 pub const CS_HREDRAW: u32 = 0x0002;
+pub const CS_DBLCLKS: u32 = 0x0008;
 
 pub const GWLP_USERDATA: i32 = -21;
 pub const GWL_EXSTYLE: i32 = -20;
@@ -237,6 +238,16 @@ pub const SM_YVIRTUALSCREEN: i32 = 77;
 pub const SM_CXVIRTUALSCREEN: i32 = 78;
 pub const SM_CYVIRTUALSCREEN: i32 = 79;
 
+#[repr(C)]
+pub struct TRACKMOUSEEVENT {
+    pub cbSize: DWORD,
+    pub dwFlags: DWORD,
+    pub hwndTrack: HWND,
+    pub dwHoverTime: DWORD,
+}
+
+pub const TME_LEAVE: DWORD = 0x0000_0002;
+
 pub const WM_DESTROY: UINT = 0x0002;
 pub const WM_CLOSE: UINT = 0x0010;
 pub const WM_PAINT: UINT = 0x000F;
@@ -248,21 +259,32 @@ pub const WM_TIMER: UINT = 0x0113;
 pub const WM_MOUSEMOVE: UINT = 0x0200;
 pub const WM_LBUTTONDOWN: UINT = 0x0201;
 pub const WM_LBUTTONUP: UINT = 0x0202;
+pub const WM_LBUTTONDBLCLK: UINT = 0x0203;
 pub const WM_RBUTTONDOWN: UINT = 0x0204;
 pub const WM_RBUTTONUP: UINT = 0x0205;
 pub const WM_MOUSEWHEEL: UINT = 0x020A;
+pub const WM_MOUSELEAVE: UINT = 0x02A3;
 pub const WM_CAPTURECHANGED: UINT = 0x0215;
 pub const WM_DPICHANGED: UINT = 0x02E0;
 pub const WM_HOTKEY: UINT = 0x0312;
 pub const WM_APP: UINT = 0x8000;
 
+pub const VK_BACK: usize = 0x08;
 pub const VK_TAB: usize = 0x09;
+pub const VK_RETURN: usize = 0x0D;
 pub const VK_CONTROL: i32 = 0x11;
 pub const VK_MENU: i32 = 0x12;
 pub const VK_ESCAPE: usize = 0x1B;
+pub const VK_PRIOR: usize = 0x21;
+pub const VK_NEXT: usize = 0x22;
+pub const VK_END: usize = 0x23;
+pub const VK_HOME: usize = 0x24;
+pub const VK_LEFT: usize = 0x25;
 pub const VK_UP: usize = 0x26;
+pub const VK_RIGHT: usize = 0x27;
 pub const VK_DOWN: usize = 0x28;
 pub const VK_C: usize = 0x43;
+pub const VK_S: usize = 0x53;
 pub const VK_F5: usize = 0x74;
 pub const VK_OEM_PLUS: usize = 0xBB;
 pub const VK_OEM_MINUS: usize = 0xBD;
@@ -283,6 +305,8 @@ pub const NIF_ICON: UINT = 0x0000_0002;
 pub const NIF_TIP: UINT = 0x0000_0004;
 
 pub const MF_STRING: UINT = 0x0000_0000;
+pub const MF_CHECKED: UINT = 0x0000_0008;
+pub const MF_POPUP: UINT = 0x0000_0010;
 pub const MF_SEPARATOR: UINT = 0x0000_0800;
 pub const TPM_RIGHTBUTTON: UINT = 0x0002;
 pub const TPM_RETURNCMD: UINT = 0x0100;
@@ -339,6 +363,7 @@ unsafe extern "system" {
     pub fn SetCursor(hCursor: HCURSOR) -> HCURSOR;
     pub fn SetCapture(hWnd: HWND) -> HWND;
     pub fn ReleaseCapture() -> BOOL;
+    pub fn TrackMouseEvent(lpEventTrack: *mut TRACKMOUSEEVENT) -> BOOL;
     pub fn GetCursorPos(lpPoint: *mut POINT) -> BOOL;
     pub fn GetWindowRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
     pub fn GetSystemMetrics(nIndex: i32) -> i32;

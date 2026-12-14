@@ -219,6 +219,16 @@ fn dump_surface_bmp(state: &AppState, path: &Path) -> Result<(), String> {
     fs::write(path, bytes).map_err(|e| format!("failed to write BMP {}: {e}", path.display()))
 }
 
+fn save_gui_snapshot(state: &AppState) -> Result<PathBuf, String> {
+    let base_dir = env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(env::temp_dir);
+    let out = base_dir.join("ahk-mcp-patchbay.bmp");
+    dump_surface_bmp(state, &out)?;
+    Ok(out)
+}
+
 fn toggle_selected_tools(state: &mut AppState) {
     state.inspector_tools_mode = !state.inspector_tools_mode;
     state.inspector_tool_page = 0;
@@ -837,6 +847,51 @@ fn run_windows_gui(
                         need_redraw = true;
                     }
                 }
+                Event::MouseLeave => {
+                    win.set_cursor_hand(false);
+                    if state.hovered_hit.is_some()
+                        || state.hovered_node.is_some()
+                        || state.hover_pos.is_some()
+                    {
+                        state.hovered_hit = None;
+                        state.hovered_node = None;
+                        state.hover_pos = None;
+                        need_redraw = true;
+                    }
+                }
+                Event::MouseDoubleClick(mx, my) => match hit_test(&state, mx, my) {
+                    Some(HitTarget::DragBar) => {
+                        state.toggle_compact();
+                        let (cw, ch) = state.canvas_model_size();
+                        win.resize_model(cw, ch, state.zoom_percent);
+                        save_settings(&state, &win);
+                        need_redraw = true;
+                    }
+                    Some(HitTarget::Node(node_idx) | HitTarget::NodeProbe(node_idx)) => {
+                        if let Some(sidx) = state.nodes.get(node_idx).and_then(|n| n.server_idx) {
+                            state.selected_node = Some(node_idx);
+                            state.mark_single_probing(sidx);
+                            let spec = state.config.servers[sidx].clone();
+                            prober::spawn_probe_batch_gen(
+                                probe_gen,
+                                vec![spec],
+                                tx_probe.clone(),
+                                wake_hwnd,
+                                post_wake,
+                            );
+                            need_tray_sync = true;
+                            need_redraw = true;
+                        } else if matches!(
+                            state.nodes.get(node_idx).map(|n| n.kind),
+                            Some(NodeKind::HostBus | NodeKind::OracleBank)
+                        ) {
+                            start_smoke(&mut state);
+                            need_tray_sync = true;
+                            need_redraw = true;
+                        }
+                    }
+                    _ => {}
+                }
                 Event::MouseDown(mx, my) => {
                     if let Some(target) = hit_test(&state, mx, my) {
                         match target {
@@ -945,9 +1000,15 @@ fn run_windows_gui(
                 }
                 Event::MouseRightDown(mx, my) => match hit_test(&state, mx, my) {
                     Some(HitTarget::ThemeBtn) => {
-                        state.cycle_theme_prev();
-                        save_settings(&state, &win);
-                        need_redraw = true;
+                        if let Some(chosen) = win.show_theme_menu(state.theme) {
+                            state.theme = chosen;
+                            state.show_toast(format!(
+                                "THEME: {}",
+                                chosen.display_name().to_ascii_uppercase()
+                            ));
+                            save_settings(&state, &win);
+                            need_redraw = true;
+                        }
                     }
                     Some(HitTarget::Node(node_idx) | HitTarget::NodeProbe(node_idx)) => {
                         if let Some(sidx) = state.nodes.get(node_idx).and_then(|n| n.server_idx) {
@@ -1006,7 +1067,7 @@ fn run_windows_gui(
                     }
                 }
                 Event::TrayMenu => {
-                    if let Some(cmd) = win.show_tray_menu(state.compact_mode) {
+                    if let Some(cmd) = win.show_tray_menu(state.compact_mode, state.theme) {
                         match cmd {
                             TrayCmd::ToggleVisible => {
                                 win.set_visible(!win.is_visible());
@@ -1031,6 +1092,22 @@ fn run_windows_gui(
                             TrayCmd::SmokeParity => {
                                 start_smoke(&mut state);
                                 need_tray_sync = true;
+                                need_redraw = true;
+                            }
+                            TrayCmd::SaveSnapshot => {
+                                match save_gui_snapshot(&state) {
+                                    Ok(_) => state.show_toast("SAVED SNAPSHOT BMP"),
+                                    Err(_) => state.show_toast("SNAPSHOT FAILED"),
+                                }
+                                need_redraw = true;
+                            }
+                            TrayCmd::SetTheme(t) => {
+                                state.theme = t;
+                                state.show_toast(format!(
+                                    "THEME: {}",
+                                    t.display_name().to_ascii_uppercase()
+                                ));
+                                save_settings(&state, &win);
                                 need_redraw = true;
                             }
                             TrayCmd::Exit => should_quit = true,
@@ -1119,6 +1196,13 @@ fn run_windows_gui(
                             state.show_toast("COPIED DIAGNOSTICS");
                             need_redraw = true;
                         }
+                    }
+                    Key::CtrlS => {
+                        match save_gui_snapshot(&state) {
+                            Ok(_) => state.show_toast("SAVED SNAPSHOT BMP"),
+                            Err(_) => state.show_toast("SNAPSHOT FAILED"),
+                        }
+                        need_redraw = true;
                     }
                     Key::ZoomIn => {
                         state.step_zoom(1);
@@ -1317,7 +1401,7 @@ fn run_x11_gui(
     let (dw, dh) = win.device_size();
     let mut surface = Surface::new(dw, dh, win.scale());
     render_frame(&mut surface, &state, tick);
-    win.present(&surface);
+    win.present(&surface, palette(state.theme).well_bg & 0x00FF_FFFF);
     win.show();
 
     let mut pending = Vec::new();
@@ -1404,6 +1488,49 @@ fn run_x11_gui(
                         state.hover_pos = Some((mx, my));
                         need_redraw = true;
                     }
+                }
+                Event::MouseLeave => {
+                    win.set_cursor_hand(false);
+                    if state.hovered_hit.is_some()
+                        || state.hovered_node.is_some()
+                        || state.hover_pos.is_some()
+                    {
+                        state.hovered_hit = None;
+                        state.hovered_node = None;
+                        state.hover_pos = None;
+                        need_redraw = true;
+                    }
+                }
+                Event::MouseDoubleClick(mx, my) => match hit_test(&state, mx, my) {
+                    Some(HitTarget::DragBar) => {
+                        state.toggle_compact();
+                        let (cw, ch) = state.canvas_model_size();
+                        win.resize_model(cw, ch, state.zoom_percent);
+                        save_settings(&state);
+                        need_redraw = true;
+                    }
+                    Some(HitTarget::Node(node_idx) | HitTarget::NodeProbe(node_idx)) => {
+                        if let Some(sidx) = state.nodes.get(node_idx).and_then(|n| n.server_idx) {
+                            state.selected_node = Some(node_idx);
+                            state.mark_single_probing(sidx);
+                            let spec = state.config.servers[sidx].clone();
+                            prober::spawn_probe_batch_gen(
+                                probe_gen,
+                                vec![spec],
+                                tx_probe.clone(),
+                                wake_fd,
+                                post_wake,
+                            );
+                            need_redraw = true;
+                        } else if matches!(
+                            state.nodes.get(node_idx).map(|n| n.kind),
+                            Some(NodeKind::HostBus | NodeKind::OracleBank)
+                        ) {
+                            start_smoke(&mut state);
+                            need_redraw = true;
+                        }
+                    }
+                    _ => {}
                 }
                 Event::MouseDown(mx, my) => {
                     if let Some(target) = hit_test(&state, mx, my) {
@@ -1597,6 +1724,13 @@ fn run_x11_gui(
                             need_redraw = true;
                         }
                     }
+                    Key::CtrlS => {
+                        match save_gui_snapshot(&state) {
+                            Ok(_) => state.show_toast("SAVED SNAPSHOT BMP"),
+                            Err(_) => state.show_toast("SNAPSHOT FAILED"),
+                        }
+                        need_redraw = true;
+                    }
                     Key::ZoomIn => {
                         state.step_zoom(1);
                         let (cw, ch) = state.canvas_model_size();
@@ -1664,7 +1798,7 @@ fn run_x11_gui(
                 surface.resize(ndw, ndh, nscale);
             }
             render_frame(&mut surface, &state, tick);
-            win.present(&surface);
+            win.present(&surface, palette(state.theme).well_bg & 0x00FF_FFFF);
         }
     }
 

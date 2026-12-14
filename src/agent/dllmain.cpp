@@ -478,7 +478,8 @@ json::Value HandleCommand(const json::Value &req)
         std::string var_name = req.find("var") ? req.find("var")->AsString() : std::string();
         int sz = req.find("size") ? (int)req.find("size")->AsInt64(0) : 0;
         std::string mode = req.find("mode") ? req.find("mode")->AsString() : "write";
-        json::Value data = veh_guard::SetWatchpoint(g_layout, addr, var_name, sz, mode);
+        bool pause_on_hit = req.find("pauseOnHit") ? req.find("pauseOnHit")->AsBool(false) : false;
+        json::Value data = veh_guard::SetWatchpoint(g_layout, addr, var_name, sz, mode, pause_on_hit);
         data.Set("type", json::Value::String("reply"));
         if (const json::Value *id_v = req.find("id"))
             data.Set("id", *id_v);

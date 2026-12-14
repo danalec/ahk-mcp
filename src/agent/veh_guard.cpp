@@ -41,11 +41,27 @@ struct CrashSnapshot {
 CrashSnapshot g_crash_snap{};
 HANDLE g_crash_trigger_ev = nullptr;
 HANDLE g_crash_done_ev = nullptr;
+HANDLE g_wp_trigger_ev = nullptr;
 HANDLE g_crash_thread = nullptr;
 std::atomic<bool> g_crash_stop{false};
 
+struct WatchNotifItem {
+    int slot = 0;
+    bool pause = false;
+    uint32_t line = 0;
+    uint64_t old_val = 0;
+    uint64_t new_val = 0;
+    char var[96]{};
+    char message[256]{};
+};
+
+std::mutex g_wp_notif_mu;
+WatchNotifItem g_wp_notif_ring[16];
+size_t g_wp_notif_count = 0;
+
 struct WatchSlot {
     bool active = false;
+    bool pause_on_hit = false;
     DWORD thread_id = 0;
     uintptr_t address = 0;
     int size = 4;
@@ -220,6 +236,22 @@ bool HandleSingleStep(PEXCEPTION_POINTERS ep)
                          (unsigned long long)old_val, (unsigned long long)new_val);
             }
             tracer::RecordExternalEvent(tracer::EventKind::Watchpoint, fi, ln, dp, (uint32_t)slot, msg);
+            if (g_wp_trigger_ev)
+            {
+                std::lock_guard<std::mutex> nlk(g_wp_notif_mu);
+                if (g_wp_notif_count < 16)
+                {
+                    WatchNotifItem &wi = g_wp_notif_ring[g_wp_notif_count++];
+                    wi.slot = slot;
+                    wi.pause = g_slots[slot].pause_on_hit;
+                    wi.line = ln;
+                    wi.old_val = old_val;
+                    wi.new_val = new_val;
+                    snprintf(wi.var, sizeof(wi.var), "%s", g_slots[slot].var_name.c_str());
+                    snprintf(wi.message, sizeof(wi.message), "%s", msg);
+                }
+                SetEvent(g_wp_trigger_ev);
+            }
             if (g_slots[slot].mode == "exec")
                 ep->ContextRecord->EFlags |= 0x10000u; // RF
         }
@@ -238,8 +270,43 @@ DWORD WINAPI CrashReporterThread(LPVOID)
     {
         if (!g_crash_trigger_ev)
             break;
-        WaitForSingleObject(g_crash_trigger_ev, INFINITE);
+        HANDLE evs[2] = {g_crash_trigger_ev, g_wp_trigger_ev};
+        DWORD n_evs = g_wp_trigger_ev ? 2 : 1;
+        DWORD wait_res = WaitForMultipleObjects(n_evs, evs, FALSE, INFINITE);
         if (g_crash_stop.load(std::memory_order_acquire))
+            break;
+
+        if (wait_res == WAIT_OBJECT_0 + 1)
+        {
+            WatchNotifItem local_items[16];
+            size_t count = 0;
+            {
+                std::lock_guard<std::mutex> nlk(g_wp_notif_mu);
+                count = g_wp_notif_count;
+                for (size_t i = 0; i < count; ++i)
+                    local_items[i] = g_wp_notif_ring[i];
+                g_wp_notif_count = 0;
+            }
+            for (size_t i = 0; i < count; ++i)
+            {
+                const WatchNotifItem &wi = local_items[i];
+                json::Value rep = json::Value::Object();
+                rep.Set("type", json::Value::String("event"));
+                rep.Set("event", json::Value::String("watchpoint"));
+                rep.Set("slot", json::Value::Int(wi.slot));
+                rep.Set("pause", json::Value::Bool(wi.pause));
+                rep.Set("line", json::Value::Int((int64_t)wi.line));
+                rep.Set("oldValue", json::Value::Int((int64_t)wi.old_val));
+                rep.Set("newValue", json::Value::Int((int64_t)wi.new_val));
+                if (wi.var[0])
+                    rep.Set("var", json::Value::String(wi.var));
+                rep.Set("message", json::Value::String(wi.message));
+                if (g_crash_cb)
+                    g_crash_cb(rep, g_crash_ctx);
+            }
+            continue;
+        }
+        if (wait_res != WAIT_OBJECT_0)
             break;
 
         const CrashSnapshot &s = g_crash_snap;
@@ -516,6 +583,8 @@ bool Initialize(const discovery::TargetLayout &layout, CrashCallback cb, void *c
         g_crash_trigger_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_crash_done_ev)
         g_crash_done_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!g_wp_trigger_ev)
+        g_wp_trigger_ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!g_crash_thread && g_crash_trigger_ev)
         g_crash_thread = CreateThread(nullptr, 0, CrashReporterThread, nullptr, 0, nullptr);
     if (!g_veh_handle)
@@ -560,13 +629,19 @@ void Shutdown()
         CloseHandle(g_crash_done_ev);
         g_crash_done_ev = nullptr;
     }
+    if (g_wp_trigger_ev)
+    {
+        CloseHandle(g_wp_trigger_ev);
+        g_wp_trigger_ev = nullptr;
+    }
     g_crash_cb = nullptr;
     g_crash_ctx = nullptr;
 }
 
 json::Value SetWatchpoint(const discovery::TargetLayout &layout,
                           uint64_t address, const std::string &var_name,
-                          int size_in, const std::string &mode_in)
+                          int size_in, const std::string &mode_in,
+                          bool pause_on_hit)
 {
     json::Value out = json::Value::Object();
     uintptr_t addr = (uintptr_t)address;
@@ -628,6 +703,7 @@ json::Value SetWatchpoint(const discovery::TargetLayout &layout,
 
     WatchSlot ws;
     ws.active = true;
+    ws.pause_on_hit = pause_on_hit;
     ws.thread_id = tid;
     ws.address = addr;
     ws.size = sz;
@@ -650,6 +726,7 @@ json::Value SetWatchpoint(const discovery::TargetLayout &layout,
     out.Set("size", json::Value::Int(sz));
     out.Set("mode", json::Value::String(mode));
     out.Set("tid", json::Value::Int((int64_t)tid));
+    out.Set("pauseOnHit", json::Value::Bool(pause_on_hit));
     if (!var_name.empty())
         out.Set("var", json::Value::String(var_name));
     return out;

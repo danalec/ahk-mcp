@@ -22,7 +22,8 @@ void Shutdown();
 // `size`: 1 | 2 | 4 | 8 (defaults to pointer size on var, 4/8 on addr)
 json::Value SetWatchpoint(const discovery::TargetLayout &layout,
                           uint64_t address, const std::string &var_name,
-                          int size, const std::string &mode);
+                          int size, const std::string &mode,
+                          bool pause_on_hit = false);
 
 json::Value RemoveWatchpoint(int slot);
 

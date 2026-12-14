@@ -312,6 +312,7 @@ json::Value ToolRegistry::AllToolsList() const
         props.Set("address", Prop("string", "Optional raw hex/integer memory address to watch instead of variable name"));
         props.Set("size", Prop("integer", "Watch width in bytes: 1, 2, 4, or 8 (x64)"));
         props.Set("mode", Prop("string", "Trigger mode: write (default) | readwrite | exec"));
+        props.Set("pause_on_hit", Prop("boolean", "Pause DBGp automatically when the hardware watchpoint triggers (default false)"));
         list.Push(MakeTool("watchpoint_set", "Set a zero-overhead CPU hardware watchpoint (DR0..DR3) logging memory writes in the ring trace.", std::move(props), {"session_id"}));
     }
     {

@@ -9,6 +9,7 @@
 #include "../common/json.h"
 #include "artifact_store.h"
 #include "dag.h"
+#include "dap_server.h"
 #include "ghydra_client.h"
 #include "router.h"
 #include "rust_ahk_client.h"
@@ -190,6 +191,27 @@ json::Value UpstreamSpecFromCli(const std::string &value)
     return spec;
 }
 
+bool ParseHostPortArg(const std::string &spec, std::string &out_host, uint16_t &out_port)
+{
+    std::string s = TrimAscii(spec);
+    if (s.empty())
+        return false;
+    size_t col = s.rfind(':');
+    if (col != std::string::npos)
+    {
+        out_host = TrimAscii(s.substr(0, col));
+        int p = atoi(TrimAscii(s.substr(col + 1)).c_str());
+        if (p < 0 || p > 65535) return false;
+        out_port = (uint16_t)p;
+        return true;
+    }
+    out_host = "127.0.0.1";
+    int p = atoi(s.c_str());
+    if (p < 0 || p > 65535) return false;
+    out_port = (uint16_t)p;
+    return true;
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t **argv)
@@ -206,10 +228,27 @@ int wmain(int argc, wchar_t **argv)
     size_t cli_max_inline = 0;
     bool has_cli_max_artifact = false;
     size_t cli_max_artifact = 0;
+    bool dap_stdio = false;
+    bool has_dap_tcp = false;
+    std::string dap_tcp_spec = "127.0.0.1:4711";
     std::wstring cli_artifacts_dir;
-    for (int i = 1; i + 1 < argc; ++i)
+    for (int i = 1; i < argc; ++i)
     {
         std::wstring a = argv[i];
+        if (a == L"--dap")
+        {
+            dap_stdio = true;
+            continue;
+        }
+        if (a == L"--dap-tcp")
+        {
+            has_dap_tcp = true;
+            if (i + 1 < argc && argv[i + 1][0] != L'-')
+                dap_tcp_spec = enc::WideToUtf8(argv[++i]);
+            continue;
+        }
+        if (i + 1 >= argc)
+            continue;
         if (a == L"--profiles-dir")
             profiles_dir = argv[++i];
         else if (a == L"--config")
@@ -381,9 +420,10 @@ int wmain(int argc, wchar_t **argv)
         }
         else if ((a == L"--profiles-dir" || a == L"--config" || a == L"--hash" || a == L"--upstream" ||
                   a == L"--tool-profile" || a == L"--max-inline-bytes" || a == L"--max-artifact-bytes" ||
-                  a == L"--artifacts-dir") && i + 1 < argc)
+                  a == L"--artifacts-dir" || a == L"--dap-tcp") && i + 1 < argc)
         {
-            ++i;
+            if (a != L"--dap-tcp" || argv[i + 1][0] != L'-')
+                ++i;
         }
         else if (a == L"--ghydra-url" && i + 1 < argc)
         {
@@ -561,6 +601,27 @@ int wmain(int argc, wchar_t **argv)
         for (const auto &w : warns)
             upstreams.AddWarning(w);
     }
+    hub::DapServer dap_server(sessions, registry);
+    if (dap_stdio)
+    {
+        return dap_server.RunStdio();
+    }
+    if (has_dap_tcp)
+    {
+        std::string host = "127.0.0.1";
+        uint16_t port = 4711;
+        if (ParseHostPortArg(dap_tcp_spec, host, port))
+        {
+            std::string derr;
+            if (!dap_server.StartTcpServer(host, port, derr))
+                router.AddWarning("dap-tcp: " + derr);
+        }
+        else
+        {
+            router.AddWarning("invalid --dap-tcp host:port: " + dap_tcp_spec);
+        }
+    }
+
     upstreams.SetToolsChangedNotifier([&client_ready] {
         if (client_ready.load())
             WriteLineStdout("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}");
@@ -723,6 +784,7 @@ int wmain(int argc, wchar_t **argv)
         WriteLineStdout("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":" + result_json + "}");
     }
 
+    dap_server.StopTcpServer();
     upstreams.StopAll();
     return 0;
 }

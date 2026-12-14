@@ -282,8 +282,7 @@ bool TryParseVar(BYTE *v, ParsedVar &out)
         if (tracer::SafeReadBytes(v + type_off, &vtype, 1) && vtype == 0)
         {
             BYTE *alias = nullptr;
-            size_t alias_off = (sizeof(void *) == 8) ? 0x10u : 0x0Cu;
-            if (!tracer::SafeReadBytes(v + alias_off, &alias, sizeof(alias)) || !alias)
+            if (!tracer::SafeReadBytes(v, &alias, sizeof(alias)) || !alias || alias == v)
                 break;
             v = alias;
         }
@@ -406,11 +405,17 @@ void CollectScriptVars(const discovery::TargetLayout &layout, std::vector<Parsed
             continue;
         if (count <= 0 || count > 10000)
             continue;
-        BYTE *first_v = nullptr;
-        if (!tracer::SafeReadBytes(items, &first_v, sizeof(first_v)) || !first_v)
-            continue;
-        ParsedVar probe;
-        if (!TryParseVar(first_v, probe))
+        bool list_ok = false;
+        for (int p = 0; p < count && p < 8 && !list_ok; ++p)
+        {
+            BYTE *probe_v = nullptr;
+            if (!tracer::SafeReadBytes(items + p, &probe_v, sizeof(probe_v)) || !probe_v)
+                continue;
+            ParsedVar probe;
+            if (TryParseVar(probe_v, probe))
+                list_ok = true;
+        }
+        if (!list_ok)
             continue;
         for (int idx = 0; idx < count && idx < 1024; ++idx)
         {

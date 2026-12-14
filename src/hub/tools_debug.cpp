@@ -915,6 +915,7 @@ json::Value ToolRegistry::ToolWatchpointSet(const json::Value &args)
     if (const json::Value *v = args.find("address")) cmd.Set("address", *v);
     if (const json::Value *v = args.find("size")) cmd.Set("size", *v);
     if (const json::Value *v = args.find("mode")) cmd.Set("mode", *v);
+    if (const json::Value *v = args.find("pause_on_hit")) cmd.Set("pauseOnHit", *v);
 
     json::Value reply;
     if (!s->PayloadRpc(cmd, reply, 5000))

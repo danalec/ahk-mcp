@@ -26,6 +26,9 @@ SUITES = [
     ("Gate 15: Oracle Downloader, Zip Safety & Auto-Discovery", "test_fetch_oracles.py"),
     ("Gate 16: KeyHistory Debugger, Hook Virtualization & KeyManager", "test_key_history.py"),
     ("Gate 17: Rust Monitor Workspace Tests", ["cargo", "test", "--manifest-path", os.path.join(ROOT, "monitor", "Cargo.toml"), "--workspace"]),
+    ("Gate 18: Time-Travel Timeline, Process Picker & HTML/Speedscope Export", "test_timeline_export.py"),
+    ("Gate 19: Native Debug Adapter Protocol (DAP stdio & TCP Co-Debug)", "test_dap.py"),
+    ("Gate 20: Embedded Live Inspector Web UI, SSE & Co-Debug", "test_web_ui.py"),
 ]
 
 

@@ -102,8 +102,16 @@ void SendHttpResponse(SOCKET s, int code, const char *reason, const char *conten
         oss << extra_hdrs;
     oss << "\r\n";
     std::string hdr = oss.str();
-    if (SendAllSocket(s, hdr) && !body.empty())
+    if (body.size() <= 65536)
+    {
+        hdr.reserve(hdr.size() + body.size());
+        hdr.append(body);
+        SendAllSocket(s, hdr);
+    }
+    else if (SendAllSocket(s, hdr) && !body.empty())
+    {
         SendAllSocket(s, body);
+    }
 }
 
 void SendJsonResponse(SOCKET s, int code, const char *reason, const json::Value &obj)
@@ -390,6 +398,12 @@ void WebUiServer::AcceptLoop()
         if (cs == INVALID_SOCKET)
             continue;
 
+        int one = 1;
+        setsockopt(cs, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
+        DWORD io_timeout_ms = 15000;
+        setsockopt(cs, SOL_SOCKET, SO_RCVTIMEO, (const char *)&io_timeout_ms, sizeof(io_timeout_ms));
+        setsockopt(cs, SOL_SOCKET, SO_SNDTIMEO, (const char *)&io_timeout_ms, sizeof(io_timeout_ms));
+
         auto hc = std::make_shared<HttpClient>();
         hc->sock.store(cs);
         {
@@ -407,18 +421,30 @@ void WebUiServer::AcceptLoop()
                 }
             }
             clients_.push_back(hc);
+            hc->th = std::thread([this, hc]() {
+                HandleClient(hc);
+                SOCKET s = hc->sock.exchange(INVALID_SOCKET);
+                if (s != INVALID_SOCKET)
+                {
+                    shutdown(s, SD_SEND);
+                    if (!stop_.load())
+                    {
+                        fd_set rfds;
+                        FD_ZERO(&rfds);
+                        FD_SET(s, &rfds);
+                        timeval tv{};
+                        tv.tv_usec = 100000;
+                        if (select(0, &rfds, nullptr, nullptr, &tv) > 0)
+                        {
+                            char drain[256];
+                            recv(s, drain, sizeof(drain), 0);
+                        }
+                    }
+                    closesocket(s);
+                }
+                hc->done.store(true);
+            });
         }
-
-        hc->th = std::thread([this, hc]() {
-            HandleClient(hc);
-            SOCKET s = hc->sock.exchange(INVALID_SOCKET);
-            if (s != INVALID_SOCKET)
-            {
-                shutdown(s, SD_BOTH);
-                closesocket(s);
-            }
-            hc->done.store(true);
-        });
     }
 }
 
@@ -625,19 +651,21 @@ void WebUiServer::HandleClient(const std::shared_ptr<HttpClient> &client)
                    "data: " + json::Dump(payload) + "\n\n";
         };
 
-        uint64_t last_sent_seq = since_seq;
+        std::atomic<uint64_t> last_sent_seq{since_seq};
         for (const auto &ev : sessions_.RecentEvents(since_seq, 100))
         {
             if (!SendAllSocket(s, format_sse(ev)))
                 return;
-            last_sent_seq = std::max(last_sent_seq, ev.seq);
+            uint64_t prev = last_sent_seq.load();
+            if (ev.seq > prev)
+                last_sent_seq.store(ev.seq);
         }
 
         std::mutex qmu;
         std::condition_variable qcv;
         std::deque<SessionEvent> queue;
         uint64_t lid = sessions_.AddEventListener([&](const SessionEvent &ev) {
-            if (ev.seq <= last_sent_seq)
+            if (ev.seq <= last_sent_seq.load())
                 return;
             {
                 std::lock_guard<std::mutex> lock(qmu);
@@ -675,7 +703,9 @@ void WebUiServer::HandleClient(const std::shared_ptr<HttpClient> &client)
             bool ok = true;
             for (const auto &ev : batch)
             {
-                last_sent_seq = std::max(last_sent_seq, ev.seq);
+                uint64_t prev = last_sent_seq.load();
+                if (ev.seq > prev)
+                    last_sent_seq.store(ev.seq);
                 if (!SendAllSocket(s, format_sse(ev)))
                 {
                     ok = false;

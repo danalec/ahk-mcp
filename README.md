@@ -10,10 +10,11 @@ An in-memory MCP debugger, flight recorder, profiler, hardware watchpoint, key-h
 
 ## Highlights
 
+- **Human Debugger, Native DAP & Live Inspector (`--dap`, `--ui`, `--co-debug`)**: Speak native Debug Adapter Protocol (`Content-Length` stdio/TCP) for VS Code / Antigravity / Cursor ([`editors/vscode/`](./editors/vscode/README.md)), Neovim, and Zed — with `DR0–DR3` hardware Data Breakpoints, Live Watch, offline Time-Travel HTML / Speedscope export (`timeline_read`, `trace_export`), an embedded loopback HTTP/SSE Live Inspector (`debug_ui`), and simultaneous **Human + AI Co-Debugging** on the same session. See [docs/human-debugger.md](./docs/human-debugger.md).
 - **Zero-Popup & Memory-Only GUI Debugging**: Intercepts `MsgBox`/error popups in-process and renders GUIs strictly in memory by default, letting you inspect controls or show windows on demand via `gui_render`.
 - **First-Class `key_history`, Hook Virtualization & `KeyManager.ahk`**: Allocation-free 4096-entry KeyHistory/Hotkey/Hook tracker (`key_history`), `block_hooks` virtualization, live `toggle_hooks`/`reclaim_hooks`, deterministic `WM_HOTKEY`/`KBDLLHOOKSTRUCT` injection, static + cross-script conflict detection, and a modular AHK v2 layer framework (`tools/ahk/KeyManager.ahk`).
 - **Deep Live Instrumentation**: Interactive DBGp debugging (`eval`, `call`, conditional/hit-count breakpoints, live attach), inline prologue flight recorder & QPC profiler, Win32/COM/`DllCall` boundary tracing, `DR0`–`DR3` watchpoints, VEH crash telemetry, and optional GhydraMCP REST integration.
-- **Context-Efficient MCP Aggregator**: Built-in `--tool-profile compact` (9 core tools out of 46 built-ins), BM25/hybrid `tool_search` + `tool_call`, LRU RAM `ArtifactStore` (`artifact_query`), parallel DAG orchestration (`pipeline_run`), and stdio/Streamable HTTP/TCP upstream aggregation.
+- **Context-Efficient MCP Aggregator**: Built-in `--tool-profile compact` (9 core tools out of 50 built-ins), BM25/hybrid `tool_search` + `tool_call`, LRU RAM `ArtifactStore` (`artifact_query`), parallel DAG orchestration (`pipeline_run`), and stdio/Streamable HTTP/TCP upstream aggregation.
 - **Hardened by Security 3-Lite**: Elastic RAM Job limits, secret env-var sanitization, optional Low Integrity desktops (`S-1-16-4096`), and runtime config locking (`--lock-config`).
 
 ## Quick Start
@@ -51,7 +52,7 @@ An in-memory MCP debugger, flight recorder, profiler, hardware watchpoint, key-h
    .\bin\ahk-mcp-monitor.exe --mini --theme nord
    ```
 
-5. **Verify all 17 regression gates**:
+5. **Verify all 21 regression gates**:
 
    ```powershell
    python -I test\run.py
@@ -59,7 +60,7 @@ An in-memory MCP debugger, flight recorder, profiler, hardware watchpoint, key-h
 
 ## MCP Tools Overview
 
-`ahk-mcp` exposes **46 built-in tools** plus any aggregated `<prefix>__<tool>` upstreams. In `--tool-profile compact`, `tools/list` shows **9 core tools** (`version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, `pipeline_run`), while the remaining tools stay searchable via `tool_search` and callable via `tool_call` / `pipeline_run`.
+`ahk-mcp` exposes **50 built-in tools** plus any aggregated `<prefix>__<tool>` upstreams. In `--tool-profile compact`, `tools/list` shows **9 core tools** (`version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, `pipeline_run`), while the remaining tools stay searchable via `tool_search` and callable via `tool_call` / `pipeline_run`.
 
 See [Configuration & Full Tools Reference](./docs/configuration.md#exposed-mcp-tools-46-built-in--upstream-tools) for the complete catalog.
 
@@ -68,8 +69,9 @@ See [Configuration & Full Tools Reference](./docs/configuration.md#exposed-mcp-t
 | Guide | What's Inside |
 |---|---|
 | [Setup by OS](./docs/setup-by-os.md) | Step-by-step setup for **Windows**, **WSL2**, **Linux / FreeBSD**, and **macOS**, plus IDE JSON configs |
-| [Architecture & Verification](./docs/architecture.md) | Native payload internals, IPC/DBGp invariants, side effects, build details, and all 17 test suites |
-| [Configuration & MCP Tools](./docs/configuration.md) | CLI flags, `oracles.json`, Tool RAG, Artifact Store, DAG pipelines, upstreams, and all 46 tools |
+| [Human Debugger & Co-Debugging](./docs/human-debugger.md) | Native DAP (`--dap`/`--dap-tcp`), VS Code / Antigravity extension, Embedded Live Inspector (`--ui`), Time-Travel export & Co-Debugging |
+| [Architecture & Verification](./docs/architecture.md) | Native payload internals, IPC/DBGp invariants, side effects, build details, and all test suites |
+| [Configuration & MCP Tools](./docs/configuration.md) | CLI flags, `oracles.json`, Tool RAG, Artifact Store, DAG pipelines, upstreams, and all 50 tools |
 | [Oracles & Verified Checksums](./docs/oracles-and-checksums.md) | `fetch-oracles.ps1`, custom install mapping, verified SHA-256 table, and `profiles/*.json` |
 | [VST-Patchbay Monitor](./docs/monitor.md) | Building, launching, CLI flags, themes, and hotkeys for `bin/ahk-mcp-monitor.exe` |
 | [Security 3-Lite](./docs/security-3-lite.md) | Elastic memory limits, env sanitization, Low Integrity sandboxing, and config/token hardening |

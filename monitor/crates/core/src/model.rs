@@ -141,6 +141,14 @@ pub struct ParityResult {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveHubInfo {
+    pub pid: u32,
+    pub ui_url: String,
+    pub ui_port: u16,
+    pub dap_port: u16,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeKind {
     HostBus,
@@ -351,6 +359,7 @@ pub struct AppState {
     pub parity_state: ParityState,
     pub parity_results: Vec<ParityResult>,
     pub active_debug_sessions: usize,
+    pub live_hub: Option<LiveHubInfo>,
     pub inspector_tools_mode: bool,
     pub inspector_tool_page: usize,
     pub tool_filter: String,
@@ -397,6 +406,7 @@ impl AppState {
             parity_state: ParityState::Unknown,
             parity_results: Vec::new(),
             active_debug_sessions: 0,
+            live_hub: None,
             inspector_tools_mode: false,
             inspector_tool_page: 0,
             tool_filter: String::new(),
@@ -679,6 +689,14 @@ impl AppState {
         };
         self.parity_results = results;
         self.rebuild_layout();
+    }
+
+    pub fn set_live_hub(&mut self, info: Option<LiveHubInfo>) -> bool {
+        if self.live_hub == info {
+            return false;
+        }
+        self.live_hub = info;
+        true
     }
 
     pub fn apply_update(&mut self, upd: ProbeUpdate) {

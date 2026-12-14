@@ -1155,8 +1155,16 @@ fn render_inspector(surface: &mut Surface, state: &AppState, pal: &Palette) {
 
     let zoom_pct = state.zoom_percent;
     let alpha_pct = (state.chassis_alpha as u32 * 100 + 127) / 255;
+    let live_tag = match &state.live_hub {
+        Some(h) if h.ui_port > 0 && h.dap_port > 0 => {
+            format!("[U] UI:{} DAP:{}  ", h.ui_port, h.dap_port)
+        }
+        Some(h) if h.ui_port > 0 => format!("[U] UI:{}  ", h.ui_port),
+        Some(h) if h.dap_port > 0 => format!("DAP:{}  ", h.dap_port),
+        _ => String::new(),
+    };
     let legend = format!(
-        "[R] PROBE  [S] SMOKE  [F] FILTER  [T] THEME  [M] MINI  [P] PIN  [CTRL+/-] ZOOM({zoom_pct}%)  [ALT+WHL] ALPHA({alpha_pct}%)"
+        "{live_tag}[R] PROBE  [S] SMOKE  [F] FILTER  [T] THEME  [M] MINI  [P] PIN  [CTRL+/-] ZOOM({zoom_pct}%)  [ALT+WHL] ALPHA({alpha_pct}%)"
     );
     draw_text_elided(surface, r.x + 14, r.y + 72, r.w - 28, &legend, pal.text_dim, 1);
 }

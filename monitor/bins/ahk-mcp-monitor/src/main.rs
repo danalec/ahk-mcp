@@ -355,6 +355,7 @@ fn main() -> ExitCode {
     if !opts.no_probe {
         refresh_hashes(&mut state);
     }
+    state.set_live_hub(discover::discover_live_hub());
 
     if opts.check
         || opts.json
@@ -836,6 +837,11 @@ fn run_windows_gui(
                 }
                 Event::Tick => {
                     tick = tick.wrapping_add(1);
+                    if tick.is_multiple_of(20)
+                        && state.set_live_hub(discover::discover_live_hub())
+                    {
+                        need_redraw = true;
+                    }
                     if state.tick_toast() {
                         need_redraw = true;
                     }
@@ -1348,6 +1354,26 @@ fn run_windows_gui(
                         }
                         need_redraw = true;
                     }
+                    Key::Char('u') | Key::Char('U') => {
+                        state.set_live_hub(discover::discover_live_hub());
+                        let ui_url = state
+                            .live_hub
+                            .as_ref()
+                            .filter(|h| !h.ui_url.is_empty())
+                            .map(|h| h.ui_url.clone());
+                        match ui_url {
+                            Some(url) if open_path(&url) => {
+                                state.show_toast("OPENED LIVE DEBUG UI");
+                            }
+                            Some(_) => {
+                                state.show_toast("COULD NOT OPEN UI URL");
+                            }
+                            None => {
+                                state.show_toast("NO LIVE --ui HUB DETECTED");
+                            }
+                        }
+                        need_redraw = true;
+                    }
                     Key::CtrlC => {
                         let diag = state.diagnostic_text_for_selected();
                         if copy_to_clipboard(&diag) {
@@ -1580,6 +1606,11 @@ fn run_x11_gui(
                 Event::Closed => should_quit = true,
                 Event::Tick => {
                     tick = tick.wrapping_add(1);
+                    if tick.is_multiple_of(20)
+                        && state.set_live_hub(discover::discover_live_hub())
+                    {
+                        need_redraw = true;
+                    }
                     if state.tick_toast() {
                         need_redraw = true;
                     }
@@ -1968,6 +1999,26 @@ fn run_x11_gui(
                             && unix_open_path(&path) {
                                 state.show_toast("OPENED FOLDER");
                             }
+                        need_redraw = true;
+                    }
+                    Key::Char('u') | Key::Char('U') => {
+                        state.set_live_hub(discover::discover_live_hub());
+                        let ui_url = state
+                            .live_hub
+                            .as_ref()
+                            .filter(|h| !h.ui_url.is_empty())
+                            .map(|h| h.ui_url.clone());
+                        match ui_url {
+                            Some(url) if unix_open_path(&url) => {
+                                state.show_toast("OPENED LIVE DEBUG UI");
+                            }
+                            Some(_) => {
+                                state.show_toast("COULD NOT OPEN UI URL");
+                            }
+                            None => {
+                                state.show_toast("NO LIVE --ui HUB DETECTED");
+                            }
+                        }
                         need_redraw = true;
                     }
                     Key::CtrlC => {

@@ -4,11 +4,15 @@
 
 use std::env;
 use std::fs;
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ahk_mcp_monitor_core::config::{
     LoadedConfig, ServerSpec, TransportSpec, parse_mcp_config_json, parse_oracles_json,
 };
+use ahk_mcp_monitor_core::json;
+use ahk_mcp_monitor_core::model::LiveHubInfo;
 
 pub fn load_workspace_config(
     explicit_mcp: Option<&Path>,
@@ -136,4 +140,85 @@ fn find_local_ahk_mcp() -> Option<PathBuf> {
         candidates.push(cwd.join("ahk-mcp.exe"));
     }
     candidates.into_iter().find(|p| p.is_file())
+}
+
+pub fn parse_live_hub_json(raw: &str) -> Option<LiveHubInfo> {
+    let val = json::parse(raw).ok()?;
+    val.as_obj()?;
+    let pid = val.get("pid").and_then(|v| v.as_i64()).unwrap_or(0);
+    if pid <= 0 || pid > u32::MAX as i64 {
+        return None;
+    }
+    let ui_url = val
+        .get("uiUrl")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let ui_port_raw = val.get("uiPort").and_then(|v| v.as_i64()).unwrap_or(0);
+    let dap_port_raw = val.get("dapPort").and_then(|v| v.as_i64()).unwrap_or(0);
+    let ui_port = u16::try_from(ui_port_raw).unwrap_or(0);
+    let dap_port = u16::try_from(dap_port_raw).unwrap_or(0);
+
+    if !ui_url.is_empty()
+        && !ui_url.starts_with("http://127.0.0.1:")
+        && !ui_url.starts_with("http://localhost:")
+    {
+        return None;
+    }
+    if ui_port == 0 && dap_port == 0 {
+        return None;
+    }
+
+    Some(LiveHubInfo {
+        pid: pid as u32,
+        ui_url,
+        ui_port,
+        dap_port,
+    })
+}
+
+fn live_hub_json_path() -> PathBuf {
+    let base = env::var("LOCALAPPDATA")
+        .or_else(|_| env::var("XDG_RUNTIME_DIR"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| env::temp_dir());
+    base.join("ahk-mcp").join("live-hub.json")
+}
+
+pub fn discover_live_hub() -> Option<LiveHubInfo> {
+    let path = live_hub_json_path();
+    let text = fs::read_to_string(path).ok()?;
+    let info = parse_live_hub_json(&text)?;
+    let check_port = if info.ui_port > 0 { info.ui_port } else { info.dap_port };
+    if check_port == 0 {
+        return None;
+    }
+    let addr = SocketAddr::from(([127, 0, 0, 1], check_port));
+    if TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok() {
+        Some(info)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_live_hub_json_and_rejects_remote_urls() {
+        let valid = r#"{"pid":1234,"uiUrl":"http://127.0.0.1:7331","uiPort":7331,"dapPort":4711}"#;
+        let parsed = parse_live_hub_json(valid).expect("valid loopback hub json");
+        assert_eq!(parsed.pid, 1234);
+        assert_eq!(parsed.ui_url, "http://127.0.0.1:7331");
+        assert_eq!(parsed.ui_port, 7331);
+        assert_eq!(parsed.dap_port, 4711);
+
+        let evil = r#"{"pid":1234,"uiUrl":"http://evil.example:7331","uiPort":7331,"dapPort":0}"#;
+        assert!(parse_live_hub_json(evil).is_none());
+
+        let dead = r#"{"pid":0,"uiUrl":"http://127.0.0.1:7331","uiPort":7331}"#;
+        assert!(parse_live_hub_json(dead).is_none());
+    }
 }

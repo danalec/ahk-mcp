@@ -33,6 +33,9 @@ pub const MINI_BTN_EXPAND_RECT: Rect = Rect::new(441, 12, 38, 24);
 pub const MINI_BTN_PIN_RECT: Rect = Rect::new(484, 12, 34, 24);
 pub const MINI_BTN_CLOSE_RECT: Rect = Rect::new(522, 12, 28, 24);
 
+// Scrollbar track hitbox inside patchbay viewport (model space).
+pub const SCROLLBAR_RECT: Rect = Rect::new(620, 78, 14, 376);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitTarget {
     DragBar,
@@ -49,6 +52,7 @@ pub enum HitTarget {
     ToolsToggleBtn,
     ToolsPrevBtn,
     ToolsNextBtn,
+    Scrollbar,
     NodeProbe(usize),
     Node(usize),
 }
@@ -121,6 +125,9 @@ pub fn hit_test(state: &AppState, mx: i32, my: i32) -> Option<HitTarget> {
     }
 
     if PATCHBAY_VIEWPORT.contains(lx, ly) {
+        if state.max_scroll_y > 0 && SCROLLBAR_RECT.contains(lx, ly) {
+            return Some(HitTarget::Scrollbar);
+        }
         for (idx, node) in state.nodes.iter().enumerate() {
             if matches!(node.kind, NodeKind::McpServer) {
                 let clipped_y = node.rect.y.max(PATCHBAY_VIEWPORT.y);
@@ -171,8 +178,9 @@ pub fn tooltip_for(state: &AppState, target: HitTarget) -> Option<String> {
         HitTarget::CopyBtn => Some(String::from("Copy diagnostics to clipboard [Ctrl+C]")),
         HitTarget::OpenBtn => Some(String::from("Open binary / config folder [O]")),
         HitTarget::ToolsToggleBtn => Some(String::from("Toggle full MCP tools list [L]")),
-        HitTarget::ToolsPrevBtn => Some(String::from("Previous tools page")),
-        HitTarget::ToolsNextBtn => Some(String::from("Next tools page")),
+        HitTarget::ToolsPrevBtn => Some(String::from("Previous tools page [Left]")),
+        HitTarget::ToolsNextBtn => Some(String::from("Next tools page [Right]")),
+        HitTarget::Scrollbar => Some(String::from("Click to jump scroll [Wheel/PgUp/PgDn]")),
         HitTarget::NodeProbe(idx) => state
             .nodes
             .get(idx)
@@ -228,6 +236,12 @@ mod tests {
         assert_eq!(
             hit_test(&state, 450 + SHADOW_PAD, 20 + SHADOW_PAD),
             Some(HitTarget::CompactBtn)
+        );
+        state.toggle_compact();
+        state.max_scroll_y = 120;
+        assert_eq!(
+            hit_test(&state, 625 + SHADOW_PAD, 200 + SHADOW_PAD),
+            Some(HitTarget::Scrollbar)
         );
     }
 }

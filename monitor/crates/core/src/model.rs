@@ -218,6 +218,10 @@ pub struct RackNode {
     pub out_jacks: Vec<Jack>,
     pub server_idx: Option<usize>,
     pub manual_only: bool,
+    pub probe_ok_count: u32,
+    pub probe_total_count: u32,
+    pub rtt_min_ms: Option<u32>,
+    pub rtt_max_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -246,6 +250,10 @@ pub struct ServerRuntime {
     pub last_error: String,
     pub telemetry: Option<AhkMcpTelemetry>,
     pub manual_only: bool,
+    pub probe_ok_count: u32,
+    pub probe_total_count: u32,
+    pub rtt_min_ms: Option<u32>,
+    pub rtt_max_ms: Option<u32>,
 }
 
 fn default_manual_only(spec: &ServerSpec) -> bool {
@@ -280,6 +288,10 @@ impl ServerRuntime {
             last_error: String::new(),
             telemetry: None,
             manual_only: default_manual_only(spec),
+            probe_ok_count: 0,
+            probe_total_count: 0,
+            rtt_min_ms: None,
+            rtt_max_ms: None,
         }
     }
 }
@@ -341,8 +353,10 @@ pub struct AppState {
     pub active_debug_sessions: usize,
     pub inspector_tools_mode: bool,
     pub inspector_tool_page: usize,
+    pub tool_filter: String,
     pub toast_text: String,
     pub toast_ticks: u32,
+    pub alert_flash_ticks: u8,
     pub placements: Vec<(String, Anchor)>,
 }
 
@@ -385,8 +399,10 @@ impl AppState {
             active_debug_sessions: 0,
             inspector_tools_mode: false,
             inspector_tool_page: 0,
+            tool_filter: String::new(),
             toast_text: String::new(),
             toast_ticks: 0,
+            alert_flash_ticks: 0,
             placements: Vec::new(),
         };
         s.rebuild_layout();
@@ -451,14 +467,31 @@ impl AppState {
     }
 
     pub fn tick_toast(&mut self) -> bool {
+        let mut dirty = false;
         if self.toast_ticks > 0 {
             self.toast_ticks -= 1;
             if self.toast_ticks == 0 {
                 self.toast_text.clear();
-                return true;
+                dirty = true;
             }
         }
-        false
+        if self.alert_flash_ticks > 0 {
+            self.alert_flash_ticks -= 1;
+            dirty = true;
+        }
+        dirty
+    }
+
+    pub fn filtered_tools<'a>(&self, node: &'a RackNode) -> Vec<&'a str> {
+        if self.tool_filter.is_empty() {
+            return node.all_tools.iter().map(String::as_str).collect();
+        }
+        let needle = self.tool_filter.to_ascii_lowercase();
+        node.all_tools
+            .iter()
+            .filter(|t| t.to_ascii_lowercase().contains(&needle))
+            .map(String::as_str)
+            .collect()
     }
 
     pub fn cycle_theme(&mut self) {
@@ -552,6 +585,7 @@ impl AppState {
         self.hovered_node = None;
         self.inspector_tools_mode = false;
         self.inspector_tool_page = 0;
+        self.tool_filter.clear();
         self.rebuild_layout();
     }
 
@@ -610,8 +644,15 @@ impl AppState {
     }
 
     pub fn set_local_hashes(&mut self, checks: Vec<LocalHashCheck>) {
+        let prev = self.hash_state;
         self.local_hashes = checks;
         self.rebuild_layout();
+        if !matches!(prev, HashMatchState::Mismatch)
+            && matches!(self.hash_state, HashMatchState::Mismatch)
+        {
+            self.alert_flash_ticks = 45;
+            self.show_toast("ALERT: SHA-256 MISMATCH");
+        }
     }
 
     pub fn set_hub_hashes(&mut self, hashes: Vec<HubBinaryHash>) {
@@ -641,12 +682,33 @@ impl AppState {
     }
 
     pub fn apply_update(&mut self, upd: ProbeUpdate) {
+        let mut regression_alert: Option<String> = None;
         for (i, srv) in self.config.servers.iter().enumerate() {
             if srv.name == upd.server_name {
                 let rt = &mut self.runtimes[i];
+                let prev_state = rt.state;
                 rt.state = upd.state;
                 rt.rtt_ms = upd.rtt_ms;
+                if !matches!(
+                    upd.state,
+                    SemaphoreState::Probing | SemaphoreState::Idle | SemaphoreState::Disabled
+                ) {
+                    rt.probe_total_count = rt.probe_total_count.saturating_add(1);
+                    if matches!(upd.state, SemaphoreState::Ok | SemaphoreState::Degraded) {
+                        rt.probe_ok_count = rt.probe_ok_count.saturating_add(1);
+                    }
+                }
+                if matches!(prev_state, SemaphoreState::Ok | SemaphoreState::Degraded)
+                    && matches!(upd.state, SemaphoreState::Error)
+                {
+                    regression_alert = Some(format!(
+                        "ALERT: {} FAILED",
+                        upd.server_name.to_ascii_uppercase()
+                    ));
+                }
                 if let Some(ms) = upd.rtt_ms {
+                    rt.rtt_min_ms = Some(rt.rtt_min_ms.map_or(ms, |m| m.min(ms)));
+                    rt.rtt_max_ms = Some(rt.rtt_max_ms.map_or(ms, |m| m.max(ms)));
                     rt.rtt_history.push(ms);
                     if rt.rtt_history.len() > 24 {
                         rt.rtt_history.remove(0);
@@ -667,6 +729,10 @@ impl AppState {
                 }
                 break;
             }
+        }
+        if let Some(msg) = regression_alert {
+            self.alert_flash_ticks = 45;
+            self.show_toast(msg);
         }
         self.probing_active = self
             .runtimes
@@ -702,6 +768,40 @@ impl AppState {
         }
     }
 
+    pub fn scroll_to_track_y(&mut self, chassis_y: i32) {
+        if self.max_scroll_y <= 0 {
+            return;
+        }
+        let ratio = (chassis_y - 78).clamp(0, 376) as i64;
+        let next = ((ratio * self.max_scroll_y as i64 + 188) / 376) as i32;
+        if next != self.scroll_y {
+            self.scroll_y = next.clamp(0, self.max_scroll_y);
+            self.rebuild_layout();
+        }
+    }
+
+    pub fn ensure_selected_visible(&mut self) {
+        if self.max_scroll_y <= 0 {
+            return;
+        }
+        let Some(idx) = self.selected_node else {
+            return;
+        };
+        let Some(node) = self.nodes.get(idx) else {
+            return;
+        };
+        if !matches!(node.kind, NodeKind::McpServer) {
+            return;
+        }
+        let top = node.rect.y;
+        let bot = node.rect.y + node.rect.h;
+        if top < 78 {
+            self.scroll_by(top - 78);
+        } else if bot > 454 {
+            self.scroll_by(bot - 454);
+        }
+    }
+
     pub fn toggle_filter(&mut self) {
         self.filter = match self.filter {
             FilterMode::Ahk => FilterMode::All,
@@ -711,6 +811,7 @@ impl AppState {
         self.selected_node = None;
         self.inspector_tools_mode = false;
         self.inspector_tool_page = 0;
+        self.tool_filter.clear();
         self.rebuild_layout();
     }
 
@@ -728,6 +829,15 @@ impl AppState {
         );
         if let Some(ms) = node.rtt_ms {
             out.push_str(&format!(" | rtt={ms}ms"));
+        }
+        if node.probe_total_count > 0 {
+            out.push_str(&format!(
+                " | up={}/{}",
+                node.probe_ok_count, node.probe_total_count
+            ));
+            if let (Some(mn), Some(mx)) = (node.rtt_min_ms, node.rtt_max_ms) {
+                out.push_str(&format!(" | min={mn}ms max={mx}ms"));
+            }
         }
         if !node.protocol_version.is_empty() {
             out.push_str(&format!(" | protocol={}", node.protocol_version));
@@ -880,6 +990,10 @@ impl AppState {
             out_jacks: host_out_jacks,
             server_idx: None,
             manual_only: false,
+            probe_ok_count: 0,
+            probe_total_count: 0,
+            rtt_min_ms: None,
+            rtt_max_ms: None,
         });
 
         // Col 1: MCP Server Rack Cards
@@ -952,6 +1066,10 @@ impl AppState {
                 out_jacks,
                 server_idx: Some(sidx),
                 manual_only: rt.manual_only,
+                probe_ok_count: rt.probe_ok_count,
+                probe_total_count: rt.probe_total_count,
+                rtt_min_ms: rt.rtt_min_ms,
+                rtt_max_ms: rt.rtt_max_ms,
             });
 
             let cable_lbl = if let Some(ms) = rt.rtt_ms {
@@ -1259,6 +1377,10 @@ impl AppState {
             out_jacks: Vec::new(),
             server_idx: None,
             manual_only: false,
+            probe_ok_count: 0,
+            probe_total_count: 0,
+            rtt_min_ms: None,
+            rtt_max_ms: None,
         });
 
         let has_upstreams = ahk_mcp_tel
@@ -1352,6 +1474,10 @@ impl AppState {
             out_jacks: Vec::new(),
             server_idx: None,
             manual_only: false,
+            probe_ok_count: 0,
+            probe_total_count: 0,
+            rtt_min_ms: None,
+            rtt_max_ms: None,
         });
 
         // Col 2 Card 3: GHYDRA REST BRIDGE
@@ -1419,6 +1545,10 @@ impl AppState {
             out_jacks: Vec::new(),
             server_idx: None,
             manual_only: false,
+            probe_ok_count: 0,
+            probe_total_count: 0,
+            rtt_min_ms: None,
+            rtt_max_ms: None,
         });
 
         // Col 2 Card 4 (dynamic): HUB UPSTREAMS
@@ -1480,6 +1610,10 @@ impl AppState {
                 out_jacks: Vec::new(),
                 server_idx: None,
                 manual_only: false,
+                probe_ok_count: 0,
+                probe_total_count: 0,
+                rtt_min_ms: None,
+                rtt_max_ms: None,
             });
             upstream_node_idx = Some(idx);
         }
@@ -1690,5 +1824,60 @@ mod tests {
         assert_eq!(state.runtimes[0].rtt_history, alloc::vec![42]);
         assert_eq!(state.runtimes[0].tool_count, 8);
         assert_eq!(state.runtimes[1].state, SemaphoreState::Idle);
+    }
+
+    #[test]
+    fn tracks_uptime_minmax_alert_flash_and_tool_filter() {
+        let cfg = parse_mcp_config_json(
+            r#"{"mcpServers":{"ahk-mcp":{"command":"ahk-mcp.exe"}}}"#,
+            "mcp",
+        );
+        let mut state = AppState::new(
+            LoadedConfig {
+                servers: cfg,
+                ..Default::default()
+            },
+            FilterMode::Ahk,
+        );
+        state.apply_update(ProbeUpdate {
+            server_name: String::from("ahk-mcp"),
+            state: SemaphoreState::Ok,
+            rtt_ms: Some(15),
+            protocol_version: String::new(),
+            server_name_info: String::from("ahk-mcp"),
+            server_version_info: String::from("1.0"),
+            tool_count: 3,
+            tool_preview: Vec::new(),
+            all_tools: alloc::vec![
+                String::from("check"),
+                String::from("key_history"),
+                String::from("run"),
+            ],
+            error: String::new(),
+            telemetry: None,
+        });
+        state.apply_update(ProbeUpdate {
+            server_name: String::from("ahk-mcp"),
+            state: SemaphoreState::Error,
+            rtt_ms: Some(90),
+            protocol_version: String::new(),
+            server_name_info: String::new(),
+            server_version_info: String::new(),
+            tool_count: 0,
+            tool_preview: Vec::new(),
+            all_tools: Vec::new(),
+            error: String::from("boom"),
+            telemetry: None,
+        });
+        let rt = &state.runtimes[0];
+        assert_eq!(rt.probe_ok_count, 1);
+        assert_eq!(rt.probe_total_count, 2);
+        assert_eq!(rt.rtt_min_ms, Some(15));
+        assert_eq!(rt.rtt_max_ms, Some(90));
+        assert!(state.alert_flash_ticks > 0);
+        assert!(state.toast_text.contains("ALERT"));
+
+        state.tool_filter = String::from("KEY");
+        assert_eq!(state.filtered_tools(&state.nodes[1]), alloc::vec!["key_history"]);
     }
 }

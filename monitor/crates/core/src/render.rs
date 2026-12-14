@@ -58,6 +58,9 @@ pub fn render_frame(surface: &mut Surface, state: &AppState, tick: u32) {
     );
     surface.stroke_round_rect(0, 0, cw, ch, chassis_r, 1, pal.chassis_border);
     surface.hline(if hud { 2 } else { 16 }, cw - if hud { 2 } else { 16 }, 1, pal.chassis_specular);
+    if state.alert_flash_ticks > 0 && (state.alert_flash_ticks / 4).is_multiple_of(2) {
+        surface.stroke_round_rect(1, 1, cw - 2, ch - 2, chassis_r.saturating_sub(1), 2, pal.sem_red);
+    }
 
     if state.compact_mode {
         render_mini_rack(surface, state, &pal, tick);
@@ -948,20 +951,37 @@ fn render_inspector(surface: &mut Surface, state: &AppState, pal: &Palette) {
         draw_text_elided(surface, r.x + 14, r.y + 12, 718, &head, pal.text_oled, 1);
 
         if state.inspector_tools_mode && !node.all_tools.is_empty() {
+            let filtered = state.filtered_tools(node);
             let per_page = 6usize;
-            let total_pages = node.all_tools.len().div_ceil(per_page);
+            let total_pages = filtered.len().div_ceil(per_page);
             let page = state.inspector_tool_page.min(total_pages.saturating_sub(1));
             let start = page * per_page;
-            let end = (start + per_page).min(node.all_tools.len());
-            let slice = &node.all_tools[start..end];
-            let l2 = format!(
-                "TOOLS ({}/{} p.{}/{}): {}",
-                node.all_tools.len(),
-                node.tool_count,
-                page + 1,
-                total_pages.max(1),
-                slice.join(", ")
-            );
+            let end = (start + per_page).min(filtered.len());
+            let slice = &filtered[start..end];
+            let l2 = if state.tool_filter.is_empty() {
+                format!(
+                    "TOOLS ({}/{} p.{}/{}): {} [TYPE TO FILTER]",
+                    filtered.len(),
+                    node.tool_count,
+                    page + 1,
+                    total_pages.max(1),
+                    slice.join(", ")
+                )
+            } else {
+                format!(
+                    "TOOLS [{}] ({}/{} p.{}/{}): {}",
+                    state.tool_filter,
+                    filtered.len(),
+                    node.tool_count,
+                    page + 1,
+                    total_pages.max(1),
+                    if slice.is_empty() {
+                        String::from("<no match — Esc clears>")
+                    } else {
+                        slice.join(", ")
+                    }
+                )
+            };
             draw_text_elided(surface, r.x + 14, r.y + 30, r.w - 28, &l2, pal.text_primary, 1);
         } else {
             let line2 = if !node.last_error.is_empty() {
@@ -1051,10 +1071,19 @@ fn render_inspector(surface: &mut Surface, state: &AppState, pal: &Palette) {
                         .rtt_ms
                         .map(|m| format!("{m} ms"))
                         .unwrap_or_else(|| String::from("--"));
-                    if let Some(hst) = node.hash_state {
-                        format!("RTT: {}  |  BIN HASH: [{}] {}", rtt, hst.label(), node.hash_summary)
+                    let stats = if node.probe_total_count > 0 {
+                        let minmax = match (node.rtt_min_ms, node.rtt_max_ms) {
+                            (Some(mn), Some(mx)) => format!("  MIN:{mn}ms  MAX:{mx}ms"),
+                            _ => String::new(),
+                        };
+                        format!("  |  UP:{}/{}{}", node.probe_ok_count, node.probe_total_count, minmax)
                     } else {
-                        format!("RTT: {}  |  RIGHT-CLICK FOR PING / LAZY / COPY / OPEN", rtt)
+                        String::new()
+                    };
+                    if let Some(hst) = node.hash_state {
+                        format!("RTT: {}{}  |  BIN HASH: [{}] {}", rtt, stats, hst.label(), node.hash_summary)
+                    } else {
+                        format!("RTT: {}{}  |  RIGHT-CLICK MENU", rtt, stats)
                     }
                 }
                 _ => format!(

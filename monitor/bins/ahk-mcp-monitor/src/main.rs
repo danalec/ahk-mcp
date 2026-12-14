@@ -35,7 +35,7 @@ use ahk_mcp_monitor_core::json::{JsonValue, to_json_string};
 use ahk_mcp_monitor_core::placement::Anchor;
 use ahk_mcp_monitor_core::raster::Surface;
 use ahk_mcp_monitor_core::render::render_frame;
-use ahk_mcp_monitor_core::theme::{ThemeId, palette};
+use ahk_mcp_monitor_core::theme::{SHADOW_PAD, ThemeId, palette};
 
 struct CliOpts {
     config: Option<PathBuf>,
@@ -232,6 +232,9 @@ fn save_gui_snapshot(state: &AppState) -> Result<PathBuf, String> {
 fn toggle_selected_tools(state: &mut AppState) {
     state.inspector_tools_mode = !state.inspector_tools_mode;
     state.inspector_tool_page = 0;
+    if !state.inspector_tools_mode {
+        state.tool_filter.clear();
+    }
 }
 
 fn step_tools_page(state: &mut AppState, delta: isize) {
@@ -239,7 +242,7 @@ fn step_tools_page(state: &mut AppState, delta: isize) {
     let count = state
         .nodes
         .get(sel_idx)
-        .map(|n| n.all_tools.len())
+        .map(|n| state.filtered_tools(n).len())
         .unwrap_or(0);
     let total_pages = count.div_ceil(6);
     if total_pages <= 1 {
@@ -554,12 +557,26 @@ fn print_json_report(state: &AppState) {
                 JsonValue::Int(rt.tool_count as i64),
             ),
             (
+                String::from("probeOkCount"),
+                JsonValue::Int(rt.probe_ok_count as i64),
+            ),
+            (
+                String::from("probeTotalCount"),
+                JsonValue::Int(rt.probe_total_count as i64),
+            ),
+            (
                 String::from("protocolVersion"),
                 JsonValue::Str(rt.protocol_version.clone()),
             ),
         ];
         if let Some(ms) = rt.rtt_ms {
             obj.push((String::from("rttMs"), JsonValue::Int(ms as i64)));
+        }
+        if let Some(mn) = rt.rtt_min_ms {
+            obj.push((String::from("rttMinMs"), JsonValue::Int(mn as i64)));
+        }
+        if let Some(mx) = rt.rtt_max_ms {
+            obj.push((String::from("rttMaxMs"), JsonValue::Int(mx as i64)));
         }
         if !rt.last_error.is_empty() {
             obj.push((String::from("error"), JsonValue::Str(rt.last_error.clone())));
@@ -972,11 +989,16 @@ fn run_windows_gui(
                                 step_tools_page(&mut state, 1);
                                 need_redraw = true;
                             }
+                            HitTarget::Scrollbar => {
+                                state.scroll_to_track_y(my - SHADOW_PAD);
+                                need_redraw = true;
+                            }
                             HitTarget::NodeProbe(node_idx) => {
                                 if let Some(sidx) =
                                     state.nodes.get(node_idx).and_then(|n| n.server_idx)
                                 {
                                     state.selected_node = Some(node_idx);
+                                    state.tool_filter.clear();
                                     state.mark_single_probing(sidx);
                                     let spec = state.config.servers[sidx].clone();
                                     prober::spawn_probe_batch_gen(
@@ -993,6 +1015,7 @@ fn run_windows_gui(
                             HitTarget::Node(node_idx) => {
                                 state.selected_node = Some(node_idx);
                                 state.inspector_tool_page = 0;
+                                state.tool_filter.clear();
                                 need_redraw = true;
                             }
                         }
@@ -1126,7 +1149,92 @@ fn run_windows_gui(
                     need_redraw = true;
                 }
                 Event::Key(key) => match key {
-                    Key::Escape => should_quit = true,
+                    Key::Escape => {
+                        if state.inspector_tools_mode {
+                            if !state.tool_filter.is_empty() {
+                                state.tool_filter.clear();
+                                state.inspector_tool_page = 0;
+                            } else {
+                                state.inspector_tools_mode = false;
+                            }
+                            need_redraw = true;
+                        } else {
+                            should_quit = true;
+                        }
+                    }
+                    Key::Backspace if state.inspector_tools_mode => {
+                        if !state.tool_filter.is_empty() {
+                            state.tool_filter.pop();
+                            state.inspector_tool_page = 0;
+                            need_redraw = true;
+                        }
+                    }
+                    Key::Left if state.inspector_tools_mode => {
+                        step_tools_page(&mut state, -1);
+                        need_redraw = true;
+                    }
+                    Key::Right if state.inspector_tools_mode => {
+                        step_tools_page(&mut state, 1);
+                        need_redraw = true;
+                    }
+                    Key::Char(c)
+                        if state.inspector_tools_mode
+                            && (c.is_ascii_alphanumeric()
+                                || matches!(c, '_' | '-' | ':' | '.' | '/' | ' ')) =>
+                    {
+                        if state.tool_filter.len() < 32 {
+                            state.tool_filter.push(c);
+                            state.inspector_tool_page = 0;
+                            need_redraw = true;
+                        }
+                    }
+                    Key::Enter if !state.inspector_tools_mode => {
+                        let sel = state.selected_node.or(state.hovered_node).unwrap_or(0);
+                        if let Some(sidx) = state.nodes.get(sel).and_then(|n| n.server_idx) {
+                            state.mark_single_probing(sidx);
+                            let spec = state.config.servers[sidx].clone();
+                            prober::spawn_probe_batch_gen(
+                                probe_gen,
+                                vec![spec],
+                                tx_probe.clone(),
+                                wake_hwnd,
+                                post_wake,
+                            );
+                            need_tray_sync = true;
+                            need_redraw = true;
+                        } else if matches!(
+                            state.nodes.get(sel).map(|n| n.kind),
+                            Some(NodeKind::HostBus | NodeKind::OracleBank)
+                        ) {
+                            start_smoke(&mut state);
+                            need_tray_sync = true;
+                            need_redraw = true;
+                        }
+                    }
+                    Key::PageUp => {
+                        if !state.compact_mode {
+                            state.scroll_by(-150);
+                            need_redraw = true;
+                        }
+                    }
+                    Key::PageDown => {
+                        if !state.compact_mode {
+                            state.scroll_by(150);
+                            need_redraw = true;
+                        }
+                    }
+                    Key::Home => {
+                        if !state.compact_mode && state.max_scroll_y > 0 {
+                            state.scroll_by(-state.max_scroll_y);
+                            need_redraw = true;
+                        }
+                    }
+                    Key::End => {
+                        if !state.compact_mode && state.max_scroll_y > 0 {
+                            state.scroll_by(state.max_scroll_y);
+                            need_redraw = true;
+                        }
+                    }
                     Key::Refresh | Key::Char('r') | Key::Char('R') => {
                         start_probe_all(&mut state, &mut probe_gen, false);
                         last_probe = Instant::now();
@@ -1239,6 +1347,8 @@ fn run_windows_gui(
                             };
                             state.selected_node = Some(next);
                             state.inspector_tool_page = 0;
+                            state.tool_filter.clear();
+                            state.ensure_selected_visible();
                             need_redraw = true;
                         }
                     }
@@ -1248,6 +1358,8 @@ fn run_windows_gui(
                             let next = (cur + 1) % state.nodes.len();
                             state.selected_node = Some(next);
                             state.inspector_tool_page = 0;
+                            state.tool_filter.clear();
+                            state.ensure_selected_visible();
                             need_redraw = true;
                         }
                     }
@@ -1433,6 +1545,7 @@ fn run_x11_gui(
                     if state.probing_active
                         || matches!(state.parity_state, ParityState::Running)
                         || state.toast_ticks > 0
+                        || state.alert_flash_ticks > 0
                         || tick.is_multiple_of(3)
                     {
                         need_redraw = true;
@@ -1604,11 +1717,16 @@ fn run_x11_gui(
                                 step_tools_page(&mut state, 1);
                                 need_redraw = true;
                             }
+                            HitTarget::Scrollbar => {
+                                state.scroll_to_track_y(my - SHADOW_PAD);
+                                need_redraw = true;
+                            }
                             HitTarget::NodeProbe(node_idx) => {
                                 if let Some(sidx) =
                                     state.nodes.get(node_idx).and_then(|n| n.server_idx)
                                 {
                                     state.selected_node = Some(node_idx);
+                                    state.tool_filter.clear();
                                     state.mark_single_probing(sidx);
                                     let spec = state.config.servers[sidx].clone();
                                     prober::spawn_probe_batch_gen(
@@ -1624,6 +1742,7 @@ fn run_x11_gui(
                             HitTarget::Node(node_idx) => {
                                 state.selected_node = Some(node_idx);
                                 state.inspector_tool_page = 0;
+                                state.tool_filter.clear();
                                 need_redraw = true;
                             }
                         }
@@ -1657,7 +1776,90 @@ fn run_x11_gui(
                     need_redraw = true;
                 }
                 Event::Key(key) => match key {
-                    Key::Escape => should_quit = true,
+                    Key::Escape => {
+                        if state.inspector_tools_mode {
+                            if !state.tool_filter.is_empty() {
+                                state.tool_filter.clear();
+                                state.inspector_tool_page = 0;
+                            } else {
+                                state.inspector_tools_mode = false;
+                            }
+                            need_redraw = true;
+                        } else {
+                            should_quit = true;
+                        }
+                    }
+                    Key::Backspace if state.inspector_tools_mode => {
+                        if !state.tool_filter.is_empty() {
+                            state.tool_filter.pop();
+                            state.inspector_tool_page = 0;
+                            need_redraw = true;
+                        }
+                    }
+                    Key::Left if state.inspector_tools_mode => {
+                        step_tools_page(&mut state, -1);
+                        need_redraw = true;
+                    }
+                    Key::Right if state.inspector_tools_mode => {
+                        step_tools_page(&mut state, 1);
+                        need_redraw = true;
+                    }
+                    Key::Char(c)
+                        if state.inspector_tools_mode
+                            && (c.is_ascii_alphanumeric()
+                                || matches!(c, '_' | '-' | ':' | '.' | '/' | ' ')) =>
+                    {
+                        if state.tool_filter.len() < 32 {
+                            state.tool_filter.push(c);
+                            state.inspector_tool_page = 0;
+                            need_redraw = true;
+                        }
+                    }
+                    Key::Enter if !state.inspector_tools_mode => {
+                        let sel = state.selected_node.or(state.hovered_node).unwrap_or(0);
+                        if let Some(sidx) = state.nodes.get(sel).and_then(|n| n.server_idx) {
+                            state.mark_single_probing(sidx);
+                            let spec = state.config.servers[sidx].clone();
+                            prober::spawn_probe_batch_gen(
+                                probe_gen,
+                                vec![spec],
+                                tx_probe.clone(),
+                                wake_fd,
+                                post_wake,
+                            );
+                            need_redraw = true;
+                        } else if matches!(
+                            state.nodes.get(sel).map(|n| n.kind),
+                            Some(NodeKind::HostBus | NodeKind::OracleBank)
+                        ) {
+                            start_smoke(&mut state);
+                            need_redraw = true;
+                        }
+                    }
+                    Key::PageUp => {
+                        if !state.compact_mode {
+                            state.scroll_by(-150);
+                            need_redraw = true;
+                        }
+                    }
+                    Key::PageDown => {
+                        if !state.compact_mode {
+                            state.scroll_by(150);
+                            need_redraw = true;
+                        }
+                    }
+                    Key::Home => {
+                        if !state.compact_mode && state.max_scroll_y > 0 {
+                            state.scroll_by(-state.max_scroll_y);
+                            need_redraw = true;
+                        }
+                    }
+                    Key::End => {
+                        if !state.compact_mode && state.max_scroll_y > 0 {
+                            state.scroll_by(state.max_scroll_y);
+                            need_redraw = true;
+                        }
+                    }
                     Key::Refresh | Key::Char('r') | Key::Char('R') => {
                         start_probe_all(&mut state, &mut probe_gen, false);
                         last_probe = Instant::now();
@@ -1766,6 +1968,8 @@ fn run_x11_gui(
                             };
                             state.selected_node = Some(next);
                             state.inspector_tool_page = 0;
+                            state.tool_filter.clear();
+                            state.ensure_selected_visible();
                             need_redraw = true;
                         }
                     }
@@ -1775,6 +1979,8 @@ fn run_x11_gui(
                             let next = (cur + 1) % state.nodes.len();
                             state.selected_node = Some(next);
                             state.inspector_tool_page = 0;
+                            state.tool_filter.clear();
+                            state.ensure_selected_visible();
                             need_redraw = true;
                         }
                     _ => {}

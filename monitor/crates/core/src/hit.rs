@@ -9,7 +9,8 @@ use crate::model::{AppState, NodeKind, PATCHBAY_VIEWPORT, Rect};
 use crate::theme::SHADOW_PAD;
 
 // Full-mode header controls (chassis-local coordinates: 0..960, 0..580).
-pub const DRAG_BAR_RECT: Rect = Rect::new(10, 2, 560, 44);
+pub const DRAG_BAR_RECT: Rect = Rect::new(10, 2, 526, 44);
+pub const BTN_UI_RECT: Rect = Rect::new(540, 13, 35, 24);
 pub const BTN_FILTER_RECT: Rect = Rect::new(580, 13, 38, 24);
 pub const BTN_PROBE_RECT: Rect = Rect::new(623, 13, 56, 24);
 pub const BTN_SMOKE_RECT: Rect = Rect::new(684, 13, 38, 24);
@@ -27,7 +28,8 @@ pub const BTN_COPY_RECT: Rect = Rect::new(844, 482, 46, 18);
 pub const BTN_OPEN_RECT: Rect = Rect::new(894, 482, 44, 18);
 
 // Mini-Rack controls (chassis-local coordinates: 0..560, 0..48).
-pub const MINI_DRAG_RECT: Rect = Rect::new(6, 2, 376, 44);
+pub const MINI_DRAG_RECT: Rect = Rect::new(6, 2, 344, 44);
+pub const MINI_BTN_UI_RECT: Rect = Rect::new(354, 12, 28, 24);
 pub const MINI_BTN_PROBE_RECT: Rect = Rect::new(386, 12, 50, 24);
 pub const MINI_BTN_EXPAND_RECT: Rect = Rect::new(441, 12, 38, 24);
 pub const MINI_BTN_PIN_RECT: Rect = Rect::new(484, 12, 34, 24);
@@ -39,6 +41,7 @@ pub const SCROLLBAR_RECT: Rect = Rect::new(620, 78, 14, 376);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitTarget {
     DragBar,
+    UiBtn,
     FilterBtn,
     ProbeAllBtn,
     SmokeBtn,
@@ -74,6 +77,9 @@ pub fn hit_test(state: &AppState, mx: i32, my: i32) -> Option<HitTarget> {
         if MINI_BTN_PROBE_RECT.contains(lx, ly) {
             return Some(HitTarget::ProbeAllBtn);
         }
+        if MINI_BTN_UI_RECT.contains(lx, ly) {
+            return Some(HitTarget::UiBtn);
+        }
         if MINI_DRAG_RECT.contains(lx, ly) {
             return Some(HitTarget::DragBar);
         }
@@ -103,6 +109,9 @@ pub fn hit_test(state: &AppState, mx: i32, my: i32) -> Option<HitTarget> {
     }
     if BTN_FILTER_RECT.contains(lx, ly) {
         return Some(HitTarget::FilterBtn);
+    }
+    if BTN_UI_RECT.contains(lx, ly) {
+        return Some(HitTarget::UiBtn);
     }
     if DRAG_BAR_RECT.contains(lx, ly) {
         return Some(HitTarget::DragBar);
@@ -157,6 +166,18 @@ pub fn is_interactive(target: Option<HitTarget>) -> bool {
 pub fn tooltip_for(state: &AppState, target: HitTarget) -> Option<String> {
     match target {
         HitTarget::DragBar => None,
+        HitTarget::UiBtn => Some(match &state.live_hub {
+            Some(hub) if !hub.ui_url.is_empty() => format!(
+                "Open Live Inspector UI (:{}){} [U]",
+                hub.ui_port,
+                if hub.dap_port > 0 {
+                    format!(" + DAP :{}", hub.dap_port)
+                } else {
+                    String::new()
+                }
+            ),
+            _ => String::from("Launch & open Live Inspector Web UI [U]"),
+        }),
         HitTarget::FilterBtn => Some(String::from("Filter AHK vs ALL servers [F]")),
         HitTarget::ProbeAllBtn => Some(String::from("Probe MCPs & verify SHA-256 [R/F5]")),
         HitTarget::SmokeBtn => Some(String::from("Run live syntax parity smoke test [S]")),
@@ -224,6 +245,10 @@ mod tests {
             Some(HitTarget::ProbeAllBtn)
         );
         assert_eq!(
+            hit_test(&state, 550 + SHADOW_PAD, 20 + SHADOW_PAD),
+            Some(HitTarget::UiBtn)
+        );
+        assert_eq!(
             hit_test(&state, 100 + SHADOW_PAD, 20 + SHADOW_PAD),
             Some(HitTarget::DragBar)
         );
@@ -233,6 +258,10 @@ mod tests {
         );
 
         state.toggle_compact();
+        assert_eq!(
+            hit_test(&state, 365 + SHADOW_PAD, 20 + SHADOW_PAD),
+            Some(HitTarget::UiBtn)
+        );
         assert_eq!(
             hit_test(&state, 450 + SHADOW_PAD, 20 + SHADOW_PAD),
             Some(HitTarget::CompactBtn)

@@ -715,6 +715,81 @@ fn print_json_report(state: &AppState) {
     println!("{}", to_json_string(&JsonValue::Obj(root_fields)));
 }
 
+fn build_themed_ui_url(base_url: &str, theme_slug: &str) -> String {
+    let trimmed = base_url.trim_end_matches('/');
+    format!("{trimmed}/?theme={theme_slug}")
+}
+
+fn find_ahk_mcp_exe(state: &AppState) -> Option<std::path::PathBuf> {
+    let exe_name = if cfg!(windows) { "ahk-mcp.exe" } else { "ahk-mcp" };
+    if let Ok(cur) = std::env::current_exe()
+        && let Some(dir) = cur.parent()
+    {
+        let sibling = dir.join(exe_name);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+    for srv in &state.config.servers {
+        if let ahk_mcp_monitor_core::config::TransportSpec::Stdio { command, .. } = &srv.transport {
+            let low = command.to_ascii_lowercase();
+            if low.ends_with("ahk-mcp.exe") || low.ends_with("ahk-mcp") {
+                let p = std::path::PathBuf::from(command);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        if let Some(ref_mcp) = &srv.reference_mcp {
+            let low = ref_mcp.to_ascii_lowercase();
+            if low.ends_with("ahk-mcp.exe") || low.ends_with("ahk-mcp") {
+                let p = std::path::PathBuf::from(ref_mcp);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn open_or_launch_live_ui<F: Fn(&str) -> bool>(state: &mut AppState, opener: F) {
+    state.set_live_hub(discover::discover_live_hub());
+    let theme = state.theme.name();
+    let ui_url = state
+        .live_hub
+        .as_ref()
+        .filter(|h| !h.ui_url.is_empty())
+        .map(|h| build_themed_ui_url(&h.ui_url, theme));
+    if let Some(url) = ui_url {
+        if opener(&url) {
+            state.show_toast("OPENED LIVE INSPECTOR UI");
+        } else {
+            state.show_toast("COULD NOT OPEN UI URL");
+        }
+        return;
+    }
+
+    let Some(hub_exe) = find_ahk_mcp_exe(state) else {
+        state.show_toast("AHK-MCP.EXE NOT FOUND");
+        return;
+    };
+    let mut cmd = std::process::Command::new(&hub_exe);
+    cmd.args(["--co-debug", "--standalone", "--open", "--theme", theme])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    match cmd.spawn() {
+        Ok(_) => state.show_toast("LAUNCHED LIVE INSPECTOR UI"),
+        Err(_) => state.show_toast("FAILED TO LAUNCH LIVE UI"),
+    }
+}
+
 #[cfg(windows)]
 fn upsert_placement(placements: &mut Vec<(String, Anchor)>, entry: (String, Anchor)) {
     if let Some(pos) = placements.iter().position(|(m, _)| *m == entry.0) {
@@ -970,6 +1045,10 @@ fn run_windows_gui(
                         match target {
                             HitTarget::DragBar => win.begin_drag(),
                             HitTarget::CloseBtn => should_quit = true,
+                            HitTarget::UiBtn => {
+                                open_or_launch_live_ui(&mut state, open_path);
+                                need_redraw = true;
+                            }
                             HitTarget::PinBtn => {
                                 state.pinned = !state.pinned;
                                 win.set_topmost(state.pinned);
@@ -1355,23 +1434,7 @@ fn run_windows_gui(
                         need_redraw = true;
                     }
                     Key::Char('u') | Key::Char('U') => {
-                        state.set_live_hub(discover::discover_live_hub());
-                        let ui_url = state
-                            .live_hub
-                            .as_ref()
-                            .filter(|h| !h.ui_url.is_empty())
-                            .map(|h| h.ui_url.clone());
-                        match ui_url {
-                            Some(url) if open_path(&url) => {
-                                state.show_toast("OPENED LIVE DEBUG UI");
-                            }
-                            Some(_) => {
-                                state.show_toast("COULD NOT OPEN UI URL");
-                            }
-                            None => {
-                                state.show_toast("NO LIVE --ui HUB DETECTED");
-                            }
-                        }
+                        open_or_launch_live_ui(&mut state, open_path);
                         need_redraw = true;
                     }
                     Key::CtrlC => {
@@ -1732,6 +1795,10 @@ fn run_x11_gui(
                         match target {
                             HitTarget::DragBar => win.begin_drag(),
                             HitTarget::CloseBtn => should_quit = true,
+                            HitTarget::UiBtn => {
+                                open_or_launch_live_ui(&mut state, unix_open_path);
+                                need_redraw = true;
+                            }
                             HitTarget::PinBtn => {
                                 state.pinned = !state.pinned;
                                 win.set_topmost(state.pinned);
@@ -2002,23 +2069,7 @@ fn run_x11_gui(
                         need_redraw = true;
                     }
                     Key::Char('u') | Key::Char('U') => {
-                        state.set_live_hub(discover::discover_live_hub());
-                        let ui_url = state
-                            .live_hub
-                            .as_ref()
-                            .filter(|h| !h.ui_url.is_empty())
-                            .map(|h| h.ui_url.clone());
-                        match ui_url {
-                            Some(url) if unix_open_path(&url) => {
-                                state.show_toast("OPENED LIVE DEBUG UI");
-                            }
-                            Some(_) => {
-                                state.show_toast("COULD NOT OPEN UI URL");
-                            }
-                            None => {
-                                state.show_toast("NO LIVE --ui HUB DETECTED");
-                            }
-                        }
+                        open_or_launch_live_ui(&mut state, unix_open_path);
                         need_redraw = true;
                     }
                     Key::CtrlC => {

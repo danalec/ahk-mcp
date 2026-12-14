@@ -10,8 +10,8 @@ use crate::font::{draw_text, draw_text_clipped, draw_text_elided, measure_text};
 use crate::hit::{
     BTN_AUTO_RECT, BTN_CLOSE_RECT, BTN_COMPACT_RECT, BTN_COPY_RECT, BTN_FILTER_RECT, BTN_OPEN_RECT,
     BTN_PIN_RECT, BTN_PROBE_RECT, BTN_SMOKE_RECT, BTN_THEME_RECT, BTN_TOOLS_NEXT_RECT,
-    BTN_TOOLS_PREV_RECT, BTN_TOOLS_RECT, HitTarget, MINI_BTN_CLOSE_RECT, MINI_BTN_EXPAND_RECT,
-    MINI_BTN_PIN_RECT, MINI_BTN_PROBE_RECT, tooltip_for,
+    BTN_TOOLS_PREV_RECT, BTN_TOOLS_RECT, BTN_UI_RECT, HitTarget, MINI_BTN_CLOSE_RECT,
+    MINI_BTN_EXPAND_RECT, MINI_BTN_PIN_RECT, MINI_BTN_PROBE_RECT, MINI_BTN_UI_RECT, tooltip_for,
 };
 use crate::model::{
     AppState, CableKind, FilterMode, HashMatchState, NodeKind, PATCHBAY_VIEWPORT, ParityState,
@@ -174,9 +174,9 @@ fn render_mini_rack(surface: &mut Surface, state: &AppState, pal: &Palette, tick
     surface.draw_led_jewel(p_x + 10, 24, 4, state.parity_state.color_in(pal), p_lit, p_pulse, pal, tick);
     draw_text(surface, p_x + 19, 21, &ptxt, pal.text_primary, 1);
 
-    // Mini sparkline if room remains before MINI_BTN_PROBE_RECT (x = 386)
+    // Mini sparkline if room remains before MINI_BTN_UI_RECT (x = 354)
     let sp_x = p_x + pw + 8;
-    let sp_w = MINI_BTN_PROBE_RECT.x - sp_x - 8;
+    let sp_w = MINI_BTN_UI_RECT.x - sp_x - 8;
     if sp_w >= 40 {
         surface.draw_sparkline(
             sp_x,
@@ -191,6 +191,19 @@ fn render_mini_rack(surface: &mut Surface, state: &AppState, pal: &Palette, tick
         );
     }
 
+    let ui_live = state
+        .live_hub
+        .as_ref()
+        .is_some_and(|h| !h.ui_url.is_empty());
+    draw_button(
+        surface,
+        MINI_BTN_UI_RECT,
+        "UI",
+        matches!(state.hovered_hit, Some(HitTarget::UiBtn)),
+        ui_live,
+        hud,
+        pal,
+    );
     draw_button(
         surface,
         MINI_BTN_PROBE_RECT,
@@ -302,6 +315,27 @@ fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u
     draw_text(surface, px + 19, 22, &par_txt, pal.text_primary, 1);
 
     // Hardware control buttons
+    let ui_live = state
+        .live_hub
+        .as_ref()
+        .is_some_and(|h| !h.ui_url.is_empty());
+    draw_button(
+        surface,
+        BTN_UI_RECT,
+        "UI",
+        matches!(state.hovered_hit, Some(HitTarget::UiBtn)),
+        ui_live,
+        hud,
+        pal,
+    );
+    if ui_live {
+        surface.fill_circle(
+            BTN_UI_RECT.x + 6,
+            BTN_UI_RECT.y + BTN_UI_RECT.h / 2,
+            2,
+            pal.sem_green,
+        );
+    }
     let filter_txt = match state.filter {
         FilterMode::Ahk => "AHK",
         FilterMode::All => "ALL",

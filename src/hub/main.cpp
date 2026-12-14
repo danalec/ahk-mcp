@@ -21,6 +21,7 @@
 
 #include <winsock2.h>
 #include <windows.h>
+#include <shellapi.h>
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -28,6 +29,24 @@
 #include <string>
 
 namespace {
+
+HANDLE g_standalone_stop_ev = nullptr;
+
+BOOL WINAPI StandaloneCtrlHandler(DWORD ctrl_type)
+{
+    switch (ctrl_type)
+    {
+    case CTRL_C_EVENT:
+    case CTRL_BREAK_EVENT:
+    case CTRL_CLOSE_EVENT:
+    case CTRL_SHUTDOWN_EVENT:
+        if (g_standalone_stop_ev)
+            SetEvent(g_standalone_stop_ev);
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
 
 using enc::DirOf;
 using enc::EnvW;
@@ -235,6 +254,9 @@ int wmain(int argc, wchar_t **argv)
     bool has_web_ui = false;
     std::string web_ui_spec = "127.0.0.1:7331";
     bool co_debug = false;
+    bool standalone_ui = false;
+    bool open_browser = false;
+    std::string ui_theme;
     std::wstring cli_artifacts_dir;
     for (int i = 1; i < argc; ++i)
     {
@@ -247,6 +269,16 @@ int wmain(int argc, wchar_t **argv)
         if (a == L"--co-debug")
         {
             co_debug = true;
+            continue;
+        }
+        if (a == L"--standalone" || a == L"--serve")
+        {
+            standalone_ui = true;
+            continue;
+        }
+        if (a == L"--open")
+        {
+            open_browser = true;
             continue;
         }
         if (a == L"--dap-tcp")
@@ -286,7 +318,19 @@ int wmain(int argc, wchar_t **argv)
         }
         else if (a == L"--artifacts-dir")
             cli_artifacts_dir = argv[++i];
+        else if (a == L"--theme")
+        {
+            std::string raw = enc::ToLowerAscii(TrimAscii(enc::WideToUtf8(argv[++i])));
+            ui_theme.clear();
+            for (char c : raw)
+            {
+                if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
+                    ui_theme.push_back(c);
+            }
+        }
     }
+    if (standalone_ui && !has_web_ui && !has_dap_tcp)
+        co_debug = true;
     if (!explicit_config)
     {
         std::wstring env_cfg = EnvW(L"AHK_MCP_CONFIG");
@@ -665,6 +709,47 @@ int wmain(int argc, wchar_t **argv)
         hub::WebUiServer::WriteLiveHubDiscoveryFile(
             web_ui.Url(), web_ui.Port(), web_ui.Token(),
             dap_server.IsTcpRunning() ? dap_server.TcpPort() : 0);
+    }
+    if (open_browser && web_ui.IsRunning())
+    {
+        std::string url = web_ui.Url() + "/";
+        if (!ui_theme.empty())
+            url += "?theme=" + ui_theme;
+        ShellExecuteW(nullptr, L"open", enc::Utf8ToWide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    if (standalone_ui)
+    {
+        std::string banner =
+            "[ahk-mcp] Live Inspector UI: " +
+            (web_ui.IsRunning()
+                 ? (web_ui.Url() + "/" + (ui_theme.empty() ? std::string() : ("?theme=" + ui_theme)))
+                 : std::string("(disabled)")) +
+            " | DAP TCP: " +
+            (dap_server.IsTcpRunning()
+                 ? ("127.0.0.1:" + std::to_string((unsigned)dap_server.TcpPort()))
+                 : std::string("(disabled)")) +
+            " (Ctrl+C to stop)\n";
+        HANDLE h_err = GetStdHandle(STD_ERROR_HANDLE);
+        if (h_err && h_err != INVALID_HANDLE_VALUE)
+        {
+            DWORD wr = 0;
+            WriteFile(h_err, banner.data(), (DWORD)banner.size(), &wr, nullptr);
+        }
+        g_standalone_stop_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        SetConsoleCtrlHandler(StandaloneCtrlHandler, TRUE);
+        if (g_standalone_stop_ev)
+            WaitForSingleObject(g_standalone_stop_ev, INFINITE);
+        SetConsoleCtrlHandler(StandaloneCtrlHandler, FALSE);
+        if (g_standalone_stop_ev)
+        {
+            CloseHandle(g_standalone_stop_ev);
+            g_standalone_stop_ev = nullptr;
+        }
+        hub::WebUiServer::RemoveLiveHubDiscoveryFile();
+        web_ui.Stop();
+        dap_server.StopTcpServer();
+        upstreams.StopAll();
+        return 0;
     }
 
     upstreams.SetToolsChangedNotifier([&client_ready] {

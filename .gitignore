@@ -18,3 +18,6 @@ oracles.json
 oracles/
 monitor/target/
 monitor/target-win/
+.dist/
+.wix/
+*.wixpdb

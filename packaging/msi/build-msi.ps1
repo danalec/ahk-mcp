@@ -71,7 +71,7 @@ foreach ($b in $reqBins) {
     }
 }
 
-$reqDocs = @('README.md', 'LICENSE', 'NOTICE', 'oracles.example.json', 'fetch-oracles.ps1')
+$reqDocs = @('README.md', 'LICENSE', 'NOTICE', 'oracles.example.json', 'fetch-oracles.ps1', 'ahk-mcp-ui.cmd')
 foreach ($d in $reqDocs) {
     $p = Join-Path $root $d
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
@@ -102,9 +102,17 @@ foreach ($t in $reqTools) {
     }
 }
 
+$reqScripts = @('launch-inspector.ps1')
+foreach ($s in $reqScripts) {
+    $p = Join-Path $root "scripts\$s"
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
+        throw "missing required script: $p"
+    }
+}
+
 $stage = Join-Path $root ".dist\stage-msi-$Version-x86_64"
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-New-Item -ItemType Directory -Force -Path $stage, (Join-Path $stage 'profiles'), (Join-Path $stage 'tools') | Out-Null
+New-Item -ItemType Directory -Force -Path $stage, (Join-Path $stage 'profiles'), (Join-Path $stage 'tools'), (Join-Path $stage 'scripts') | Out-Null
 
 try {
     foreach ($b in $reqBins) {
@@ -118,6 +126,9 @@ try {
     }
     foreach ($t in $reqTools) {
         Copy-Item -LiteralPath (Join-Path $root "tools\$t") -Destination (Join-Path $stage "tools\$t") -Force
+    }
+    foreach ($s in $reqScripts) {
+        Copy-Item -LiteralPath (Join-Path $root "scripts\$s") -Destination (Join-Path $stage "scripts\$s") -Force
     }
 
     # --- 4. wix build --------------------------------------------------------

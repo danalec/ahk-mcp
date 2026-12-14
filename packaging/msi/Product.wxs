@@ -56,6 +56,7 @@
       <Directory Id="INSTALLFOLDER" Name="ahk-mcp">
         <Directory Id="ProfilesFolder" Name="profiles" />
         <Directory Id="ToolsFolder" Name="tools" />
+        <Directory Id="ScriptsFolder" Name="scripts" />
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
@@ -79,6 +80,7 @@
         <File Id="NOTICE" Source="$(var.Stage)\NOTICE" />
         <File Id="oracles.example.json" Source="$(var.Stage)\oracles.example.json" />
         <File Id="fetch_oracles.ps1" Name="fetch-oracles.ps1" Source="$(var.Stage)\fetch-oracles.ps1" />
+        <File Id="ahk_mcp_ui.cmd" Name="ahk-mcp-ui.cmd" Source="$(var.Stage)\ahk-mcp-ui.cmd" />
         <RegistryValue Root="HKLM" Key="Software\danalec\ahk-mcp" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
         <RegistryValue Root="HKLM" Key="Software\danalec\ahk-mcp" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" />
         <RegistryValue Root="HKLM" Key="Software\danalec\ahk-mcp" Name="Version" Type="string" Value="$(var.Version)" />
@@ -100,6 +102,13 @@
                   Icon="AhkMcp.exe"
                   WorkingDirectory="INSTALLFOLDER"
                   Description="Floating VST-patchbay MCP semaphore &amp; hash monitor" />
+        <Shortcut Id="LiveInspectorMenuShortcut"
+                  Directory="AhkMcpMenuFolder"
+                  Name="AHK-MCP Live Inspector"
+                  Target="[INSTALLFOLDER]ahk-mcp-ui.cmd"
+                  Icon="AhkMcp.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Description="Launch AHK-MCP Live Inspector &amp; Co-Debugger in browser" />
         <RemoveFolder Id="RemoveMenuFolder" Directory="AhkMcpMenuFolder" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\danalec\ahk-mcp" Name="ShortcutInstalled" Type="integer" Value="1" KeyPath="yes" />
       </Component>
@@ -131,11 +140,19 @@
       </Component>
     </DirectoryRef>
 
+    <DirectoryRef Id="ScriptsFolder">
+      <Component Id="Scripts" Guid="F1B4C2D8-7E9A-4B15-8C62-3D0E5F9A2B07">
+        <File Id="launch_inspector.ps1" Name="launch-inspector.ps1" Source="$(var.Stage)\scripts\launch-inspector.ps1" />
+        <RegistryValue Root="HKLM" Key="Software\danalec\ahk-mcp" Name="ScriptsInstalled" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
     <Feature Id="Main" Title="ahk-mcp" Level="1" ConfigurableDirectory="INSTALLFOLDER">
       <ComponentRef Id="CoreBinaries" />
       <ComponentRef Id="DocumentsAndConfig" />
       <ComponentRef Id="Profiles" />
       <ComponentRef Id="Tools" />
+      <ComponentRef Id="Scripts" />
       <Feature Id="PathFeature" Title="Add to system PATH" Level="1" AllowAdvertise="no">
         <Level Value="0" Condition="ADDTOPATH = &quot;0&quot;" />
         <ComponentRef Id="MachinePath" />

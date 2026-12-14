@@ -8,7 +8,7 @@ Because AutoHotkey (`v1.1`, `v2.0`, `v2.1-alpha`, `AutoHotkey_H`) and `ahk-mcp`'
 
 | OS / Environment | Native Core (`ahk-mcp.exe` + Injector/DLL) | AutoHotkey Execution & DBGp | VST Monitor (`ahk-mcp-monitor`) | Oracle & Profile Scripts (`tools/*.py`) | Test Suite (`test/run.py`) |
 |---|---|---|---|---|---|
-| **Windows 10 / 11 (x64)** | Full native | Full native (`v1`, `v2`, `v2.1`, `h-v1`, `h-v2`, Rust `ahk`) | Full Win32 GUI + tray + CLI | Full native | Full (all 17 gates) |
+| **Windows 10 / 11 (x64)** | Full native | Full native (`v1`, `v2`, `v2.1`, `h-v1`, `h-v2`, Rust `ahk`) | Full Win32 GUI + tray + CLI | Full native | Full (all 21 gates) |
 | **WSL2 (Linux on Windows)** | Via WSL–Windows interop (`ahk-mcp.exe`) | Full via interop (repo on `/mnt/c/...`) | Win32 `.exe` OR native Linux X11 binary under WSLg | `python.exe` (full) or `python3` (downloads/inspection) | Full via `python.exe -I test\run.py` |
 | **Linux & FreeBSD** | Connect remotely (Windows host / Rust `ahk --serve`) | Remote only (Win32 API required locally) | Native X11 floating GUI (`dlopen("libX11.so.6")`) + CLI (`--check`, `--json`, `--dump-bmp`) | `python3 tools/fetch_oracles.py` / `probe_profile.py` | Remote / monitor CLI checks only |
 | **macOS** | Connect remotely (Windows VM/host / Rust `ahk --serve`) | Remote only (Win32 API required locally) | Native headless CLI (`--check`, `--json`, `--smoke`, `--dump-bmp`); GUI targets Win32/X11 | `python3 tools/fetch_oracles.py` / `probe_profile.py` | Remote / monitor CLI checks only |
@@ -17,7 +17,22 @@ Because AutoHotkey (`v1.1`, `v2.0`, `v2.1-alpha`, `AutoHotkey_H`) and `ahk-mcp`'
 
 ## 1. Windows 10 / 11 (Full Native Setup)
 
-### Prerequisites
+### Quick Install (Prebuilt Release)
+
+For most users, no compiler is required — download the installer from [GitHub Releases](https://github.com/danalec/ahk-mcp/releases/latest) (`ahk-mcp-<ver>-x86_64-setup.exe` or `.msi`), or install the portable suite with one PowerShell command:
+
+```powershell
+irm https://raw.githubusercontent.com/danalec/ahk-mcp/main/install.ps1 | iex
+```
+
+Then fetch AutoHotkey runtimes and open the browser Live Inspector:
+
+```powershell
+fetch-oracles.ps1 download all --pin-profiles --verify --smoke
+ahk-mcp-ui.cmd
+```
+
+### Build from Source — Prerequisites
 
 - **Visual Studio 2022 / Build Tools** with the **Desktop development with C++** workload, including **both x64 and x86 MSVC build tools** (`vcvars64.bat` and `vcvars32.bat`).
 - **Python 3.10+** (`python` on `PATH`) for oracle fetching, profile verification, and running `test\run.py`.
@@ -43,7 +58,7 @@ Copy-Item .\oracles.example.json .\oracles.json
 # 4. Optional: build the floating VST-Patchbay Monitor:
 .\monitor\build.ps1
 
-# 5. Run all 17 regression gates:
+# 5. Run all 21 regression gates:
 python -I test\run.py
 ```
 
@@ -120,10 +135,13 @@ python.exe -I -u 'C:\path\to\ahk-mcp\test\run.py' < /dev/null
 - **For the floating GUI** *(optional)*: An X11 or XWayland session with `libX11.so.6` installed (standard on X11 desktops and WSLg) and `DISPLAY` set in the environment. Headless CLI mode works with **no X11 libraries installed**.
 - **Python 3.10+** *(optional)* for `tools/fetch_oracles.py` and `tools/probe_profile.py`.
 
-### Build & Run `ahk-mcp-monitor`
+### Quick Install & Run `ahk-mcp-monitor`
 
 ```bash
-# Build native release binary (outputs monitor/target/release/ahk-mcp-monitor):
+# Install prebuilt x86_64 / ARM64 monitor binary (Linux):
+curl -fsSL https://raw.githubusercontent.com/danalec/ahk-mcp/main/install.sh | sh
+
+# Or build native release binary from source (Linux & FreeBSD):
 cargo build --release --manifest-path monitor/Cargo.toml
 
 # Launch floating VST patchbay GUI (uses ~/.gemini/antigravity/mcp_config.json):
@@ -159,7 +177,13 @@ cargo build --release --manifest-path monitor/Cargo.toml
 
 ## 4. macOS
 
-On macOS, `ahk-mcp-monitor` compiles natively with `cargo` for **headless diagnostics, JSON reporting, and BMP chassis snapshots**:
+Quick install of prebuilt universal `ahk-mcp-monitor`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/danalec/ahk-mcp/main/install.sh | sh
+```
+
+Or build natively with `cargo` for **headless diagnostics, JSON reporting, and BMP chassis snapshots**:
 
 ```bash
 cargo build --release --manifest-path monitor/Cargo.toml

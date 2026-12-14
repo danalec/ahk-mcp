@@ -107,6 +107,8 @@ dap.configurations.autohotkey = {
 
 ## 2. Embedded Live Inspector Web UI (`--ui` & `debug_ui`)
 
+![AHK-MCP Live Inspector — Evangelion UI](./images/live-inspector-eva.png)
+
 Start the loopback-only HTTP/1.1 + SSE dashboard directly via [`ahk-mcp-ui.cmd`](../ahk-mcp-ui.cmd), CLI (`--ui 7331` / `--co-debug --standalone --open`), the **`[UI]`** button in `ahk-mcp-monitor.exe`, or dynamically from any MCP session via `debug_ui`:
 
 ```json

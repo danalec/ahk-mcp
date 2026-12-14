@@ -1,0 +1,217 @@
+---
+name: Release
+
+# Builds and publishes GitHub Release installers, portable archives, monitor builds & SHA256SUMS:
+#   git tag v2.0.0 && git push github v2.0.0
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v2.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: CI Gate
+    uses: ./.github/workflows/ci.yml
+
+  build-windows:
+    name: Windows Suite & Installer (x64+x86)
+    needs: ci
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Resolve release tag & semver
+        id: ver
+        shell: pwsh
+        run: |
+          $raw = "${{ inputs.tag || github.ref_name }}"
+          if (-not $raw.StartsWith("v")) { $raw = "v$raw" }
+          $ver = $raw.TrimStart("v")
+          if ($ver -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Release tag '$raw' must follow vX.Y.Z (e.g. v2.0.0)."
+          }
+          "tag=$raw" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Build ahk-mcp (x64/x86) & Rust ahk-mcp-monitor
+        shell: pwsh
+        run: ./build.ps1 -WithMonitor
+
+      - name: Build WiX 7 MSI & Dark-Theme setup.exe
+        shell: pwsh
+        run: |
+          ./packaging/build-installer.ps1 -Version "${{ steps.ver.outputs.version }}" -Force
+
+      - name: Package portable x86_64 Windows zip
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $stage = ".dist/portable-$tag"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage, "$stage/profiles", "$stage/tools", "$stage/scripts" | Out-Null
+
+          Copy-Item "bin/ahk-mcp.exe", "bin/ahk-mcp-agent-x64.dll", "bin/ahk-mcp-agent-x86.dll", `
+                    "bin/ahk-mcp-launch-x64.exe", "bin/ahk-mcp-launch-x86.exe", "bin/ahk-mcp-monitor.exe" `
+                    -Destination $stage -Force
+          Copy-Item "README.md", "LICENSE", "NOTICE", "oracles.example.json", "fetch-oracles.ps1", "ahk-mcp-ui.cmd" `
+                    -Destination $stage -Force
+          Copy-Item "profiles/*.json" -Destination "$stage/profiles" -Force
+          Copy-Item "tools/fetch_oracles.py", "tools/probe_profile.py" -Destination "$stage/tools" -Force
+          Copy-Item "scripts/launch-inspector.ps1" -Destination "$stage/scripts" -Force
+
+          $zipOut = ".dist/ahk-mcp-$tag-x86_64-windows.zip"
+          if (Test-Path $zipOut) { Remove-Item -Force $zipOut }
+          Compress-Archive -Path "$stage/*" -DestinationPath $zipOut -CompressionLevel Optimal
+          Remove-Item -Recurse -Force $stage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: |
+            .dist/ahk-mcp-*-x86_64-setup.exe
+            .dist/ahk-mcp-*-x86_64.msi
+            .dist/ahk-mcp-*-x86_64-windows.zip
+          if-no-files-found: error
+
+  build-monitor-linux:
+    name: Monitor (${{ matrix.asset }})
+    needs: ci
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - asset: x86_64-linux
+            os: ubuntu-latest
+          - asset: aarch64-linux
+            os: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build ahk-mcp-monitor
+        run: cargo build --release --manifest-path monitor/Cargo.toml
+      - name: Package Linux monitor tarball
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
+          mkdir -p dist-linux
+          cp monitor/target/release/ahk-mcp-monitor dist-linux/
+          cp README.md LICENSE NOTICE dist-linux/
+          strip dist-linux/ahk-mcp-monitor || true
+          tar -czf "ahk-mcp-monitor-${TAG}-${{ matrix.asset }}.tar.gz" -C dist-linux ahk-mcp-monitor README.md LICENSE NOTICE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monitor-${{ matrix.asset }}
+          path: ahk-mcp-monitor-*.tar.gz
+          if-no-files-found: error
+
+  build-monitor-macos:
+    name: Monitor (universal-macos)
+    needs: ci
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build universal macOS monitor binary
+        run: |
+          cargo build --release --manifest-path monitor/Cargo.toml --target aarch64-apple-darwin
+          cargo build --release --manifest-path monitor/Cargo.toml --target x86_64-apple-darwin
+          mkdir -p dist-macos
+          lipo -create \
+            monitor/target/aarch64-apple-darwin/release/ahk-mcp-monitor \
+            monitor/target/x86_64-apple-darwin/release/ahk-mcp-monitor \
+            -output dist-macos/ahk-mcp-monitor
+          chmod +x dist-macos/ahk-mcp-monitor
+      - name: Package macOS monitor tarball
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
+          cp README.md LICENSE NOTICE dist-macos/
+          tar -czf "ahk-mcp-monitor-${TAG}-universal-macos.tar.gz" -C dist-macos ahk-mcp-monitor README.md LICENSE NOTICE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monitor-universal-macos
+          path: ahk-mcp-monitor-*-universal-macos.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-windows, build-monitor-linux, build-monitor-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS & Release Notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
+          VER="${TAG#v}"
+          BASE="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+          RAW="https://raw.githubusercontent.com/${{ github.repository }}/main"
+
+          (cd release-assets && LC_ALL=C sha256sum ahk-mcp* | sort -k2 > SHA256SUMS)
+          ls -lh release-assets
+
+          python3 - "$TAG" "$VER" "$BASE" "$RAW" "${{ github.repository }}" <<'PY'
+          import sys, textwrap
+          tag, ver, base, raw, repo = sys.argv[1:6]
+          notes = textwrap.dedent(f"""\
+          In-memory MCP debugger, flight recorder, hardware watchpoints, Live Inspector Web UI, and floating VST monitor for unmodified AutoHotkey (v1.1 / v2.0 / v2.1 / AHK_H).
+
+          ### Quick Install
+
+          | Platform | Recommended (one-click download or command) | Notes |
+          |---|---|---|
+          | **Windows (x64 & x86 AHK)** | **[Download Installer (64-bit)]({base}/ahk-mcp-{ver}-x86_64-setup.exe)** · [MSI (x64)]({base}/ahk-mcp-{ver}-x86_64.msi) · [Portable (.zip)]({base}/ahk-mcp-{tag}-x86_64-windows.zip)<br>`irm {raw}/install.ps1 \\| iex` | Installs `ahk-mcp.exe`, x64/x86 agents, `ahk-mcp-monitor.exe`, Start Menu shortcuts (`AHK-MCP Live Inspector` & `AHK-MCP Monitor`), and adds to `PATH`. After installing, run `fetch-oracles.ps1 download all --verify` and double-click `ahk-mcp-ui.cmd`. |
+          | **macOS** | **[Download Monitor Universal (.tar.gz)]({base}/ahk-mcp-monitor-{tag}-universal-macos.tar.gz)**<br>`curl -fsSL {raw}/install.sh \\| sh` | Universal `ahk-mcp-monitor` binary (Apple Silicon + Intel) for headless CLI checks & remote monitoring. Full AHK script execution/debugging runs on Windows. |
+          | **Linux & FreeBSD** | `curl -fsSL {raw}/install.sh \\| sh`<br>[Monitor x86_64 (.tar.gz)]({base}/ahk-mcp-monitor-{tag}-x86_64-linux.tar.gz) · [Monitor ARM64 (.tar.gz)]({base}/ahk-mcp-monitor-{tag}-aarch64-linux.tar.gz) | Native X11 floating `ahk-mcp-monitor` + CLI. Connect remotely to a Windows host or build on BSD via `cargo build --release --manifest-path monitor/Cargo.toml`. |
+
+          <details>
+          <summary>All standalone archives, checksums, and getting-started guides</summary>
+
+          - **SHA-256 Checksums**: [SHA256SUMS]({base}/SHA256SUMS)
+          - **Windows Installer & Portable**: `ahk-mcp-{ver}-x86_64-setup.exe`, `ahk-mcp-{ver}-x86_64.msi`, `ahk-mcp-{tag}-x86_64-windows.zip`
+          - **Monitor Archives**: `ahk-mcp-monitor-{tag}-x86_64-linux.tar.gz`, `ahk-mcp-monitor-{tag}-aarch64-linux.tar.gz`, `ahk-mcp-monitor-{tag}-universal-macos.tar.gz`
+          - **Guides**: [Interactive Debugger & Live Inspector](https://github.com/{repo}/blob/main/docs/interactive-debugger.md) · [Setup by OS](https://github.com/{repo}/blob/main/docs/setup-by-os.md) · [VST-Patchbay Monitor](https://github.com/{repo}/blob/main/docs/monitor.md)
+
+          </details>
+          """)
+          with open("release-notes.md", "w", encoding="utf-8") as fh:
+              fh.write(notes)
+          PY
+
+      - name: Create GitHub Release (skip if tag already released)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; skipping publish."
+            exit 0
+          fi
+          gh release create "$TAG" release-assets/* \
+            --title "ahk-mcp $TAG" \
+            --notes-file release-notes.md

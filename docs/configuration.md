@@ -25,8 +25,14 @@ Copy [`oracles.example.json`](../oracles.example.json) to `oracles.json` (gitign
   - `--rust-ahk-sha256 <hex>` / `AHK_MCP_RUST_AHK_SHA256` / `security.rustAhkSha256` and `--no-rust-desktop-isolation` / `security.isolateRustDesktop`
 - **Live runtime updates (`oracle_config`)**: inspect, set, swap hashes (`sha256` or `adopt_current_hash: true`), clear back to defaults, reload `profiles/*.json`, or persist changes to `oracles.json` without restarting `ahk-mcp.exe`.
 - `--upstream <name>=<command line | http(s)://url | tcp://host:port | {json spec}>` (repeatable) — aggregate a third-party MCP server (see below).
-- `--tool-profile <full|compact>` or `AHK_MCP_TOOL_PROFILE` (or `"toolProfile"` in `oracles.json`; defaults to `full`): `compact` limits `tools/list` to 9 core tools (`version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, `pipeline_run`) while keeping all 46 built-ins and `"exposure": "deferred"` upstream tools searchable via `tool_search` and callable via `tool_call` / `pipeline_run`.
+- `--tool-profile <full|compact>` or `AHK_MCP_TOOL_PROFILE` (or `"toolProfile"` in `oracles.json`; defaults to `full`): `compact` limits `tools/list` to 9 core tools (`version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, `pipeline_run`) while keeping all 50 built-ins and `"exposure": "deferred"` upstream tools searchable via `tool_search` and callable via `tool_call` / `pipeline_run`.
 - `--max-inline-bytes <bytes>` or `AHK_MCP_MAX_INLINE_BYTES` (defaults to `12288` in `compact` profile, `0`/disabled in `full` unless configured via `"artifacts": { "maxInlineBytes": ... }`), `--max-artifact-bytes <bytes>` (default 64 MiB LRU RAM cap), and `--artifacts-dir <dir>` / `AHK_MCP_ARTIFACTS_DIR` (optional disk persistence for cross-process `artifactId` sharing). Pass `"inline": true` on any `tools/call` to bypass spilling.
+- **Interactive Debugger, Live Inspector UI & DAP flags** (see [interactive-debugger.md](./interactive-debugger.md)):
+  - `--dap` (standalone stdio Debug Adapter Protocol) or `--dap-tcp <host:port>` (loopback TCP DAP, default `127.0.0.1:4711`)
+  - `--ui <host:port>` (embedded loopback HTTP/SSE Live Inspector, default `127.0.0.1:7331`)
+  - `--co-debug` (starts both `--dap-tcp` and `--ui` alongside MCP stdio, advertising `%LOCALAPPDATA%\ahk-mcp\live-hub.json`)
+  - `--standalone` / `--serve` (keeps `--ui` / `--dap-tcp` running cleanly without stdin until `Ctrl+C`)
+  - `--open` (opens the Live Inspector in the default browser) and `--theme <id>` (pre-selects one of the 14 monitor themes, e.g. `eva`, `synthwave`, `silver`)
 
 ## Context-Efficient Tool RAG, Artifact Store & Declarative DAG
 
@@ -53,18 +59,18 @@ Copy [`oracles.example.json`](../oracles.example.json) to `oracles.json` (gitign
 }
 ```
 
-## Exposed MCP Tools (46 built-in + upstream tools)
+## Exposed MCP Tools (50 built-in + upstream tools)
 
-When `--tool-profile compact` is active, `tools/list` exposes the **9 core tools**: `version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, and `pipeline_run`. All 46 built-ins remain discoverable via `tool_search` and callable via `tool_call` or `pipeline_run`.
+When `--tool-profile compact` is active, `tools/list` exposes the **9 core tools**: `version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, and `pipeline_run`. All 50 built-ins remain discoverable via `tool_search` and callable via `tool_call` or `pipeline_run`.
 
 | Category | Tools |
 |---|---|
 | Routing, Config & Validation | `version`, `oracle_config`, `check`, `run` (`render_gui?`, `block_hooks?`, `key_history?`), `probe_matrix` |
 | Context RAG, Artifacts & DAG | `tool_search`, `tool_call`, `artifact_query`, `pipeline_run` |
 | Upstream MCP Aggregation | `upstream_config`, `upstream_call`, plus every aggregated `<prefix>__<tool>` |
-| DBGp Debug Control | `debug_launch` (`suppress_dialogs?`, `render_gui?`, `block_hooks?`), `debug_attach`, `debug_detach`, `debug_terminate`, `debug_sessions`, `debug_continue`, `debug_pause`, `debug_step` |
+| DBGp Debug Control & Live UI | `debug_launch` (`suppress_dialogs?`, `render_gui?`, `block_hooks?`), `debug_attach`, `debug_detach`, `debug_terminate`, `debug_sessions`, `debug_processes`, `debug_ui`, `debug_continue`, `debug_pause`, `debug_step` |
 | Breakpoints & Stack | `breakpoint_set` (line, exception, `condition`, `hit_condition`/`hit_value`, `log_message`), `breakpoint_list`, `breakpoint_remove`, `breakpoint_update`, `stack_get`, `vars_get`, `var_set` |
-| Flight Recorder & Profiler | `trace_control` (`win32_categories`: `file|window|registry|dll|process|com`, `trace_calls`), `trace_read`, `profile_get` (`hotspots` + `callHotspots`) |
+| Flight Recorder, Time-Travel & Profiler | `trace_control` (`win32_categories`: `file|window|registry|dll|process|com`, `trace_calls`), `trace_read`, `profile_get` (`hotspots` + `callHotspots`), `timeline_read`, `trace_export` (`html` \| `speedscope`) |
 | KeyHistory, Hotkeys & Hooks | `key_history` (`read`, `clear`, `hotkeys`, `hooks`, `toggle_hooks`, `reclaim_hooks`, `inject`, `conflicts`) |
 | Runtime Inspection, Memory & Eval | `symbols_list`, `runtime_inspect` (`aspect`: `hotkeys`\|`key_history`\|`all`), `gui_render`, `modules_list`, `memory_read`, `eval`, `call` |
 | Hardware Watchpoints & Diff | `watchpoint_set`, `watchpoint_remove`, `diff_trace`, `rust_ahk_surface` |

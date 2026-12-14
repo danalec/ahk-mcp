@@ -12,8 +12,8 @@ Builds the canonical per-machine **Windows Installer** (`.msi`) and the **dark-t
 - `packaging/msi/` — canonical per-machine WiX 7 `.msi` (`Product.wxs`, `build-msi.ps1`, `msi-version.ps1`, `msi-product-code.ps1`, `license.rtf`) installing:
   - `ahk-mcp.exe`, `ahk-mcp-agent-{x64,x86}.dll`, `ahk-mcp-launch-{x64,x86}.exe`, `ahk-mcp-monitor.exe`
   - `profiles/*.json`, `tools/{fetch_oracles.py,probe_profile.py}`
-  - `README.md`, `LICENSE`, `NOTICE`, `oracles.example.json`, `fetch-oracles.ps1`
-  - Machine `PATH` (`ADDTOPATH`) & Start Menu shortcut for `AHK-MCP Monitor` (`CREATESHORTCUT`)
+  - `README.md`, `LICENSE`, `NOTICE`, `oracles.example.json`, `fetch-oracles.ps1`, `ahk-mcp-ui.cmd`, `scripts/launch-inspector.ps1`
+  - Machine `PATH` (`ADDTOPATH`) & Start Menu shortcuts for `AHK-MCP Monitor` and `AHK-MCP Live Inspector` (`CREATESHORTCUT`)
   - Upgrade state keys under `HKLM\Software\danalec\ahk-mcp`
 - `packaging/setup/` — compact single-window dark Burn bootstrapper (`Bundle.wxs`, `DarkTheme.xml`, `build-setup.ps1`) embedding the `.msi` (`Visible="no"`), offering an `Options` dialog (install folder, PATH toggle, Start Menu shortcut toggle), live progress, and a **Launch** button for `ahk-mcp-monitor.exe`.
 

@@ -1,85 +1,95 @@
+<p align="center">
+  <img src="resources/logo.png" width="128" height="128" alt="ahk-mcp" />
+</p>
+
 # ahk-mcp
 
-An in-memory MCP debugger, flight recorder, profiler, hardware watchpoint, key-hook inspector, and upstream MCP aggregator for **unmodified AutoHotkey** (`v1.1`, `v2.0`, `v2.1-alpha`, `AutoHotkey_H v1/v2`, x64/x86) and sibling Rust `ahk` runtimes.
+**An in-memory MCP debugger, flight recorder, hardware watchpoint & KeyHistory inspector, and browser Live Inspector for unmodified AutoHotkey (`v1.1`, `v2.0`, `v2.1-alpha`, `AutoHotkey_H v1/v2`).**
 
-![AHK-MCP Patchbay Monitor (Full VST Rack)](./docs/images/ahk-mcp-monitor.png)
+Debug scripts silently with zero popup interruptions, visualize hotkeys and profiler hotspots live in your browser (**Evangelion UI** + 13 hardware themes), inspect processes with a floating VST patchbay monitor, or connect any MCP / DAP client cleanly.
 
-![AHK-MCP Patchbay Monitor (Compact Mini-Rack)](./docs/images/ahk-mcp-monitor-mini.png)
+- **Docs:** [`docs/setup-by-os.md`](./docs/setup-by-os.md) · **Live Inspector & DAP:** [`docs/interactive-debugger.md`](./docs/interactive-debugger.md)
+- **Monitor Guide:** [`docs/monitor.md`](./docs/monitor.md) · **Tools (50 built-ins):** [`docs/configuration.md`](./docs/configuration.md)
+- **Companion Rust interpreter:** [`danalec/ahk`](https://github.com/danalec/ahk) · **Downloads:** [GitHub Releases](https://github.com/danalec/ahk-mcp/releases/latest)
 
-*Optional floating VST-Patchbay monitor (`bin\ahk-mcp-monitor.exe`) — probes configured MCP servers in parallel with traffic-light semaphores, SHA-256 hash LEDs, RTT sparklines, and 14 hardware themes. See [docs/monitor.md](./docs/monitor.md).*
+---
+
+![AHK-MCP Live Inspector — Evangelion UI](./docs/images/live-inspector-eva.png)
+
+![AHK-MCP Patchbay Monitor — Full VST Rack](./docs/images/ahk-mcp-monitor-eva.png)
+
+![AHK-MCP Patchbay Monitor — Mini-Rack](./docs/images/ahk-mcp-monitor-eva-mini.png)
+
+---
+
+## Install
+
+| Platform | Quickest install | Guide |
+|---|---|---|
+| **Windows 10/11** (Full Suite) | Download `-setup.exe` / `.msi` from [GitHub Releases](https://github.com/danalec/ahk-mcp/releases/latest), or run:<br>`irm https://raw.githubusercontent.com/danalec/ahk-mcp/main/install.ps1 \| iex` | [Windows guide](./docs/setup-by-os.md#1-windows-10--11-full-native-setup) |
+| **Linux / macOS** (`ahk-mcp-monitor`) | `curl -fsSL https://raw.githubusercontent.com/danalec/ahk-mcp/main/install.sh \| sh` | [Linux & macOS guide](./docs/setup-by-os.md#3-linux--freebsd) |
+| **Build from Source** (Windows MSVC + Rust) | `.\build.ps1 -WithMonitor` | [Setup by OS](./docs/setup-by-os.md) |
+
+---
+
+## Quick Start (3 steps)
+
+1. **Get or link AutoHotkey runtimes** (auto-organized under `oracles\`, never bundled):
+
+   ```powershell
+   .\fetch-oracles.ps1 download all --pin-profiles --verify --smoke
+   # Or map existing local installs:
+   .\fetch-oracles.ps1 use v2="C:\Program Files\AutoHotkey\v2" h-v2="D:\Tools\AutoHotkey_H"
+   ```
+
+2. **Open the browser Live Inspector** (no IDE setup required):
+
+   ```powershell
+   .\ahk-mcp-ui.cmd
+   # Or open the floating monitor and click [UI] (or press U):
+   .\bin\ahk-mcp-monitor.exe --mini --theme eva
+   ```
+
+3. **Connect your MCP or DAP client** (Antigravity, Claude Desktop, Neovim, Zed):
+
+   ```powershell
+   # Low-token MCP server (9 core tools + search for all 50):
+   .\bin\ahk-mcp.exe --tool-profile compact
+   # Standalone DAP adapter, or Co-Debug (MCP + Browser UI + DAP TCP together):
+   .\bin\ahk-mcp.exe --dap
+   .\bin\ahk-mcp.exe --co-debug
+   ```
+
+Verify all 21 regression suites locally with `python -I test\run.py`.
+
+---
 
 ## Highlights
 
 - **Interactive Debugger, Native DAP & Live Inspector (`--dap`, `--ui`, `--co-debug`, `.\ahk-mcp-ui.cmd`)**: Speak native Debug Adapter Protocol (`Content-Length` stdio/TCP) for Neovim, Zed, or any DAP-compatible client — with `DR0–DR3` hardware Data Breakpoints, Live Watch, offline Time-Travel HTML / Speedscope export (`timeline_read`, `trace_export`), an embedded loopback HTTP/SSE Live Inspector (`debug_ui`) featuring all **14 `ahk-mcp-monitor` themes** (default **Evangelion UI**), a 1-click browser launcher ([`ahk-mcp-ui.cmd`](./ahk-mcp-ui.cmd) / [`scripts/launch-inspector.ps1`](./scripts/launch-inspector.ps1)), clickable **`[UI]`** shortcut in `ahk-mcp-monitor.exe`, and simultaneous **Multi-Client Co-Debugging** (MCP + DAP + Web UI) on the same session. See [docs/interactive-debugger.md](./docs/interactive-debugger.md).
-- **Zero-Popup & Memory-Only GUI Debugging**: Intercepts `MsgBox`/error popups in-process and renders GUIs strictly in memory by default, letting you inspect controls or show windows on demand via `gui_render`.
-- **First-Class `key_history`, Hook Virtualization & `KeyManager.ahk`**: Allocation-free 4096-entry KeyHistory/Hotkey/Hook tracker (`key_history`), `block_hooks` virtualization, live `toggle_hooks`/`reclaim_hooks`, deterministic `WM_HOTKEY`/`KBDLLHOOKSTRUCT` injection, static + cross-script conflict detection, and a modular AHK v2 layer framework (`tools/ahk/KeyManager.ahk`).
-- **Deep Live Instrumentation**: Interactive DBGp debugging (`eval`, `call`, conditional/hit-count breakpoints, live attach), inline prologue flight recorder & QPC profiler, Win32/COM/`DllCall` boundary tracing, `DR0`–`DR3` watchpoints, VEH crash telemetry, and optional GhydraMCP REST integration.
-- **Context-Efficient MCP Aggregator**: Built-in `--tool-profile compact` (9 core tools out of 50 built-ins), BM25/hybrid `tool_search` + `tool_call`, LRU RAM `ArtifactStore` (`artifact_query`), parallel DAG orchestration (`pipeline_run`), and stdio/Streamable HTTP/TCP upstream aggregation.
-- **Hardened by Security 3-Lite**: Elastic RAM Job limits, secret env-var sanitization, optional Low Integrity desktops (`S-1-16-4096`), and runtime config locking (`--lock-config`).
+- **Zero-Popup & Memory-Only GUI Debugging**: Intercepts `MsgBox`/error popups in-process and renders GUIs strictly in memory by default (`"Renderizar janela agora"` / `gui_render` reveals windows on demand).
+- **First-Class `key_history`, Hook Virtualization & `KeyManager.ahk`**: Allocation-free 4096-entry KeyHistory/Hotkey/Hook tracker (`key_history`), `block_hooks` virtualization, live `toggle_hooks`/`reclaim_hooks`, deterministic `WM_HOTKEY`/`KBDLLHOOKSTRUCT` injection, static + cross-script conflict detection, and a modular AHK v2 layer framework ([`tools/ahk/KeyManager.ahk`](./tools/ahk/README.md)).
+- **Deep Live Instrumentation**: DBGp debugging (`eval`, `call`, conditional/hit-count/logpoints, live attach), inline prologue flight recorder & QPC profiler, Win32/COM/`DllCall` boundary tracing, `DR0–DR3` watchpoints, VEH crash telemetry, and optional GhydraMCP REST integration.
+- **Context-Efficient MCP Aggregator (`50` built-in tools)**: `--tool-profile compact` shows **9 core tools** while keeping all 50 built-ins searchable via BM25/embedding `tool_search`, `ArtifactStore` RAM spilling (`artifact_query`), parallel DAG orchestration (`pipeline_run`), and upstream MCP aggregation (`<prefix>__<tool>`).
+- **Hardened by Security 3-Lite & Native Packaging**: Elastic RAM Job limits, secret env-var sanitization, optional Low Integrity desktops (`S-1-16-4096`), `--lock-config`, and native WiX 7 `.msi` + dark-theme `-setup.exe` installers ([`packaging/README.md`](./packaging/README.md)).
 
-## Quick Start
-
-> For platform-specific prerequisites, WSL2 interop path rules, Linux X11 / macOS headless monitor builds, and Antigravity / Claude Desktop config snippets, see **[Setup Guide by OS](./docs/setup-by-os.md)**.
-
-1. **Build** (Windows 10/11 — requires Visual Studio Build Tools / MSVC x64 & x86):
-
-   ```powershell
-   .\build.ps1
-   ```
-
-2. **Get or link AutoHotkey runtimes** (auto-organized under gitignored `oracles\`, never bundled):
-
-   ```powershell
-   # Download verified upstream releases + run smoke check:
-   .\fetch-oracles.ps1 download all --pin-profiles --verify --smoke
-
-   # Or map existing local installations:
-   .\fetch-oracles.ps1 use v2="C:\Program Files\AutoHotkey\v2" h-v2="D:\Tools\AutoHotkey_H"
-   ```
-
-3. **Run the MCP server** (optionally copy [`oracles.example.json`](./oracles.example.json) to `oracles.json`):
-
-   ```powershell
-   .\bin\ahk-mcp.exe
-   # Low-token mode for IDE agents (exposes 9 core tools + tool_search):
-   .\bin\ahk-mcp.exe --tool-profile compact
-   ```
-
-4. **Optional: build & launch the floating VST-Patchbay Monitor**:
-
-   ```powershell
-   .\monitor\build.ps1
-   .\bin\ahk-mcp-monitor.exe --mini --theme nord
-   ```
-
-5. **Verify all 21 regression gates**:
-
-   ```powershell
-   python -I test\run.py
-   ```
-
-## MCP Tools Overview
-
-`ahk-mcp` exposes **50 built-in tools** plus any aggregated `<prefix>__<tool>` upstreams. In `--tool-profile compact`, `tools/list` shows **9 core tools** (`version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, `pipeline_run`), while the remaining tools stay searchable via `tool_search` and callable via `tool_call` / `pipeline_run`.
-
-See [Configuration & Full Tools Reference](./docs/configuration.md#exposed-mcp-tools-46-built-in--upstream-tools) for the complete catalog.
+---
 
 ## Documentation
 
 | Guide | What's Inside |
 |---|---|
-| [Setup by OS](./docs/setup-by-os.md) | Step-by-step setup for **Windows**, **WSL2**, **Linux / FreeBSD**, and **macOS**, plus IDE JSON configs |
-| [Interactive Debugger & Multi-Client Co-Debugging](./docs/interactive-debugger.md) | Native DAP (`--dap`/`--dap-tcp`), Embedded Live Inspector (`--ui`), Time-Travel export & Multi-Client Co-Debugging (MCP + DAP + Web UI) |
-| [Architecture & Verification](./docs/architecture.md) | Native payload internals, IPC/DBGp invariants, side effects, build details, and all test suites |
-| [Configuration & MCP Tools](./docs/configuration.md) | CLI flags, `oracles.json`, Tool RAG, Artifact Store, DAG pipelines, upstreams, and all 50 tools |
-| [Oracles & Verified Checksums](./docs/oracles-and-checksums.md) | `fetch-oracles.ps1`, custom install mapping, verified SHA-256 table, and `profiles/*.json` |
-| [VST-Patchbay Monitor](./docs/monitor.md) | Building, launching, CLI flags, themes, and hotkeys for `bin/ahk-mcp-monitor.exe` |
-| [Security 3-Lite](./docs/security-3-lite.md) | Elastic memory limits, env sanitization, Low Integrity sandboxing, and config/token hardening |
-| [Rust `ahk` Interoperability](./docs/rust-ahk-mcp-integration.md) | Schema parity and dual-server workflow with the sibling Rust `ahk` runtime |
-| [Context & DAG Design](./docs/context-and-dag-design.md) / [Token Reduction Summary](./docs/token-reduction-architecture.md) | Architecture and token-savings breakdown for RAG, Artifact Store, and DAG orchestration |
-| [Source & Tooling Guides](./src/README.md) | [src/README.md](./src/README.md) (C++ modules), [tools/README.md](./tools/README.md) (profilers/fetchers), [tools/ahk/README.md](./tools/ahk/README.md) (`KeyManager.ahk`) |
+| [Setup by OS](./docs/setup-by-os.md) | Prebuilt installers (`install.ps1` / `install.sh` / `-setup.exe`), **Windows**, **WSL2**, **Linux / FreeBSD**, **macOS**, and IDE configs |
+| [Interactive Debugger & Multi-Client Co-Debugging](./docs/interactive-debugger.md) | 1-click browser launcher, 14 themes, Live Inspector (`--ui`), native DAP (`--dap`/`--dap-tcp`), Time-Travel export & Co-Debugging |
+| [VST-Patchbay Monitor](./docs/monitor.md) | Floating Rust GUI (`ahk-mcp-monitor`), `[UI]` shortcut, 14 themes, Mini-Rack, CLI flags & tray controls |
+| [Configuration & MCP Tools](./docs/configuration.md) | CLI flags, `oracles.json`, Tool RAG, Artifact Store, DAG pipelines, upstreams & all 50 tools |
+| [Oracles & Verified Checksums](./docs/oracles-and-checksums.md) | `fetch-oracles.ps1`, custom install mapping, verified SHA-256 table & `profiles/*.json` |
+| [Windows Installer Packaging](./packaging/README.md) | Building `.msi` and dark-theme `-setup.exe` with `packaging\build-installer.ps1` |
+| [Architecture & Verification](./docs/architecture.md) | Native payload internals, IPC/DBGp invariants, side effects, build details & test suites |
+| [Security 3-Lite](./docs/security-3-lite.md) | Elastic memory limits, env sanitization, Low Integrity sandboxing & config/token hardening |
+| [Rust `ahk` Interop](./docs/rust-ahk-mcp-integration.md) · [Context & DAG Design](./docs/context-and-dag-design.md) | Parity testing with sibling `ahk` and token-savings breakdown |
 
 ## License
 
 - **`ahk-mcp`** is licensed under the **Apache License, Version 2.0** ([LICENSE](./LICENSE), [NOTICE](./NOTICE)) and contains **zero AutoHotkey source code or binaries**.
-- **Vanilla AutoHotkey & AutoHotkey_H** are licensed under `GPL-2.0-only` and are downloaded/supplied separately by the user at runtime.
+- **Vanilla AutoHotkey & AutoHotkey_H** are licensed under `GPL-2.0-only` and are downloaded or linked separately by the user at runtime.

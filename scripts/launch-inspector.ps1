@@ -23,7 +23,12 @@ param(
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$HubExe = Join-Path $RepoRoot "bin\ahk-mcp.exe"
+$HubExeCandidates = @(
+    (Join-Path $RepoRoot "bin\ahk-mcp.exe"),
+    (Join-Path $RepoRoot "ahk-mcp.exe")
+)
+$HubExe = $HubExeCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $HubExe) { $HubExe = $HubExeCandidates[0] }
 $LocalBase = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [System.IO.Path]::GetTempPath() }
 $LiveHubFile = Join-Path (Join-Path $LocalBase "ahk-mcp") "live-hub.json"
 

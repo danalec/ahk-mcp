@@ -96,6 +96,8 @@ Use **Windows backslashes** (`\\` in JSON):
 
 > [!TIP]
 > Add `"--lock-config"` to `args` (or `"security": { "lockConfig": true }` in `oracles.json`) in production/agent setups so runtime calls cannot alter `oracle_config` paths or add/remove aggregated upstream servers.
+>
+> **Optional Ghidra Bridge**: For crash-sync, xrefs, and decompilation (`ghydra_*` tools), the recommended GhydraMCP server is **[TeskesLab/GhydraMCP](https://github.com/TeskesLab/GhydraMCP/)** (auto-discovered by `ahk-mcp.exe` on `127.0.0.1:8192..8207`).
 
 ---
 

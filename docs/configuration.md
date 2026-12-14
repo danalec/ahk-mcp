@@ -14,7 +14,7 @@ Copy [`oracles.example.json`](../oracles.example.json) to `oracles.json` (gitign
 - `--oracle <name>=<path>` (repeatable) or `AHK_MCP_ORACLE_<NAME>=<path>` (`V1`, `V1_X86`, `V2`, `V2_X86`, `V21`, `V21_X86`, `HV1`, `HV1_X86`, `HV2`, `HV2_X86`)
 - `--hash <name>=<sha256>` (repeatable) or `AHK_MCP_HASH_<NAME>=<sha256>`
 - `--profiles-dir <dir>`
-- `--ghydra-url http://127.0.0.1:8192` or `GHYDRA_MCP_URL` (auto-probes `127.0.0.1:8192..8207` when unset)
+- `--ghydra-url http://127.0.0.1:8192` or `GHYDRA_MCP_URL` — connects to **[TeskesLab/GhydraMCP](https://github.com/TeskesLab/GhydraMCP/)** (recommended GhydraMCP server; auto-probes `127.0.0.1:8192..8207` when unset)
 - `--rust-ahk <exe>` or `AHK_MCP_RUST_AHK` (auto-discovers `..\ahk\target\release\ahk.exe`), plus `--rust-ahk-tcp <host:port>` / `--rust-ahk-token <tok>` / `--token-file <path>` (`AHK_MCP_RUST_TCP` / `AHK_MCP_TOKEN` / `AHK_MCP_TOKEN_FILE`)
 - **Security 3-Lite flags / env / `"security"` config block** (see [security-3-lite.md](./security-3-lite.md)):
   - `--mem-limit <spec>` / `AHK_MCP_MEM_LIMIT` / `security.memoryLimit` (default `"auto"`: 70% available physical RAM capped at avail − 4 GiB OS headroom and clamped between 2 GiB floor and 80% total RAM; also `<N>%`, `<N>[K|M|G]`, `"unlimited"`)
@@ -59,6 +59,13 @@ Copy [`oracles.example.json`](../oracles.example.json) to `oracles.json` (gitign
 }
 ```
 
+## Optional GhydraMCP Integration
+
+The recommended GhydraMCP server for `ahk-mcp`'s Ghidra reverse-engineering tools (`ghydra_status`, `ghydra_decompile`, `ghydra_xrefs`, `ghydra_sync_crash`, and `ghydra_discover_profile`) is **[TeskesLab/GhydraMCP](https://github.com/TeskesLab/GhydraMCP/)**.
+
+- When Ghidra is running with the `GhydraMCP` extension active on its default loopback port range, `ahk-mcp.exe` automatically discovers it on `127.0.0.1:8192..8207`.
+- To target a specific instance or non-default port, pass `--ghydra-url http://127.0.0.1:<port>` or set `GHYDRA_MCP_URL`.
+
 ## Exposed MCP Tools (50 built-in + upstream tools)
 
 When `--tool-profile compact` is active, `tools/list` exposes the **9 core tools**: `version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, and `pipeline_run`. All 50 built-ins remain discoverable via `tool_search` and callable via `tool_call` or `pipeline_run`.
@@ -74,4 +81,4 @@ When `--tool-profile compact` is active, `tools/list` exposes the **9 core tools
 | KeyHistory, Hotkeys & Hooks | `key_history` (`read`, `clear`, `hotkeys`, `hooks`, `toggle_hooks`, `reclaim_hooks`, `inject`, `conflicts`) |
 | Runtime Inspection, Memory & Eval | `symbols_list`, `runtime_inspect` (`aspect`: `hotkeys`\|`key_history`\|`all`), `gui_render`, `modules_list`, `memory_read`, `eval`, `call` |
 | Hardware Watchpoints & Diff | `watchpoint_set`, `watchpoint_remove`, `diff_trace`, `rust_ahk_surface` |
-| Optional GhydraMCP Bridge | `ghydra_status`, `ghydra_decompile`, `ghydra_xrefs`, `ghydra_sync_crash`, `ghydra_discover_profile` |
+| Optional [GhydraMCP](https://github.com/TeskesLab/GhydraMCP/) Bridge | `ghydra_status`, `ghydra_decompile`, `ghydra_xrefs`, `ghydra_sync_crash`, `ghydra_discover_profile` |

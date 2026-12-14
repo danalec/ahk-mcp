@@ -83,7 +83,11 @@ fn sanitize_url_for_display(url: &str) -> String {
         let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         let auth = &rest[..auth_end];
         if let Some(at_pos) = auth.rfind('@') {
-            format!("{}://[redacted]@{}", &url[..scheme_end], &rest[at_pos + 1..])
+            format!(
+                "{}://[redacted]@{}",
+                &url[..scheme_end],
+                &rest[at_pos + 1..]
+            )
         } else {
             url.to_string()
         }
@@ -394,13 +398,15 @@ pub fn parse_oracles_json(text: &str, out: &mut LoadedConfig) {
         }
     }
     if let Some(ra) = doc.get("rustAhk").and_then(JsonValue::as_str)
-        && !ra.is_empty() {
-            out.rust_ahk_path = Some(ra.to_string());
-        }
+        && !ra.is_empty()
+    {
+        out.rust_ahk_path = Some(ra.to_string());
+    }
     if let Some(tp) = doc.get("toolProfile").and_then(JsonValue::as_str)
-        && !tp.is_empty() {
-            out.tool_profile = Some(tp.to_string());
-        }
+        && !tp.is_empty()
+    {
+        out.tool_profile = Some(tp.to_string());
+    }
     if let Some(ups) = doc
         .get("upstreams")
         .or_else(|| doc.get("mcpServers"))

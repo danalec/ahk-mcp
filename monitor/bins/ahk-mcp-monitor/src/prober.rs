@@ -104,9 +104,10 @@ pub fn verify_hub_binaries(cfg: &LoadedConfig, exe_dir: Option<&Path>) -> Vec<Hu
         }
     }
     if let Some(ra) = &cfg.rust_ahk_path
-        && !ra.is_empty() {
-            targets.push((String::from("ahk.exe"), PathBuf::from(ra)));
-        }
+        && !ra.is_empty()
+    {
+        targets.push((String::from("ahk.exe"), PathBuf::from(ra)));
+    }
     let mut out = Vec::with_capacity(targets.len());
     for (name, path) in targets {
         match hash_file_path(&path) {
@@ -181,9 +182,10 @@ fn smoke_one(spec: &ServerSpec) -> Vec<ParityResult> {
         cmd.env(k, v);
     }
     if let Some(dir) = cwd
-        && !dir.is_empty() {
-            cmd.current_dir(dir);
-        }
+        && !dir.is_empty()
+    {
+        cmd.current_dir(dir);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -260,7 +262,10 @@ fn smoke_one(spec: &ServerSpec) -> Vec<ParityResult> {
     } else if low == "ahk-rust" {
         vec![("ahk-rust", r#"{"source":"x := 1 + 1\n","dialect":"v2.1"}"#)]
     } else {
-        vec![("ahk-headless", r#"{"source":"x := 1 + 1\n","dialect":"v2"}"#)]
+        vec![(
+            "ahk-headless",
+            r#"{"source":"x := 1 + 1\n","dialect":"v2"}"#,
+        )]
     };
 
     let mut out = Vec::new();
@@ -462,9 +467,10 @@ fn probe_stdio(
         cmd.env(k, v);
     }
     if let Some(dir) = cwd
-        && !dir.is_empty() {
-            cmd.current_dir(dir);
-        }
+        && !dir.is_empty()
+    {
+        cmd.current_dir(dir);
+    }
 
     #[cfg(windows)]
     {
@@ -544,7 +550,10 @@ fn probe_stdio(
 
     // 1. initialize
     let init_req = format!("{}\n", mcp::build_initialize_req(1));
-    if let Err(e) = stdin.write_all(init_req.as_bytes()).and_then(|_| stdin.flush()) {
+    if let Err(e) = stdin
+        .write_all(init_req.as_bytes())
+        .and_then(|_| stdin.flush())
+    {
         cleanup_child(&mut child);
         return err_update(&spec.name, format!("write failed: {e}"));
     }
@@ -570,7 +579,9 @@ fn probe_stdio(
 
     // 2. notifications/initialized
     let notif = format!("{}\n", mcp::build_initialized_notif());
-    let _ = stdin.write_all(notif.as_bytes()).and_then(|_| stdin.flush());
+    let _ = stdin
+        .write_all(notif.as_bytes())
+        .and_then(|_| stdin.flush());
 
     // 3. tools/list
     let mut tool_count = 0usize;
@@ -581,12 +592,13 @@ fn probe_stdio(
         .write_all(list_req.as_bytes())
         .and_then(|_| stdin.flush())
         .is_ok()
-        && let Ok(list_res) = wait_rpc_line(&line_rx, 2, Duration::from_millis(5_000)) {
-            let names = extract_tool_names(&list_res);
-            tool_count = names.len();
-            tool_preview = names.iter().take(8).cloned().collect();
-            all_tools = names;
-        }
+        && let Ok(list_res) = wait_rpc_line(&line_rx, 2, Duration::from_millis(5_000))
+    {
+        let names = extract_tool_names(&list_res);
+        tool_count = names.len();
+        tool_preview = names.iter().take(8).cloned().collect();
+        all_tools = names;
+    }
 
     // 4. Deep introspection if this is ahk-mcp
     let mut telemetry: Option<AhkMcpTelemetry> = None;
@@ -597,9 +609,10 @@ fn probe_stdio(
             .write_all(ver_req.as_bytes())
             .and_then(|_| stdin.flush())
             .is_ok()
-            && let Ok(ver_res) = wait_rpc_line(&line_rx, 3, Duration::from_millis(5_000)) {
-                telemetry = parse_ahk_version_reply(&ver_res);
-            }
+            && let Ok(ver_res) = wait_rpc_line(&line_rx, 3, Duration::from_millis(5_000))
+        {
+            telemetry = parse_ahk_version_reply(&ver_res);
+        }
 
         let compact = telemetry
             .as_ref()
@@ -608,11 +621,7 @@ fn probe_stdio(
 
         // Probe ghydra_status via tool_call (works in both compact & full profile)
         let gh_args = if compact {
-            mcp::build_tool_call_req(
-                4,
-                "tool_call",
-                r#"{"name":"ghydra_status","arguments":{}}"#,
-            )
+            mcp::build_tool_call_req(4, "tool_call", r#"{"name":"ghydra_status","arguments":{}}"#)
         } else {
             mcp::build_tool_call_req(4, "ghydra_status", "{}")
         };
@@ -622,12 +631,13 @@ fn probe_stdio(
             .and_then(|_| stdin.flush())
             .is_ok()
             && let Ok(gh_res) = wait_rpc_line(&line_rx, 4, Duration::from_millis(3_000))
-                && let Some((conn, url, prog)) = parse_ghydra_status_reply(&gh_res) {
-                    let tel = telemetry.get_or_insert_with(AhkMcpTelemetry::default);
-                    tel.ghydra_connected = conn;
-                    tel.ghydra_url = url;
-                    tel.ghydra_program = prog;
-                }
+            && let Some((conn, url, prog)) = parse_ghydra_status_reply(&gh_res)
+        {
+            let tel = telemetry.get_or_insert_with(AhkMcpTelemetry::default);
+            tel.ghydra_connected = conn;
+            tel.ghydra_url = url;
+            tel.ghydra_program = prog;
+        }
 
         // Probe upstream_config (action: "list")
         let up_args = if compact {
@@ -643,13 +653,14 @@ fn probe_stdio(
             .write_all(format!("{up_args}\n").as_bytes())
             .and_then(|_| stdin.flush())
             .is_ok()
-            && let Ok(up_res) = wait_rpc_line(&line_rx, 5, Duration::from_millis(2_500)) {
-                let ups = parse_upstream_list_reply(&up_res);
-                if !ups.is_empty() {
-                    let tel = telemetry.get_or_insert_with(AhkMcpTelemetry::default);
-                    tel.upstreams = ups;
-                }
+            && let Ok(up_res) = wait_rpc_line(&line_rx, 5, Duration::from_millis(2_500))
+        {
+            let ups = parse_upstream_list_reply(&up_res);
+            if !ups.is_empty() {
+                let tel = telemetry.get_or_insert_with(AhkMcpTelemetry::default);
+                tel.upstreams = ups;
             }
+        }
 
         // Probe debug_sessions
         let dbg_args = if compact {
@@ -665,11 +676,12 @@ fn probe_stdio(
             .write_all(format!("{dbg_args}\n").as_bytes())
             .and_then(|_| stdin.flush())
             .is_ok()
-            && let Ok(dbg_res) = wait_rpc_line(&line_rx, 6, Duration::from_millis(2_500)) {
-                let cnt = parse_debug_sessions_reply(&dbg_res);
-                let tel = telemetry.get_or_insert_with(AhkMcpTelemetry::default);
-                tel.active_debug_sessions = cnt;
-            }
+            && let Ok(dbg_res) = wait_rpc_line(&line_rx, 6, Duration::from_millis(2_500))
+        {
+            let cnt = parse_debug_sessions_reply(&dbg_res);
+            let tel = telemetry.get_or_insert_with(AhkMcpTelemetry::default);
+            tel.active_debug_sessions = cnt;
+        }
     }
 
     drop(stdin);
@@ -677,9 +689,10 @@ fn probe_stdio(
 
     let mut state = SemaphoreState::Ok;
     if let Some(tel) = &telemetry
-        && (tel.oracles.is_empty() || tel.oracles.iter().any(|o| !o.checksum_matched)) {
-            state = SemaphoreState::Degraded;
-        }
+        && (tel.oracles.is_empty() || tel.oracles.iter().any(|o| !o.checksum_matched))
+    {
+        state = SemaphoreState::Degraded;
+    }
 
     ProbeUpdate {
         server_name: spec.name.clone(),
@@ -778,7 +791,10 @@ fn probe_tcp(spec: &ServerSpec, host_port: &str) -> ProbeUpdate {
     let _ = stream.set_write_timeout(Some(Duration::from_millis(5_000)));
 
     let init_req = format!("{}\n", mcp::build_initialize_req(1));
-    if let Err(e) = stream.write_all(init_req.as_bytes()).and_then(|_| stream.flush()) {
+    if let Err(e) = stream
+        .write_all(init_req.as_bytes())
+        .and_then(|_| stream.flush())
+    {
         return err_update(&spec.name, format!("tcp write failed: {e}"));
     }
 
@@ -879,14 +895,14 @@ fn probe_http(spec: &ServerSpec, url: &str, headers: &[(String, String)]) -> Pro
         headers,
         sess_id.as_deref(),
         &mcp::build_tools_list_req(2),
-    )
-        && (200..300).contains(&st2)
-            && let Some(Ok(list_val)) = parse_sse_json_payload(&list_body, 2) {
-                let names = extract_tool_names(&list_val);
-                tool_count = names.len();
-                tool_preview = names.iter().take(8).cloned().collect();
-                all_tools = names;
-            }
+    ) && (200..300).contains(&st2)
+        && let Some(Ok(list_val)) = parse_sse_json_payload(&list_body, 2)
+    {
+        let names = extract_tool_names(&list_val);
+        tool_count = names.len();
+        tool_preview = names.iter().take(8).cloned().collect();
+        all_tools = names;
+    }
 
     ProbeUpdate {
         server_name: spec.name.clone(),
@@ -949,7 +965,12 @@ fn decode_chunked_body(raw: &str) -> String {
     let mut rest = raw;
     while !rest.is_empty() {
         let line_end = rest.find('\n').unwrap_or(rest.len());
-        let hex = rest[..line_end].trim().split(';').next().unwrap_or("").trim();
+        let hex = rest[..line_end]
+            .trim()
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
         let Ok(len) = usize::from_str_radix(hex, 16) else {
             return raw.to_string();
         };
@@ -1125,6 +1146,7 @@ fn http_post_json(
 }
 
 #[cfg(windows)]
+#[allow(clippy::upper_case_acronyms)]
 mod win_job {
     use core::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
@@ -1224,6 +1246,7 @@ mod win_job {
 }
 
 #[cfg(windows)]
+#[allow(clippy::upper_case_acronyms)]
 mod win_http {
     use core::ffi::c_void;
 
@@ -1461,7 +1484,12 @@ mod tests {
     fn parses_url_parts_and_ports() {
         assert_eq!(
             parse_url_parts("https://api.example.com/mcp").unwrap(),
-            (true, String::from("api.example.com"), 443, String::from("/mcp"))
+            (
+                true,
+                String::from("api.example.com"),
+                443,
+                String::from("/mcp")
+            )
         );
         assert_eq!(
             parse_url_parts("http://127.0.0.1:8192/rpc").unwrap(),

@@ -74,11 +74,14 @@ pub fn draw_text_clipped(
     let mut cx = x;
     for ch in text.chars() {
         if let Some(c) = clip
-            && (cx + GLYPH_W * sz <= c.x || cx >= c.x + c.w || y + GLYPH_H * sz <= c.y || y >= c.y + c.h)
-            {
-                cx += adv;
-                continue;
-            }
+            && (cx + GLYPH_W * sz <= c.x
+                || cx >= c.x + c.w
+                || y + GLYPH_H * sz <= c.y
+                || y >= c.y + c.h)
+        {
+            cx += adv;
+            continue;
+        }
         draw_glyph(surface, cx, y, ch, argb, sz);
         cx += adv;
     }

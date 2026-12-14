@@ -6,11 +6,16 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::config::{LoadedConfig, ServerSpec, TransportSpec, sanitize_display_target, short_basename};
+use crate::config::{
+    LoadedConfig, ServerSpec, TransportSpec, sanitize_display_target, short_basename,
+};
 use crate::hit::HitTarget;
 use crate::mcp::AhkMcpTelemetry;
 use crate::placement::{Anchor, PersistedSettings};
-use crate::theme::{self, CHASSIS_ALPHA, MINI_HEIGHT, MINI_WIDTH, MODEL_HEIGHT, MODEL_WIDTH, Palette, SHADOW_PAD, ThemeId};
+use crate::theme::{
+    self, CHASSIS_ALPHA, MINI_HEIGHT, MINI_WIDTH, MODEL_HEIGHT, MODEL_WIDTH, Palette, SHADOW_PAD,
+    ThemeId,
+};
 
 pub const ZOOM_STEPS: [u32; 5] = [85, 100, 115, 130, 150];
 pub const AUTO_INTERVALS: [u64; 4] = [0, 15, 30, 60];
@@ -371,7 +376,11 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config: LoadedConfig, filter: FilterMode) -> Self {
-        let runtimes = config.servers.iter().map(ServerRuntime::from_spec).collect();
+        let runtimes = config
+            .servers
+            .iter()
+            .map(ServerRuntime::from_spec)
+            .collect();
         let mut s = Self {
             config,
             runtimes,
@@ -563,8 +572,15 @@ impl AppState {
     pub fn toggle_manual_only(&mut self, server_idx: usize) {
         if let Some(rt) = self.runtimes.get_mut(server_idx) {
             rt.manual_only = !rt.manual_only;
-            let mode = if rt.manual_only { "LAZY (PING)" } else { "AUTO" };
-            self.show_toast(format!("{}: {}", self.config.servers[server_idx].name, mode));
+            let mode = if rt.manual_only {
+                "LAZY (PING)"
+            } else {
+                "AUTO"
+            };
+            self.show_toast(format!(
+                "{}: {}",
+                self.config.servers[server_idx].name, mode
+            ));
             self.rebuild_layout();
         }
     }
@@ -618,7 +634,9 @@ impl AppState {
     pub fn auto_probe_specs(&self, include_lazy: bool) -> Vec<ServerSpec> {
         self.visible_server_indices()
             .into_iter()
-            .filter(|&i| !self.config.servers[i].disabled && (include_lazy || !self.runtimes[i].manual_only))
+            .filter(|&i| {
+                !self.config.servers[i].disabled && (include_lazy || !self.runtimes[i].manual_only)
+            })
             .map(|i| self.config.servers[i].clone())
             .collect()
     }
@@ -870,7 +888,11 @@ impl AppState {
             out.push_str(&format!(" | {}", self.hash_diff_line));
         }
         if !node.all_tools.is_empty() {
-            out.push_str(&format!(" | tools({}): {}", node.all_tools.len(), node.all_tools.join(", ")));
+            out.push_str(&format!(
+                " | tools({}): {}",
+                node.all_tools.len(),
+                node.all_tools.join(", ")
+            ));
         }
         out
     }
@@ -880,18 +902,21 @@ impl AppState {
         if let Some(node) = self.nodes.get(focus) {
             if let Some(sidx) = node.server_idx
                 && let TransportSpec::Stdio { command, .. } = &self.config.servers[sidx].transport
-                    && (command.contains('\\') || command.contains('/')) {
-                        return Some(command.clone());
-                    }
+                && (command.contains('\\') || command.contains('/'))
+            {
+                return Some(command.clone());
+            }
             if matches!(node.kind, NodeKind::OracleBank)
                 && let Some(first) = self.config.oracles.first()
-                    && !first.path.is_empty() {
-                        return Some(first.path.clone());
-                    }
+                && !first.path.is_empty()
+            {
+                return Some(first.path.clone());
+            }
             if matches!(node.kind, NodeKind::RustBridge)
-                && let Some(p) = &self.config.rust_ahk_path {
-                    return Some(p.clone());
-                }
+                && let Some(p) = &self.config.rust_ahk_path
+            {
+                return Some(p.clone());
+            }
         }
         if !self.config.config_label.is_empty()
             && (self.config.config_label.contains('\\') || self.config.config_label.contains('/'))
@@ -1149,16 +1174,20 @@ impl AppState {
                     if self.hash_diff_line.is_empty() {
                         if let Some(lh) = local {
                             if lh.missing {
-                                self.hash_diff_line = format!("MISSING {}: file not found on disk", o.name);
+                                self.hash_diff_line =
+                                    format!("MISSING {}: file not found on disk", o.name);
                             } else {
-                                let exp = lh.expected_sha256.get(..8).unwrap_or(&lh.expected_sha256);
+                                let exp =
+                                    lh.expected_sha256.get(..8).unwrap_or(&lh.expected_sha256);
                                 let act = lh.actual_sha256.get(..8).unwrap_or(&lh.actual_sha256);
-                                self.hash_diff_line = format!("DIFF {}: exp {exp}.. != got {act}..", o.name);
+                                self.hash_diff_line =
+                                    format!("DIFF {}: exp {exp}.. != got {act}..", o.name);
                             }
                         } else {
                             let exp = o.expected_sha256.get(..8).unwrap_or(&o.expected_sha256);
                             let act = o.sha256.get(..8).unwrap_or(&o.sha256);
-                            self.hash_diff_line = format!("DIFF {}: exp {exp}.. != got {act}..", o.name);
+                            self.hash_diff_line =
+                                format!("DIFF {}: exp {exp}.. != got {act}..", o.name);
                         }
                     }
                 }
@@ -1183,7 +1212,8 @@ impl AppState {
                 match (x64, x86) {
                     (Some(o), ox86) => {
                         let l64 = self.local_hashes.iter().find(|lh| lh.name == o.name);
-                        let l86 = ox86.and_then(|x| self.local_hashes.iter().find(|lh| lh.name == x.name));
+                        let l86 = ox86
+                            .and_then(|x| self.local_hashes.iter().find(|lh| lh.name == x.name));
                         let bad64 = l64
                             .map(|lh| lh.missing || (!lh.expected_sha256.is_empty() && !lh.matched))
                             .unwrap_or(false);
@@ -1237,7 +1267,12 @@ impl AppState {
                         } else {
                             HashMatchState::Partial
                         };
-                        oracle_rows.push((String::from(name), st, hst, format!("{} x86", o.version)));
+                        oracle_rows.push((
+                            String::from(name),
+                            st,
+                            hst,
+                            format!("{} x86", o.version),
+                        ));
                     }
                     (None, None) => {
                         oracle_rows.push((
@@ -1261,18 +1296,24 @@ impl AppState {
             oracle_sub = format!("{matched}/{total_oracles} LIVE VERIFIED");
         } else if !self.local_hashes.is_empty() {
             let total_oracles = self.local_hashes.len();
-            let matched = self.local_hashes.iter().filter(|x| !x.missing && x.matched).count();
+            let matched = self
+                .local_hashes
+                .iter()
+                .filter(|x| !x.missing && x.matched)
+                .count();
             let mut mismatched = 0usize;
             for lh in &self.local_hashes {
                 if !lh.expected_sha256.is_empty() && (lh.missing || !lh.matched) {
                     mismatched += 1;
                     if self.hash_diff_line.is_empty() {
                         if lh.missing {
-                            self.hash_diff_line = format!("MISSING {}: file not found on disk", lh.name);
+                            self.hash_diff_line =
+                                format!("MISSING {}: file not found on disk", lh.name);
                         } else {
                             let exp = lh.expected_sha256.get(..8).unwrap_or(&lh.expected_sha256);
                             let act = lh.actual_sha256.get(..8).unwrap_or(&lh.actual_sha256);
-                            self.hash_diff_line = format!("DIFF {}: exp {exp}.. != got {act}..", lh.name);
+                            self.hash_diff_line =
+                                format!("DIFF {}: exp {exp}.. != got {act}..", lh.name);
                         }
                     }
                 }
@@ -1309,7 +1350,11 @@ impl AppState {
                     };
                     oracle_rows.push((
                         String::from(name),
-                        if any_probing { SemaphoreState::Probing } else { SemaphoreState::Idle },
+                        if any_probing {
+                            SemaphoreState::Probing
+                        } else {
+                            SemaphoreState::Idle
+                        },
                         hst,
                         format!("{} DISK", o.version),
                     ));
@@ -1350,7 +1395,10 @@ impl AppState {
         let agg_hash_summary = if self.hash_total == 0 {
             String::from("NO ORACLE BINARIES")
         } else if self.hash_mismatched > 0 {
-            format!("{}/{} OK, {} DIFF", self.hash_matched, self.hash_total, self.hash_mismatched)
+            format!(
+                "{}/{} OK, {} DIFF",
+                self.hash_matched, self.hash_total, self.hash_mismatched
+            )
         } else {
             format!("{}/{} SHA-256 OK", self.hash_matched, self.hash_total)
         };
@@ -1360,10 +1408,11 @@ impl AppState {
             host_node.hash_summary = agg_hash_summary.clone();
         }
         if let Some(am_idx) = ahk_mcp_node
-            && let Some(am_node) = self.nodes.get_mut(am_idx) {
-                am_node.hash_state = Some(self.hash_state);
-                am_node.hash_summary = agg_hash_summary.clone();
-            }
+            && let Some(am_node) = self.nodes.get_mut(am_idx)
+        {
+            am_node.hash_state = Some(self.hash_state);
+            am_node.hash_summary = agg_hash_summary.clone();
+        }
 
         let oracle_node_idx = self.nodes.len();
         self.nodes.push(RackNode {
@@ -1597,9 +1646,18 @@ impl AppState {
                     SemaphoreState::Error
                 };
                 let names: Vec<String> = tel.upstreams.iter().map(|u| u.name.clone()).collect();
-                (st, format!("{conn}/{tot} CONNECTED ({tools_sum} tools)"), names.join(", "))
+                (
+                    st,
+                    format!("{conn}/{tot} CONNECTED ({tools_sum} tools)"),
+                    names.join(", "),
+                )
             } else {
-                let names: Vec<String> = self.config.upstreams.iter().map(|u| u.name.clone()).collect();
+                let names: Vec<String> = self
+                    .config
+                    .upstreams
+                    .iter()
+                    .map(|u| u.name.clone())
+                    .collect();
                 (
                     SemaphoreState::Idle,
                     format!("{} CONFIGURED", names.len()),
@@ -1664,7 +1722,11 @@ impl AppState {
                 kind: CableKind::PeerBridge,
                 state: combine_cable_state(ahk_mcp_rt_state, rust_state),
                 bidirectional: has_ref_mcp,
-                label: String::from(if has_ref_mcp { "PEER MCP" } else { "RustAhkClient" }),
+                label: String::from(if has_ref_mcp {
+                    "PEER MCP"
+                } else {
+                    "RustAhkClient"
+                }),
             });
             self.cables.push(PatchCable {
                 src_node: am,
@@ -1904,6 +1966,9 @@ mod tests {
         assert!(state.toast_text.contains("ALERT"));
 
         state.tool_filter = String::from("KEY");
-        assert_eq!(state.filtered_tools(&state.nodes[1]), alloc::vec!["key_history"]);
+        assert_eq!(
+            state.filtered_tools(&state.nodes[1]),
+            alloc::vec!["key_history"]
+        );
     }
 }

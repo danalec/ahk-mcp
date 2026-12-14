@@ -17,6 +17,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   ci:
     name: CI Gate
@@ -25,18 +28,23 @@ jobs:
   build-windows:
     name: Windows Suite & Installer (x64+x86)
     needs: ci
-    runs-on: windows-latest
+    runs-on: windows-2022
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Resolve release tag & semver
         id: ver
         shell: pwsh
+        env:
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          $raw = "${{ inputs.tag || github.ref_name }}"
+          $raw = $env:RAW_TAG
           if (-not $raw.StartsWith("v")) { $raw = "v$raw" }
-          $ver = $raw.TrimStart("v")
+          $ver = $raw.Substring(1)
           if ($ver -notmatch '^\d+\.\d+\.\d+$') {
             throw "Release tag '$raw' must follow vX.Y.Z (e.g. v2.0.0)."
           }
@@ -49,13 +57,16 @@ jobs:
 
       - name: Build WiX 7 MSI & Dark-Theme setup.exe
         shell: pwsh
-        run: |
-          ./packaging/build-installer.ps1 -Version "${{ steps.ver.outputs.version }}" -Force
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: ./packaging/build-installer.ps1 -Version $env:RELEASE_VERSION -Force
 
       - name: Package portable x86_64 Windows zip
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
         run: |
-          $tag = "${{ steps.ver.outputs.tag }}"
+          $tag = $env:RELEASE_TAG
           $stage = ".dist/portable-$tag"
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Force -Path $stage, "$stage/profiles", "$stage/tools", "$stage/scripts" | Out-Null
@@ -78,7 +89,7 @@ jobs:
           Copy-Item ".dist/ahk-mcp-*-x86_64-setup.exe", ".dist/ahk-mcp-*-x86_64.msi", ".dist/ahk-mcp-*-x86_64-windows.zip" -Destination dist-win -Force
           Get-ChildItem dist-win
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-assets
           path: dist-win/*
@@ -88,30 +99,41 @@ jobs:
     name: Monitor (${{ matrix.asset }})
     needs: ci
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
           - asset: x86_64-linux
-            os: ubuntu-latest
+            os: ubuntu-24.04
           - asset: aarch64-linux
             os: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Build ahk-mcp-monitor
         run: cargo build --release --manifest-path monitor/Cargo.toml
       - name: Package Linux monitor tarball
         shell: bash
+        env:
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
+          MATRIX_ASSET: ${{ matrix.asset }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          set -euo pipefail
+          TAG="$RAW_TAG"
           case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid release tag: $RAW_TAG" >&2
+            exit 1
+          fi
           mkdir -p dist-linux
           cp monitor/target/release/ahk-mcp-monitor dist-linux/
           cp README.md LICENSE NOTICE dist-linux/
           strip dist-linux/ahk-mcp-monitor || true
-          tar -czf "ahk-mcp-monitor-${TAG}-${{ matrix.asset }}.tar.gz" -C dist-linux ahk-mcp-monitor README.md LICENSE NOTICE
-      - uses: actions/upload-artifact@v4
+          tar -czf "ahk-mcp-monitor-${TAG}-${MATRIX_ASSET}.tar.gz" -C dist-linux ahk-mcp-monitor README.md LICENSE NOTICE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: monitor-${{ matrix.asset }}
           path: ahk-mcp-monitor-*.tar.gz
@@ -120,10 +142,13 @@ jobs:
   build-monitor-macos:
     name: Monitor (universal-macos)
     needs: ci
-    runs-on: macos-latest
+    runs-on: macos-15
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - name: Build universal macOS monitor binary
@@ -137,12 +162,20 @@ jobs:
             -output dist-macos/ahk-mcp-monitor
           chmod +x dist-macos/ahk-mcp-monitor
       - name: Package macOS monitor tarball
+        shell: bash
+        env:
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          set -euo pipefail
+          TAG="$RAW_TAG"
           case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid release tag: $RAW_TAG" >&2
+            exit 1
+          fi
           cp README.md LICENSE NOTICE dist-macos/
           tar -czf "ahk-mcp-monitor-${TAG}-universal-macos.tar.gz" -C dist-macos ahk-mcp-monitor README.md LICENSE NOTICE
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: monitor-universal-macos
           path: ahk-mcp-monitor-*-universal-macos.tar.gz
@@ -151,31 +184,70 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [build-windows, build-monitor-linux, build-monitor-macos]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate SHA256SUMS & Release Notes
+      - name: Resolve & validate release tag
+        id: ver
         shell: bash
+        env:
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$RAW_TAG"
           case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid release tag: $RAW_TAG" >&2
+            exit 1
+          fi
           VER="${TAG#v}"
-          BASE="https://github.com/${{ github.repository }}/releases/download/${TAG}"
-          RAW="https://raw.githubusercontent.com/${{ github.repository }}/main"
+          {
+            echo "tag=$TAG"
+            echo "version=$VER"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check if release already exists
+        id: existing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate SHA256SUMS & Release Notes
+        if: steps.existing.outputs.exists == 'false'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="$RELEASE_TAG"
+          VER="$RELEASE_VERSION"
+          REPO="$GH_REPO"
+          BASE="https://github.com/${REPO}/releases/download/${TAG}"
+          RAW="https://raw.githubusercontent.com/${REPO}/main"
 
           (cd release-assets && LC_ALL=C sha256sum ahk-mcp* | sort -k2 > SHA256SUMS)
           ls -lh release-assets
 
-          python3 - "$TAG" "$VER" "$BASE" "$RAW" "${{ github.repository }}" <<'PY'
+          python3 - "$TAG" "$VER" "$BASE" "$RAW" "$REPO" <<'PY'
           import sys, textwrap
           tag, ver, base, raw, repo = sys.argv[1:6]
           notes = textwrap.dedent(f"""\
@@ -192,7 +264,7 @@ jobs:
           <details>
           <summary>All standalone archives, checksums, and getting-started guides</summary>
 
-          - **SHA-256 Checksums**: [SHA256SUMS]({base}/SHA256SUMS)
+          - **SHA-256 & Provenance**: [SHA256SUMS]({base}/SHA256SUMS) · verify SLSA provenance with `gh attestation verify <asset> --owner danalec`
           - **Windows Installer & Portable**: `ahk-mcp-{ver}-x86_64-setup.exe`, `ahk-mcp-{ver}-x86_64.msi`, `ahk-mcp-{tag}-x86_64-windows.zip`
           - **Monitor Archives**: `ahk-mcp-monitor-{tag}-x86_64-linux.tar.gz`, `ahk-mcp-monitor-{tag}-aarch64-linux.tar.gz`, `ahk-mcp-monitor-{tag}-universal-macos.tar.gz`
           - **Guides**: [Interactive Debugger & Live Inspector](https://github.com/{repo}/blob/main/docs/interactive-debugger.md) · [Setup by OS](https://github.com/{repo}/blob/main/docs/setup-by-os.md) · [VST-Patchbay Monitor](https://github.com/{repo}/blob/main/docs/monitor.md)
@@ -203,16 +275,26 @@ jobs:
               fh.write(notes)
           PY
 
-      - name: Create GitHub Release (skip if tag already released)
+      - name: Create GitHub Release
+        if: steps.existing.outputs.exists == 'false'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
-          case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists; skipping publish."
-            exit 0
-          fi
-          gh release create "$TAG" release-assets/* \
-            --title "ahk-mcp $TAG" \
+          set -euo pipefail
+          gh release create "$RELEASE_TAG" release-assets/* \
+            --repo "$GH_REPO" \
+            --title "ahk-mcp $RELEASE_TAG" \
             --notes-file release-notes.md
+
+      - name: Attest build provenance
+        if: steps.existing.outputs.exists == 'false' && github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: |
+            release-assets/*.exe
+            release-assets/*.msi
+            release-assets/*.zip
+            release-assets/*.tar.gz

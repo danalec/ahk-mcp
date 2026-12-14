@@ -2,7 +2,13 @@
 
 //! Runtime-resolved Xlib and libc FFI declarations (`#![no_std]`).
 
-#![allow(non_snake_case, non_camel_case_types, non_upper_case_globals, clippy::upper_case_acronyms, dead_code)]
+#![allow(
+    non_snake_case,
+    non_camel_case_types,
+    non_upper_case_globals,
+    clippy::upper_case_acronyms,
+    dead_code
+)]
 
 use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use core::sync::atomic::{AtomicI8, Ordering};
@@ -274,7 +280,7 @@ fn sym(i: usize) -> *mut c_void {
 }
 
 macro_rules! xfn {
-    ($idx:expr, $name:ident ( $($a:ident : $t:ty),* ) -> $r:ty) => {
+    ($idx:expr, $name:ident ( $($a:ident : $t:ty),* $(,)? ) -> $r:ty) => {
         #[allow(clippy::too_many_arguments)]
         pub unsafe fn $name($($a: $t),*) -> $r {
             const _: () = assert!($idx < XL);
@@ -296,37 +302,172 @@ xfn!(1, XCloseDisplay(display: *mut Display) -> c_int);
 xfn!(2, XDefaultScreen(display: *mut Display) -> c_int);
 xfn!(3, XDefaultRootWindow(display: *mut Display) -> Window);
 xfn!(4, XConnectionNumber(display: *mut Display) -> c_int);
-xfn!(5, XDisplayWidth(display: *mut Display, screen: c_int) -> c_int);
-xfn!(6, XDisplayHeight(display: *mut Display, screen: c_int) -> c_int);
+xfn!(
+    5,
+    XDisplayWidth(display: *mut Display, screen: c_int) -> c_int
+);
+xfn!(
+    6,
+    XDisplayHeight(display: *mut Display, screen: c_int) -> c_int
+);
 xfn!(7, XFlush(display: *mut Display) -> c_int);
 xfn!(8, XPending(display: *mut Display) -> c_int);
-xfn!(9, XNextEvent(display: *mut Display, event: *mut XEvent) -> c_int);
-xfn!(10, XCreateSimpleWindow(display: *mut Display, parent: Window, x: c_int, y: c_int, w: c_uint, h: c_uint, bw: c_uint, border: c_ulong, bg: c_ulong) -> Window);
-xfn!(11, XSelectInput(display: *mut Display, w: Window, mask: c_long) -> c_int);
+xfn!(
+    9,
+    XNextEvent(display: *mut Display, event: *mut XEvent) -> c_int
+);
+xfn!(
+    10,
+    XCreateSimpleWindow(
+        display: *mut Display,
+        parent: Window,
+        x: c_int,
+        y: c_int,
+        w: c_uint,
+        h: c_uint,
+        bw: c_uint,
+        border: c_ulong,
+        bg: c_ulong,
+    ) -> Window
+);
+xfn!(
+    11,
+    XSelectInput(display: *mut Display, w: Window, mask: c_long) -> c_int
+);
 xfn!(12, XMapRaised(display: *mut Display, w: Window) -> c_int);
 xfn!(13, XUnmapWindow(display: *mut Display, w: Window) -> c_int);
-xfn!(14, XDestroyWindow(display: *mut Display, w: Window) -> c_int);
-xfn!(15, XMoveWindow(display: *mut Display, w: Window, x: c_int, y: c_int) -> c_int);
-xfn!(16, XResizeWindow(display: *mut Display, w: Window, w_px: c_uint, h_px: c_uint) -> c_int);
-xfn!(17, XStoreName(display: *mut Display, w: Window, name: *const c_char) -> c_int);
-xfn!(18, XInternAtom(display: *mut Display, name: *const c_char, only_if_exists: Bool) -> Atom);
-xfn!(19, XChangeProperty(display: *mut Display, w: Window, prop: Atom, ty: Atom, fmt: c_int, mode: c_int, data: *const u8, nelems: c_int) -> c_int);
-xfn!(20, XSetWMProtocols(display: *mut Display, w: Window, prots: *mut Atom, count: c_int) -> Status);
-xfn!(21, XSendEvent(display: *mut Display, w: Window, prop: Bool, mask: c_long, ev: *mut XEvent) -> Status);
-xfn!(22, XCreateGC(display: *mut Display, d: Drawable, mask: c_ulong, values: *mut c_void) -> GC);
+xfn!(
+    14,
+    XDestroyWindow(display: *mut Display, w: Window) -> c_int
+);
+xfn!(
+    15,
+    XMoveWindow(display: *mut Display, w: Window, x: c_int, y: c_int) -> c_int
+);
+xfn!(
+    16,
+    XResizeWindow(display: *mut Display, w: Window, w_px: c_uint, h_px: c_uint) -> c_int
+);
+xfn!(
+    17,
+    XStoreName(display: *mut Display, w: Window, name: *const c_char) -> c_int
+);
+xfn!(
+    18,
+    XInternAtom(display: *mut Display, name: *const c_char, only_if_exists: Bool) -> Atom
+);
+xfn!(
+    19,
+    XChangeProperty(
+        display: *mut Display,
+        w: Window,
+        prop: Atom,
+        ty: Atom,
+        fmt: c_int,
+        mode: c_int,
+        data: *const u8,
+        nelems: c_int,
+    ) -> c_int
+);
+xfn!(
+    20,
+    XSetWMProtocols(display: *mut Display, w: Window, prots: *mut Atom, count: c_int) -> Status
+);
+xfn!(
+    21,
+    XSendEvent(
+        display: *mut Display,
+        w: Window,
+        prop: Bool,
+        mask: c_long,
+        ev: *mut XEvent,
+    ) -> Status
+);
+xfn!(
+    22,
+    XCreateGC(display: *mut Display, d: Drawable, mask: c_ulong, values: *mut c_void) -> GC
+);
 xfn!(23, XFreeGC(display: *mut Display, gc: GC) -> c_int);
-xfn!(24, XDefaultVisual(display: *mut Display, screen: c_int) -> *mut Visual);
-xfn!(25, XDefaultDepth(display: *mut Display, screen: c_int) -> c_int);
-xfn!(26, XCreateImage(display: *mut Display, visual: *mut Visual, depth: c_uint, fmt: c_int, offset: c_int, data: *mut c_char, w: c_uint, h: c_uint, pad: c_int, bpl: c_int) -> *mut c_void);
-xfn!(27, XPutImage(display: *mut Display, d: Drawable, gc: GC, img: *mut c_void, sx: c_int, sy: c_int, dx: c_int, dy: c_int, w: c_uint, h: c_uint) -> c_int);
+xfn!(
+    24,
+    XDefaultVisual(display: *mut Display, screen: c_int) -> *mut Visual
+);
+xfn!(
+    25,
+    XDefaultDepth(display: *mut Display, screen: c_int) -> c_int
+);
+xfn!(
+    26,
+    XCreateImage(
+        display: *mut Display,
+        visual: *mut Visual,
+        depth: c_uint,
+        fmt: c_int,
+        offset: c_int,
+        data: *mut c_char,
+        w: c_uint,
+        h: c_uint,
+        pad: c_int,
+        bpl: c_int,
+    ) -> *mut c_void
+);
+xfn!(
+    27,
+    XPutImage(
+        display: *mut Display,
+        d: Drawable,
+        gc: GC,
+        img: *mut c_void,
+        sx: c_int,
+        sy: c_int,
+        dx: c_int,
+        dy: c_int,
+        w: c_uint,
+        h: c_uint,
+    ) -> c_int
+);
 xfn!(28, XDestroyImage(img: *mut c_void) -> c_int);
 xfn!(29, XLookupKeysym(ev: *mut XEvent, index: c_int) -> KeySym);
-xfn!(30, XLookupString(ev: *mut XEvent, buf: *mut c_char, bytes: c_int, keysym: *mut KeySym, status: *mut c_void) -> c_int);
-xfn!(31, XCreateFontCursor(display: *mut Display, shape: c_uint) -> Cursor);
-xfn!(32, XDefineCursor(display: *mut Display, w: Window, cursor: Cursor) -> c_int);
-xfn!(33, XGrabPointer(display: *mut Display, grab_w: Window, owner: Bool, mask: c_uint, pmode: c_int, kmode: c_int, confine: Window, cursor: Cursor, time: c_ulong) -> c_int);
-xfn!(34, XUngrabPointer(display: *mut Display, time: c_ulong) -> c_int);
-xfn!(35, XFreeCursor(display: *mut Display, cursor: Cursor) -> c_int);
+xfn!(
+    30,
+    XLookupString(
+        ev: *mut XEvent,
+        buf: *mut c_char,
+        bytes: c_int,
+        keysym: *mut KeySym,
+        status: *mut c_void,
+    ) -> c_int
+);
+xfn!(
+    31,
+    XCreateFontCursor(display: *mut Display, shape: c_uint) -> Cursor
+);
+xfn!(
+    32,
+    XDefineCursor(display: *mut Display, w: Window, cursor: Cursor) -> c_int
+);
+xfn!(
+    33,
+    XGrabPointer(
+        display: *mut Display,
+        grab_w: Window,
+        owner: Bool,
+        mask: c_uint,
+        pmode: c_int,
+        kmode: c_int,
+        confine: Window,
+        cursor: Cursor,
+        time: c_ulong,
+    ) -> c_int
+);
+xfn!(
+    34,
+    XUngrabPointer(display: *mut Display, time: c_ulong) -> c_int
+);
+xfn!(
+    35,
+    XFreeCursor(display: *mut Display, cursor: Cursor) -> c_int
+);
 
 pub fn set_client_message(e: &mut XEvent, window: Window, msg_type: Atom, data: &[c_long; 5]) {
     unsafe {

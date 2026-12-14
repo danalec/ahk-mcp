@@ -25,7 +25,10 @@ pub fn build_initialized_notif() -> String {
 
 /// Build an MCP `ping` JSON-RPC 2.0 request line.
 pub fn build_ping_req(id: i64) -> String {
-    format!(r#"{{"jsonrpc":"2.0","id":{},"method":"ping","params":{{}}}}"#, id)
+    format!(
+        r#"{{"jsonrpc":"2.0","id":{},"method":"ping","params":{{}}}}"#,
+        id
+    )
 }
 
 /// Build an MCP `tools/list` JSON-RPC 2.0 request line.
@@ -77,7 +80,9 @@ pub fn parse_rpc_response(line: &str, want_id: i64) -> Option<Result<JsonValue, 
     if let Some(res) = doc.get("result") {
         return Some(Ok(res.clone()));
     }
-    Some(Err(String::from("missing result and error in JSON-RPC reply")))
+    Some(Err(String::from(
+        "missing result and error in JSON-RPC reply",
+    )))
 }
 
 /// Parse a Streamable HTTP SSE (`text/event-stream`) or plain JSON body for `want_id`.
@@ -107,9 +112,10 @@ pub fn parse_sse_json_payload(body: &str, want_id: i64) -> Option<Result<JsonVal
         }
     }
     if !data_buf.is_empty()
-        && let Some(found) = parse_rpc_response(&data_buf, want_id) {
-            return Some(found);
-        }
+        && let Some(found) = parse_rpc_response(&data_buf, want_id)
+    {
+        return Some(found);
+    }
     None
 }
 
@@ -154,15 +160,17 @@ pub fn extract_tool_names(result: &JsonValue) -> Vec<String> {
 /// Unwrap an MCP `CallToolResult` (`structuredContent` or `content[0].text` JSON).
 pub fn unwrap_tool_call_json(call_result: &JsonValue) -> Option<JsonValue> {
     if let Some(sc) = call_result.get("structuredContent")
-        && matches!(sc, JsonValue::Obj(_)) {
-            return Some(sc.clone());
-        }
+        && matches!(sc, JsonValue::Obj(_))
+    {
+        return Some(sc.clone());
+    }
     let content = call_result.get("content")?.as_arr()?;
     for item in content {
         if let Some(text) = item.get("text").and_then(JsonValue::as_str)
-            && let Ok(parsed) = json::parse(text) {
-                return Some(parsed);
-            }
+            && let Ok(parsed) = json::parse(text)
+        {
+            return Some(parsed);
+        }
     }
     None
 }
@@ -297,13 +305,14 @@ pub fn parse_ghydra_status_reply(call_result: &JsonValue) -> Option<(bool, Strin
     let mut payload = unwrap_tool_call_json(call_result)?;
     // `tool_call` in compact profile may wrap the inner reply under `result` or return verbatim.
     if payload.get("connected").is_none()
-        && let Some(inner) = payload.get("result") {
-            if let Some(unwrapped) = unwrap_tool_call_json(inner) {
-                payload = unwrapped;
-            } else if matches!(inner, JsonValue::Obj(_)) {
-                payload = inner.clone();
-            }
+        && let Some(inner) = payload.get("result")
+    {
+        if let Some(unwrapped) = unwrap_tool_call_json(inner) {
+            payload = unwrapped;
+        } else if matches!(inner, JsonValue::Obj(_)) {
+            payload = inner.clone();
         }
+    }
     let connected = payload
         .get("connected")
         .and_then(JsonValue::as_bool)
@@ -327,13 +336,14 @@ pub fn parse_upstream_list_reply(call_result: &JsonValue) -> Vec<UpstreamInfo> {
         return Vec::new();
     };
     if payload.get("upstreams").is_none()
-        && let Some(inner) = payload.get("result") {
-            if let Some(unwrapped) = unwrap_tool_call_json(inner) {
-                payload = unwrapped;
-            } else if matches!(inner, JsonValue::Obj(_)) {
-                payload = inner.clone();
-            }
+        && let Some(inner) = payload.get("result")
+    {
+        if let Some(unwrapped) = unwrap_tool_call_json(inner) {
+            payload = unwrapped;
+        } else if matches!(inner, JsonValue::Obj(_)) {
+            payload = inner.clone();
         }
+    }
     let Some(arr) = payload.get("upstreams").and_then(JsonValue::as_arr) else {
         return Vec::new();
     };
@@ -378,13 +388,14 @@ pub fn parse_debug_sessions_reply(call_result: &JsonValue) -> usize {
         return 0;
     };
     if payload.get("sessions").is_none()
-        && let Some(inner) = payload.get("result") {
-            if let Some(unwrapped) = unwrap_tool_call_json(inner) {
-                payload = unwrapped;
-            } else if matches!(inner, JsonValue::Obj(_)) {
-                payload = inner.clone();
-            }
+        && let Some(inner) = payload.get("result")
+    {
+        if let Some(unwrapped) = unwrap_tool_call_json(inner) {
+            payload = unwrapped;
+        } else if matches!(inner, JsonValue::Obj(_)) {
+            payload = inner.clone();
         }
+    }
     payload
         .get("sessions")
         .and_then(JsonValue::as_arr)
@@ -407,7 +418,10 @@ pub fn parse_smoke_check_reply(call_result: &JsonValue) -> Result<bool, String> 
     let Some(payload) = unwrap_tool_call_json(call_result) else {
         return Err(String::from("unparseable check reply"));
     };
-    let ok = payload.get("ok").and_then(JsonValue::as_bool).unwrap_or(false);
+    let ok = payload
+        .get("ok")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false);
     if !ok {
         let err = payload
             .get("error")

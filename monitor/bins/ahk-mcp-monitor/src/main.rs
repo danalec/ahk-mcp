@@ -23,12 +23,12 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use ahk_mcp_monitor_core::model::{
-    AppState, FilterMode, HashMatchState, NodeKind, ParityResult, ParityState, ProbeUpdate,
-};
 use ahk_mcp_monitor_core::config::{LoadedConfig, TransportSpec, sanitize_display_target};
 use ahk_mcp_monitor_core::hit::{HitTarget, hit_test, is_interactive};
 use ahk_mcp_monitor_core::json::{JsonValue, to_json_string};
+use ahk_mcp_monitor_core::model::{
+    AppState, FilterMode, HashMatchState, NodeKind, ParityResult, ParityState, ProbeUpdate,
+};
 #[cfg(windows)]
 use ahk_mcp_monitor_core::placement::Anchor;
 use ahk_mcp_monitor_core::raster::Surface;
@@ -101,10 +101,10 @@ fn parse_args() -> Result<CliOpts, String> {
                     return Err(String::from("--theme requires a theme name"));
                 }
                 i += 1;
-                opts.theme = Some(
-                    ThemeId::from_name(&args[i])
-                        .ok_or_else(|| format!("unknown theme '{}' (see --list-themes)", args[i]))?,
-                );
+                opts.theme =
+                    Some(ThemeId::from_name(&args[i]).ok_or_else(|| {
+                        format!("unknown theme '{}' (see --list-themes)", args[i])
+                    })?);
             }
             "--list-themes" => opts.list_themes = true,
             "--dump-bmp" => {
@@ -173,19 +173,22 @@ fn resolve_oracles_path(explicit_oracles: Option<&Path>) -> Option<PathBuf> {
 fn resolve_hub_bin_dir(cfg: &LoadedConfig) -> Option<PathBuf> {
     for srv in &cfg.servers {
         if srv.name.eq_ignore_ascii_case("ahk-mcp")
-            && let TransportSpec::Stdio { command, .. } = &srv.transport {
-                let p = Path::new(command);
-                if p.is_file()
-                    && let Some(dir) = p.parent() {
-                        return Some(dir.to_path_buf());
-                    }
+            && let TransportSpec::Stdio { command, .. } = &srv.transport
+        {
+            let p = Path::new(command);
+            if p.is_file()
+                && let Some(dir) = p.parent()
+            {
+                return Some(dir.to_path_buf());
             }
+        }
     }
     if let Ok(exe) = env::current_exe()
         && let Some(dir) = exe.parent()
-            && dir.join("ahk-mcp.exe").is_file() {
-                return Some(dir.to_path_buf());
-            }
+        && dir.join("ahk-mcp.exe").is_file()
+    {
+        return Some(dir.to_path_buf());
+    }
     if let Ok(cwd) = env::current_dir() {
         let b = cwd.join("bin");
         if b.join("ahk-mcp.exe").is_file() {
@@ -198,10 +201,17 @@ fn resolve_hub_bin_dir(cfg: &LoadedConfig) -> Option<PathBuf> {
 fn refresh_hashes(state: &mut AppState) {
     let hub_dir = resolve_hub_bin_dir(&state.config);
     state.set_local_hashes(prober::verify_oracle_hashes(&state.config.oracles));
-    state.set_hub_hashes(prober::verify_hub_binaries(&state.config, hub_dir.as_deref()));
+    state.set_hub_hashes(prober::verify_hub_binaries(
+        &state.config,
+        hub_dir.as_deref(),
+    ));
 }
 
-fn collect_watch_paths(state: &AppState, opts: &CliOpts, oracles_path: Option<&Path>) -> Vec<PathBuf> {
+fn collect_watch_paths(
+    state: &AppState,
+    opts: &CliOpts,
+    oracles_path: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(p) = opts
         .config
@@ -222,7 +232,11 @@ fn collect_watch_paths(state: &AppState, opts: &CliOpts, oracles_path: Option<&P
         }
     }
     if let Some(dir) = resolve_hub_bin_dir(&state.config) {
-        for name in ["ahk-mcp.exe", "ahk-mcp-agent-x64.dll", "ahk-mcp-agent-x86.dll"] {
+        for name in [
+            "ahk-mcp.exe",
+            "ahk-mcp-agent-x64.dll",
+            "ahk-mcp-agent-x86.dll",
+        ] {
             let p = dir.join(name);
             if p.is_file() && !out.contains(&p) {
                 out.push(p);
@@ -357,11 +371,7 @@ fn main() -> ExitCode {
     }
     state.set_live_hub(discover::discover_live_hub());
 
-    if opts.check
-        || opts.json
-        || opts.dump_bmp.is_some()
-        || opts.dump_mini_bmp.is_some()
-    {
+    if opts.check || opts.json || opts.dump_bmp.is_some() || opts.dump_mini_bmp.is_some() {
         if !opts.no_probe {
             let specs = state.auto_probe_specs(opts.probe_lazy);
             let updates = prober::probe_all_blocking(&specs);
@@ -461,11 +471,7 @@ fn run_headless_fallback(mut state: AppState, opts: &CliOpts) -> ExitCode {
 }
 
 fn print_check_table(state: &AppState) {
-    let tp = state
-        .config
-        .tool_profile
-        .as_deref()
-        .unwrap_or("full");
+    let tp = state.config.tool_profile.as_deref().unwrap_or("full");
     println!(
         "AHK-MCP PATCHBAY MONITOR  |  config: {}  |  toolProfile: {}",
         state.config.config_label, tp
@@ -588,10 +594,7 @@ fn print_json_report(state: &AppState) {
                 String::from("target"),
                 JsonValue::Str(sanitize_display_target(srv)),
             ),
-            (
-                String::from("manualOnly"),
-                JsonValue::Bool(rt.manual_only),
-            ),
+            (String::from("manualOnly"), JsonValue::Bool(rt.manual_only)),
             (
                 String::from("toolCount"),
                 JsonValue::Int(rt.tool_count as i64),
@@ -654,7 +657,10 @@ fn print_json_report(state: &AppState) {
         .collect();
 
     let mut root_fields = vec![
-        (String::from("ok"), JsonValue::Bool(!has_headless_failure(state))),
+        (
+            String::from("ok"),
+            JsonValue::Bool(!has_headless_failure(state)),
+        ),
         (
             String::from("toolProfile"),
             JsonValue::Str(
@@ -665,7 +671,10 @@ fn print_json_report(state: &AppState) {
                     .unwrap_or_else(|| String::from("full")),
             ),
         ),
-        (String::from("okCount"), JsonValue::Int(state.count_ok as i64)),
+        (
+            String::from("okCount"),
+            JsonValue::Int(state.count_ok as i64),
+        ),
         (
             String::from("warnCount"),
             JsonValue::Int(state.count_warn as i64),
@@ -721,7 +730,11 @@ fn build_themed_ui_url(base_url: &str, theme_slug: &str) -> String {
 }
 
 fn find_ahk_mcp_exe(state: &AppState) -> Option<std::path::PathBuf> {
-    let exe_name = if cfg!(windows) { "ahk-mcp.exe" } else { "ahk-mcp" };
+    let exe_name = if cfg!(windows) {
+        "ahk-mcp.exe"
+    } else {
+        "ahk-mcp"
+    };
     if let Ok(cur) = std::env::current_exe()
         && let Some(dir) = cur.parent()
     {
@@ -800,11 +813,7 @@ fn upsert_placement(placements: &mut Vec<(String, Anchor)>, entry: (String, Anch
 }
 
 #[cfg(windows)]
-fn run_windows_gui(
-    mut state: AppState,
-    opts: &CliOpts,
-    oracles_path: Option<&Path>,
-) -> ExitCode {
+fn run_windows_gui(mut state: AppState, opts: &CliOpts, oracles_path: Option<&Path>) -> ExitCode {
     use ahk_mcp_monitor_win::{
         ContextAction, Event, FloatingWindow, Key, TrayCmd, copy_to_clipboard, open_path,
         post_wake, put_the_console_away,
@@ -829,7 +838,8 @@ fn run_windows_gui(
     refresh_hashes(&mut state);
 
     let (init_w, init_h) = state.canvas_model_size();
-    let mut win = match FloatingWindow::new("AHK-MCP Patchbay", init_w, init_h, state.zoom_percent) {
+    let mut win = match FloatingWindow::new("AHK-MCP Patchbay", init_w, init_h, state.zoom_percent)
+    {
         Ok(w) => w,
         Err(e) => {
             eprintln!("failed to create floating window: {e}");
@@ -944,7 +954,7 @@ fn run_windows_gui(
                     if state.probing_active
                         || matches!(state.parity_state, ParityState::Running)
                         || state.toast_ticks > 0
-                        || (tick % 3 == 0)
+                        || tick.is_multiple_of(3)
                     {
                         need_redraw = true;
                     }
@@ -1050,7 +1060,7 @@ fn run_windows_gui(
                         }
                     }
                     _ => {}
-                }
+                },
                 Event::MouseDown(mx, my) => {
                     if let Some(target) = hit_test(&state, mx, my) {
                         match target {
@@ -1222,7 +1232,7 @@ fn run_windows_gui(
                         }
                     }
                     _ => {}
-                }
+                },
                 Event::DragEnded => {
                     if let Some(entry) = win.current_placement() {
                         upsert_placement(&mut state.placements, entry);
@@ -1437,10 +1447,10 @@ fn run_windows_gui(
                         }
                     }
                     Key::Char('o') | Key::Char('O') => {
-                        if let Some(path) = state.selected_binary_path() {
-                            if open_path(&path) {
-                                state.show_toast("OPENED FOLDER");
-                            }
+                        if let Some(path) = state.selected_binary_path()
+                            && open_path(&path)
+                        {
+                            state.show_toast("OPENED FOLDER");
                         }
                         need_redraw = true;
                     }
@@ -1487,31 +1497,27 @@ fn run_windows_gui(
                         toggle_selected_tools(&mut state);
                         need_redraw = true;
                     }
-                    Key::Up => {
-                        if !state.nodes.is_empty() {
-                            let cur = state.selected_node.unwrap_or(0);
-                            let next = if cur == 0 {
-                                state.nodes.len() - 1
-                            } else {
-                                cur - 1
-                            };
-                            state.selected_node = Some(next);
-                            state.inspector_tool_page = 0;
-                            state.tool_filter.clear();
-                            state.ensure_selected_visible();
-                            need_redraw = true;
-                        }
+                    Key::Up if !state.nodes.is_empty() => {
+                        let cur = state.selected_node.unwrap_or(0);
+                        let next = if cur == 0 {
+                            state.nodes.len() - 1
+                        } else {
+                            cur - 1
+                        };
+                        state.selected_node = Some(next);
+                        state.inspector_tool_page = 0;
+                        state.tool_filter.clear();
+                        state.ensure_selected_visible();
+                        need_redraw = true;
                     }
-                    Key::Down => {
-                        if !state.nodes.is_empty() {
-                            let cur = state.selected_node.unwrap_or(0);
-                            let next = (cur + 1) % state.nodes.len();
-                            state.selected_node = Some(next);
-                            state.inspector_tool_page = 0;
-                            state.tool_filter.clear();
-                            state.ensure_selected_visible();
-                            need_redraw = true;
-                        }
+                    Key::Down if !state.nodes.is_empty() => {
+                        let cur = state.selected_node.unwrap_or(0);
+                        let next = (cur + 1) % state.nodes.len();
+                        state.selected_node = Some(next);
+                        state.inspector_tool_page = 0;
+                        state.tool_filter.clear();
+                        state.ensure_selected_visible();
+                        need_redraw = true;
                     }
                     _ => {}
                 },
@@ -1567,9 +1573,10 @@ fn unix_copy_clipboard(text: &str) -> bool {
                 let _ = stdin.write_all(text.as_bytes());
             }
             if let Ok(st) = child.wait()
-                && st.success() {
-                    return true;
-                }
+                && st.success()
+            {
+                return true;
+            }
         }
     }
     false
@@ -1586,11 +1593,7 @@ fn unix_open_path(path_str: &str) -> bool {
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn run_x11_gui(
-    mut state: AppState,
-    opts: &CliOpts,
-    oracles_path: Option<&Path>,
-) -> ExitCode {
+fn run_x11_gui(mut state: AppState, opts: &CliOpts, oracles_path: Option<&Path>) -> ExitCode {
     use ahk_mcp_monitor_x11::{Event, FloatingWindow, Key, post_wake};
 
     let persisted = settings_store::load();
@@ -1610,7 +1613,8 @@ fn run_x11_gui(
     refresh_hashes(&mut state);
 
     let (init_w, init_h) = state.canvas_model_size();
-    let mut win = match FloatingWindow::new("AHK-MCP Patchbay", init_w, init_h, state.zoom_percent) {
+    let mut win = match FloatingWindow::new("AHK-MCP Patchbay", init_w, init_h, state.zoom_percent)
+    {
         Ok(w) => w,
         Err(e) => {
             eprintln!("X11 window init failed ({e}); running headless --check:");
@@ -1811,7 +1815,7 @@ fn run_x11_gui(
                         }
                     }
                     _ => {}
-                }
+                },
                 Event::MouseDown(mx, my) => {
                     if let Some(target) = hit_test(&state, mx, my) {
                         match target {
@@ -1871,9 +1875,10 @@ fn run_x11_gui(
                             }
                             HitTarget::OpenBtn => {
                                 if let Some(path) = state.selected_binary_path()
-                                    && unix_open_path(&path) {
-                                        state.show_toast("OPENED FOLDER");
-                                    }
+                                    && unix_open_path(&path)
+                                {
+                                    state.show_toast("OPENED FOLDER");
+                                }
                                 need_redraw = true;
                             }
                             HitTarget::ToolsToggleBtn => {
@@ -1934,7 +1939,7 @@ fn run_x11_gui(
                         }
                     }
                     _ => {}
-                }
+                },
                 Event::Wheel(notches) => {
                     if !state.compact_mode {
                         state.scroll_by(notches * 36);
@@ -2085,9 +2090,10 @@ fn run_x11_gui(
                     }
                     Key::Char('o') | Key::Char('O') => {
                         if let Some(path) = state.selected_binary_path()
-                            && unix_open_path(&path) {
-                                state.show_toast("OPENED FOLDER");
-                            }
+                            && unix_open_path(&path)
+                        {
+                            state.show_toast("OPENED FOLDER");
+                        }
                         need_redraw = true;
                     }
                     Key::Char('u') | Key::Char('U') => {
@@ -2148,16 +2154,15 @@ fn run_x11_gui(
                             need_redraw = true;
                         }
                     }
-                    Key::Down
-                        if !state.nodes.is_empty() => {
-                            let cur = state.selected_node.unwrap_or(0);
-                            let next = (cur + 1) % state.nodes.len();
-                            state.selected_node = Some(next);
-                            state.inspector_tool_page = 0;
-                            state.tool_filter.clear();
-                            state.ensure_selected_visible();
-                            need_redraw = true;
-                        }
+                    Key::Down if !state.nodes.is_empty() => {
+                        let cur = state.selected_node.unwrap_or(0);
+                        let next = (cur + 1) % state.nodes.len();
+                        state.selected_node = Some(next);
+                        state.inspector_tool_page = 0;
+                        state.tool_filter.clear();
+                        state.ensure_selected_visible();
+                        need_redraw = true;
+                    }
                     _ => {}
                 },
             }

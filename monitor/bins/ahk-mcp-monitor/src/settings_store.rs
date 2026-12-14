@@ -12,13 +12,21 @@ pub fn settings_path() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         if let Ok(dir) = env::var("LOCALAPPDATA").or_else(|_| env::var("APPDATA")) {
-            return Some(PathBuf::from(dir).join("ahk-mcp-monitor").join("state.json"));
+            return Some(
+                PathBuf::from(dir)
+                    .join("ahk-mcp-monitor")
+                    .join("state.json"),
+            );
         }
     }
     #[cfg(not(windows))]
     {
         if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
-            return Some(PathBuf::from(xdg).join("ahk-mcp-monitor").join("state.json"));
+            return Some(
+                PathBuf::from(xdg)
+                    .join("ahk-mcp-monitor")
+                    .join("state.json"),
+            );
         }
         if let Ok(home) = env::var("HOME") {
             return Some(

@@ -189,7 +189,8 @@ impl Surface {
                 self.pixels[row + vx0 as usize..row + vx1 as usize].fill(argb);
             } else {
                 for px in vx0..vx1 {
-                    self.pixels[row + px as usize] = blend_pixel(self.pixels[row + px as usize], argb);
+                    self.pixels[row + px as usize] =
+                        blend_pixel(self.pixels[row + px as usize], argb);
                 }
             }
         }
@@ -350,9 +351,12 @@ impl Surface {
         let cy_p = self.px_y(cy) as f32 + 0.5;
         let r = self.px(r_units).max(1) as f32;
         let box_r = (r + 2.0) as i32;
-        let Some((vx0, vy0, vx1, vy1)) =
-            self.visible(cx_p as i32 - box_r, cy_p as i32 - box_r, box_r * 2 + 1, box_r * 2 + 1)
-        else {
+        let Some((vx0, vy0, vx1, vy1)) = self.visible(
+            cx_p as i32 - box_r,
+            cy_p as i32 - box_r,
+            box_r * 2 + 1,
+            box_r * 2 + 1,
+        ) else {
             return;
         };
         for py in vy0..vy1 {
@@ -374,9 +378,12 @@ impl Surface {
         let r = self.px(r_units).max(1) as f32;
         let half_t = (self.px(thickness).max(1) as f32) * 0.5;
         let box_r = (r + half_t + 2.0) as i32;
-        let Some((vx0, vy0, vx1, vy1)) =
-            self.visible(cx_p as i32 - box_r, cy_p as i32 - box_r, box_r * 2 + 1, box_r * 2 + 1)
-        else {
+        let Some((vx0, vy0, vx1, vy1)) = self.visible(
+            cx_p as i32 - box_r,
+            cy_p as i32 - box_r,
+            box_r * 2 + 1,
+            box_r * 2 + 1,
+        ) else {
             return;
         };
         for py in vy0..vy1 {
@@ -397,9 +404,12 @@ impl Surface {
         let cy_p = self.px_y(cy) as f32 + 0.5;
         let r = self.px(r_units).max(1) as f32;
         let box_r = r as i32 + 1;
-        let Some((vx0, vy0, vx1, vy1)) =
-            self.visible(cx_p as i32 - box_r, cy_p as i32 - box_r, box_r * 2 + 1, box_r * 2 + 1)
-        else {
+        let Some((vx0, vy0, vx1, vy1)) = self.visible(
+            cx_p as i32 - box_r,
+            cy_p as i32 - box_r,
+            box_r * 2 + 1,
+            box_r * 2 + 1,
+        ) else {
             return;
         };
         for py in vy0..vy1 {
@@ -420,7 +430,14 @@ impl Surface {
     }
 
     /// Draw a VST 3-lamp vertical traffic-light semaphore at `(x, y)` (`16 x 38`).
-    pub fn draw_semaphore(&mut self, x: i32, y: i32, state: SemaphoreState, pal: &Palette, tick: u32) {
+    pub fn draw_semaphore(
+        &mut self,
+        x: i32,
+        y: i32,
+        state: SemaphoreState,
+        pal: &Palette,
+        tick: u32,
+    ) {
         self.fill_round_rect(x, y, 16, 38, 4, pal.sem_housing);
         self.stroke_round_rect(x, y, 16, 38, 4, 1, pal.sem_housing_border);
 
@@ -430,14 +447,24 @@ impl Surface {
 
         let cx = x + 8;
         let lamps = [
-            (y + 8, pal.sem_red, pal.sem_red_dim, matches!(state, SemaphoreState::Error)),
+            (
+                y + 8,
+                pal.sem_red,
+                pal.sem_red_dim,
+                matches!(state, SemaphoreState::Error),
+            ),
             (
                 y + 19,
                 pal.sem_amber,
                 pal.sem_amber_dim,
                 matches!(state, SemaphoreState::Degraded | SemaphoreState::Probing),
             ),
-            (y + 30, pal.sem_green, pal.sem_green_dim, matches!(state, SemaphoreState::Ok)),
+            (
+                y + 30,
+                pal.sem_green,
+                pal.sem_green_dim,
+                matches!(state, SemaphoreState::Ok),
+            ),
         ];
 
         for (cy, lit_col, dim_col, is_lit) in lamps {
@@ -503,7 +530,14 @@ impl Surface {
     }
 
     /// Draw a 1/4" VST hardware audio jack centered at `(cx, cy)`.
-    pub fn draw_jack(&mut self, cx: i32, cy: i32, state: SemaphoreState, is_input: bool, pal: &Palette) {
+    pub fn draw_jack(
+        &mut self,
+        cx: i32,
+        cy: i32,
+        state: SemaphoreState,
+        is_input: bool,
+        pal: &Palette,
+    ) {
         let ring = if is_input {
             pal.jack_steel
         } else {
@@ -660,7 +694,14 @@ impl Surface {
             let (ax, ay) = pts[i];
             let (bx, by) = pts[i + 1];
             self.draw_capsule(ax, ay, bx, by, base_r, jacket_col);
-            self.draw_capsule(ax, ay - 0.5, bx, by - 0.5, (base_r * 0.35).max(0.6), core_col);
+            self.draw_capsule(
+                ax,
+                ay - 0.5,
+                bx,
+                by - 0.5,
+                (base_r * 0.35).max(0.6),
+                core_col,
+            );
         }
 
         if animated && !dashed {
@@ -682,7 +723,15 @@ impl Surface {
     }
 
     /// Floating tooltip pill clamped inside `[0..max_w, 0..max_h]` (origin-relative).
-    pub fn draw_tooltip(&mut self, ax: i32, ay: i32, max_w: i32, max_h: i32, text: &str, pal: &Palette) {
+    pub fn draw_tooltip(
+        &mut self,
+        ax: i32,
+        ay: i32,
+        max_w: i32,
+        max_h: i32,
+        text: &str,
+        pal: &Palette,
+    ) {
         let tw = measure_text(text, 1);
         let w = tw + 14;
         let h = 18;
@@ -746,9 +795,12 @@ impl Surface {
     fn draw_pulse_dot_px(&mut self, cx: f32, cy: f32, rgb: u32) {
         let r = self.px(6).max(4) as f32;
         let box_r = r as i32 + 1;
-        let Some((vx0, vy0, vx1, vy1)) =
-            self.visible(cx as i32 - box_r, cy as i32 - box_r, box_r * 2 + 1, box_r * 2 + 1)
-        else {
+        let Some((vx0, vy0, vx1, vy1)) = self.visible(
+            cx as i32 - box_r,
+            cy as i32 - box_r,
+            box_r * 2 + 1,
+            box_r * 2 + 1,
+        ) else {
             return;
         };
         for py in vy0..vy1 {
@@ -978,7 +1030,18 @@ mod tests {
         s.draw_semaphore(20, 20, SemaphoreState::Ok, pal, 5);
         s.draw_jack(60, 40, SemaphoreState::Ok, false, pal);
         s.draw_jack(180, 90, SemaphoreState::Ok, true, pal);
-        s.draw_patch_cable(60, 40, 180, 90, theme::SEM_GREEN, false, true, true, false, 10);
+        s.draw_patch_cable(
+            60,
+            40,
+            180,
+            90,
+            theme::SEM_GREEN,
+            false,
+            true,
+            true,
+            false,
+            10,
+        );
         s.draw_sparkline(
             20,
             80,

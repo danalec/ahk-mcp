@@ -165,9 +165,10 @@ impl PersistedSettings {
             return out;
         };
         if let Some(t) = doc.get("theme").and_then(JsonValue::as_str)
-            && let Some(id) = ThemeId::from_name(t) {
-                out.theme = id;
-            }
+            && let Some(id) = ThemeId::from_name(t)
+        {
+            out.theme = id;
+        }
         if let Some(v) = doc.get("compact").and_then(JsonValue::as_bool) {
             out.compact = v;
         }

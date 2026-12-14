@@ -7,31 +7,59 @@ on:
   pull_request:
     branches: [main, master]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   monitor-linux:
-    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.user.login == 'dependabot[bot]' || contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: rustfmt, clippy
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path monitor/Cargo.toml --all -- --check
+      - name: Lint Rust monitor with clippy
+        run: cargo clippy --manifest-path monitor/Cargo.toml --workspace --all-targets -- -D warnings
       - name: Run Rust monitor workspace tests
         run: cargo test --manifest-path monitor/Cargo.toml --workspace
       - name: Build Rust monitor release
         run: cargo build --manifest-path monitor/Cargo.toml --release
 
   windows-build-and-test:
-    runs-on: windows-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.user.login == 'dependabot[bot]' || contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
+    runs-on: windows-2022
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
       - name: Build C++ hub, launchers & agent DLLs
         shell: pwsh
         run: ./build.ps1
-      - name: Build & test Rust monitor
+      - name: Build, lint & test Rust monitor
         shell: pwsh
         run: |
+          cargo fmt --manifest-path monitor/Cargo.toml --all -- --check
+          cargo clippy --manifest-path monitor/Cargo.toml --workspace --all-targets -- -D warnings
           cargo test --manifest-path monitor/Cargo.toml --workspace
           ./monitor/build.ps1
       - name: Fetch AutoHotkey v2.1 oracle for integration gates

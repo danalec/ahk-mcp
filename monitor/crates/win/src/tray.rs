@@ -83,14 +83,27 @@ impl Tray {
         }
     }
 
-    pub fn show_menu(&self, visible: bool, compact: bool, current_theme: ThemeId) -> Option<TrayCmd> {
+    pub fn show_menu(
+        &self,
+        visible: bool,
+        compact: bool,
+        current_theme: ThemeId,
+    ) -> Option<TrayCmd> {
         unsafe {
             let menu = CreatePopupMenu();
             if menu.is_null() {
                 return None;
             }
-            let lbl_show = if visible { "Hide Window" } else { "Show Window" };
-            let lbl_mode = if compact { "Full Patchbay Mode" } else { "Compact Mini-Rack" };
+            let lbl_show = if visible {
+                "Hide Window"
+            } else {
+                "Show Window"
+            };
+            let lbl_mode = if compact {
+                "Full Patchbay Mode"
+            } else {
+                "Compact Mini-Rack"
+            };
             append_str(menu, 1, lbl_show);
             append_str(menu, 2, lbl_mode);
             AppendMenuW(menu, MF_SEPARATOR, 0, core::ptr::null());
@@ -129,7 +142,10 @@ impl Tray {
                 4 => Some(TrayCmd::SmokeParity),
                 5 => Some(TrayCmd::Exit),
                 6 => Some(TrayCmd::SaveSnapshot),
-                id if id >= 100 => ThemeId::ALL.get((id - 100) as usize).copied().map(TrayCmd::SetTheme),
+                id if id >= 100 => ThemeId::ALL
+                    .get((id - 100) as usize)
+                    .copied()
+                    .map(TrayCmd::SetTheme),
                 _ => None,
             }
         }

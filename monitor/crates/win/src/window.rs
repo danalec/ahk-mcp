@@ -325,7 +325,12 @@ impl FloatingWindow {
             SetWindowPos(hwnd, HWND_TOPMOST, wx, wy, dev_w, dev_h, SWP_NOACTIVATE);
             SetTimer(hwnd, TIMER_ANIM, ANIM_MS, core::ptr::null_mut());
             // Global hotkey Ctrl+Alt+M to toggle visibility
-            RegisterHotKey(hwnd, HOTKEY_TOGGLE_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x4D);
+            RegisterHotKey(
+                hwnd,
+                HOTKEY_TOGGLE_ID,
+                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                0x4D,
+            );
 
             let tray = Tray::new(hwnd, 0x0038_C8FF, "AHK-MCP Patchbay Monitor");
             if let Some(t) = &tray {
@@ -393,7 +398,11 @@ impl FloatingWindow {
             let st = &mut *self.state.as_ptr();
             if st.hand_cursor != hand {
                 st.hand_cursor = hand;
-                SetCursor(if hand { st.hand_hcursor } else { st.arrow_cursor });
+                SetCursor(if hand {
+                    st.hand_hcursor
+                } else {
+                    st.arrow_cursor
+                });
             }
         }
     }
@@ -429,13 +438,25 @@ impl FloatingWindow {
             };
             let (nx, ny) = if GetMonitorInfoW(mon, &mut mi) != 0 {
                 (
-                    wr.left.clamp(mi.rcWork.left, (mi.rcWork.right - dev_w).max(mi.rcWork.left)),
-                    wr.top.clamp(mi.rcWork.top, (mi.rcWork.bottom - dev_h).max(mi.rcWork.top)),
+                    wr.left.clamp(
+                        mi.rcWork.left,
+                        (mi.rcWork.right - dev_w).max(mi.rcWork.left),
+                    ),
+                    wr.top
+                        .clamp(mi.rcWork.top, (mi.rcWork.bottom - dev_h).max(mi.rcWork.top)),
                 )
             } else {
                 (wr.left, wr.top)
             };
-            SetWindowPos(self.hwnd, core::ptr::null_mut(), nx, ny, dev_w, dev_h, SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(
+                self.hwnd,
+                core::ptr::null_mut(),
+                nx,
+                ny,
+                dev_w,
+                dev_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
     }
 
@@ -619,7 +640,8 @@ impl FloatingWindow {
             };
             let w = surface.width as i32;
             let h = surface.height as i32;
-            if !layer.resize(w, h) || layer.width != w || layer.height != h || layer.bits.is_null() {
+            if !layer.resize(w, h) || layer.width != w || layer.height != h || layer.bits.is_null()
+            {
                 return;
             }
             let slice = core::slice::from_raw_parts_mut(layer.bits, (w * h) as usize);
@@ -648,15 +670,7 @@ impl FloatingWindow {
                     alpha_format: AC_SRC_ALPHA,
                 };
                 let ok = UpdateLayeredWindow(
-                    self.hwnd,
-                    screen,
-                    &dest,
-                    &size,
-                    layer.dc,
-                    &src,
-                    0,
-                    &blend,
-                    ULW_ALPHA,
+                    self.hwnd, screen, &dest, &size, layer.dc, &src, 0, &blend, ULW_ALPHA,
                 ) != 0;
                 ReleaseDC(core::ptr::null_mut(), screen);
                 if !ok {
@@ -687,10 +701,12 @@ impl FloatingWindow {
                     st.closed = true;
                     return Some(Event::Closed);
                 }
-                if st.tray_msg_created != 0 && msg.message == st.tray_msg_created
-                    && let Some(t) = self.tray.as_mut() {
-                        t.readd("AHK-MCP Patchbay Monitor");
-                    }
+                if st.tray_msg_created != 0
+                    && msg.message == st.tray_msg_created
+                    && let Some(t) = self.tray.as_mut()
+                {
+                    t.readd("AHK-MCP Patchbay Monitor");
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -908,7 +924,17 @@ unsafe extern "system" fn wnd_proc(
                 let mut ps: PAINTSTRUCT = core::mem::zeroed();
                 let hdc = BeginPaint(hwnd, &mut ps);
                 if let Some(layer) = st.layer.as_ref() {
-                    BitBlt(hdc, 0, 0, layer.width, layer.height, layer.dc, 0, 0, SRCCOPY);
+                    BitBlt(
+                        hdc,
+                        0,
+                        0,
+                        layer.width,
+                        layer.height,
+                        layer.dc,
+                        0,
+                        0,
+                        SRCCOPY,
+                    );
                 }
                 EndPaint(hwnd, &ps);
                 0
@@ -952,8 +978,7 @@ unsafe extern "system" fn wnd_proc(
                         let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
                         let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
                         let dev_w = device_pixels(model_w as u32, eff) as i32;
-                        let nx = (cursor.x - drag_offset.x)
-                            .clamp(vx - dev_w + 64, vx + vw - 64);
+                        let nx = (cursor.x - drag_offset.x).clamp(vx - dev_w + 64, vx + vw - 64);
                         let ny = (cursor.y - drag_offset.y).clamp(vy, vy + vh - 40);
                         SetWindowPos(
                             hwnd,
@@ -1073,9 +1098,10 @@ unsafe extern "system" fn wnd_proc(
                 let ctrl_down = (GetKeyState(VK_CONTROL) as u16 & 0x8000) != 0;
                 if !ctrl_down
                     && let Some(ch) = char::from_u32(wparam as u32)
-                        && !ch.is_control() {
-                            st.events.push_back(Event::Key(Key::Char(ch)));
-                        }
+                    && !ch.is_control()
+                {
+                    st.events.push_back(Event::Key(Key::Char(ch)));
+                }
                 0
             }
             WM_DPICHANGED => {

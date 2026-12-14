@@ -121,17 +121,8 @@ impl FloatingWindow {
             let wx = ((sw - dw) / 2).max(0);
             let wy = ((sh - dh) / 2).max(0);
 
-            let win = XCreateSimpleWindow(
-                dpy,
-                root,
-                wx,
-                wy,
-                dw as u32,
-                dh as u32,
-                0,
-                0,
-                0x0014_161B,
-            );
+            let win =
+                XCreateSimpleWindow(dpy, root, wx, wy, dw as u32, dh as u32, 0, 0, 0x0014_161B);
             if win == 0 {
                 XCloseDisplay(dpy);
                 return Err(String::from("XCreateSimpleWindow failed"));
@@ -272,7 +263,11 @@ impl FloatingWindow {
                 XDefineCursor(
                     self.dpy,
                     self.win,
-                    if hand { self.hand_cursor } else { self.arrow_cursor },
+                    if hand {
+                        self.hand_cursor
+                    } else {
+                        self.arrow_cursor
+                    },
                 );
             }
         }
@@ -342,7 +337,9 @@ impl FloatingWindow {
             if img.is_null() {
                 free_buf(buf);
             } else {
-                XPutImage(self.dpy, self.win, self.gc, img, 0, 0, 0, 0, w as u32, h as u32);
+                XPutImage(
+                    self.dpy, self.win, self.gc, img, 0, 0, 0, 0, w as u32, h as u32,
+                );
                 XDestroyImage(img);
                 XFlush(self.dpy);
             }
@@ -391,7 +388,12 @@ impl FloatingWindow {
                 poll(pfds.as_mut_ptr(), nfds, timeout_ms);
                 if self.wake_r >= 0 && (pfds[1].revents & POLLIN) != 0 {
                     let mut drain = [0u8; 32];
-                    while read(self.wake_r, drain.as_mut_ptr().cast::<c_void>(), drain.len()) > 0 {}
+                    while read(
+                        self.wake_r,
+                        drain.as_mut_ptr().cast::<c_void>(),
+                        drain.len(),
+                    ) > 0
+                    {}
                     if !matches!(self.events.back(), Some(Event::Wake)) {
                         self.events.push_back(Event::Wake);
                     }
@@ -519,10 +521,11 @@ impl FloatingWindow {
                         self.events.push_back(Event::Key(key));
                     }
                     ClientMessage
-                        if self.wm_delete != 0 && ev_client_data0(&ev) == self.wm_delete => {
-                            self.closed = true;
-                            self.events.push_back(Event::Closed);
-                        }
+                        if self.wm_delete != 0 && ev_client_data0(&ev) == self.wm_delete =>
+                    {
+                        self.closed = true;
+                        self.events.push_back(Event::Closed);
+                    }
                     _ => {}
                 }
             }

@@ -57,9 +57,22 @@ pub fn render_frame(surface: &mut Surface, state: &AppState, tick: u32) {
         state.chassis_alpha,
     );
     surface.stroke_round_rect(0, 0, cw, ch, chassis_r, 1, pal.chassis_border);
-    surface.hline(if hud { 2 } else { 16 }, cw - if hud { 2 } else { 16 }, 1, pal.chassis_specular);
+    surface.hline(
+        if hud { 2 } else { 16 },
+        cw - if hud { 2 } else { 16 },
+        1,
+        pal.chassis_specular,
+    );
     if state.alert_flash_ticks > 0 && (state.alert_flash_ticks / 4).is_multiple_of(2) {
-        surface.stroke_round_rect(1, 1, cw - 2, ch - 2, chassis_r.saturating_sub(1), 2, pal.sem_red);
+        surface.stroke_round_rect(
+            1,
+            1,
+            cw - 2,
+            ch - 2,
+            chassis_r.saturating_sub(1),
+            2,
+            pal.sem_red,
+        );
     }
 
     if state.compact_mode {
@@ -81,14 +94,22 @@ pub fn render_frame(surface: &mut Surface, state: &AppState, tick: u32) {
         let ty = if state.compact_mode { 12 } else { 442 };
         surface.fill_round_rect(tx, ty, tw, 20, 6, pal.oled_bg);
         surface.stroke_round_rect(tx, ty, tw, 20, 6, 1, pal.card_selected);
-        draw_text(surface, tx + 10, ty + 7, &state.toast_text, pal.text_oled, 1);
+        draw_text(
+            surface,
+            tx + 10,
+            ty + 7,
+            &state.toast_text,
+            pal.text_oled,
+            1,
+        );
     }
 
     // Floating tooltip when hovering interactive controls
     if let (Some(hit), Some((mx, my))) = (state.hovered_hit, state.hover_pos)
-        && let Some(tip) = tooltip_for(state, hit) {
-            surface.draw_tooltip(mx - SHADOW_PAD, my - SHADOW_PAD, cw, ch, &tip, &pal);
-        }
+        && let Some(tip) = tooltip_for(state, hit)
+    {
+        surface.draw_tooltip(mx - SHADOW_PAD, my - SHADOW_PAD, cw, ch, &tip, &pal);
+    }
 
     surface.set_origin(0, 0);
 }
@@ -114,7 +135,10 @@ fn render_mini_rack(surface: &mut Surface, state: &AppState, pal: &Palette, tick
     } else {
         SemaphoreState::Idle
     };
-    let lit = !matches!(master_state, SemaphoreState::Idle | SemaphoreState::Disabled);
+    let lit = !matches!(
+        master_state,
+        SemaphoreState::Idle | SemaphoreState::Disabled
+    );
     let pulse = matches!(master_state, SemaphoreState::Probing);
     surface.draw_led_jewel(20, 24, 6, master_state.color_in(pal), lit, pulse, pal, tick);
 
@@ -126,7 +150,11 @@ fn render_mini_rack(surface: &mut Surface, state: &AppState, pal: &Palette, tick
         if hud { pal.text_oled } else { pal.text_primary },
         1,
     );
-    let sum = format!("{}/{} OK", state.count_ok, state.count_ok + state.count_warn + state.count_err + state.count_off);
+    let sum = format!(
+        "{}/{} OK",
+        state.count_ok,
+        state.count_ok + state.count_warn + state.count_err + state.count_off
+    );
     draw_text(surface, 34, 27, &sum, master_state.color_in(pal), 1);
 
     // Binary Hash LED pill
@@ -150,9 +178,22 @@ fn render_mini_rack(surface: &mut Surface, state: &AppState, pal: &Palette, tick
         22,
         rad5,
         1,
-        if h_lit { with_alpha(state.hash_state.color_in(pal), 140) } else { pal.well_border },
+        if h_lit {
+            with_alpha(state.hash_state.color_in(pal), 140)
+        } else {
+            pal.well_border
+        },
     );
-    surface.draw_led_jewel(104, 24, 4, state.hash_state.color_in(pal), h_lit, h_pulse, pal, tick);
+    surface.draw_led_jewel(
+        104,
+        24,
+        4,
+        state.hash_state.color_in(pal),
+        h_lit,
+        h_pulse,
+        pal,
+        tick,
+    );
     draw_text(surface, 113, 21, &htxt, pal.text_primary, 1);
 
     // Parity LED pill
@@ -169,9 +210,22 @@ fn render_mini_rack(surface: &mut Surface, state: &AppState, pal: &Palette, tick
         22,
         rad5,
         1,
-        if p_lit { with_alpha(state.parity_state.color_in(pal), 140) } else { pal.well_border },
+        if p_lit {
+            with_alpha(state.parity_state.color_in(pal), 140)
+        } else {
+            pal.well_border
+        },
     );
-    surface.draw_led_jewel(p_x + 10, 24, 4, state.parity_state.color_in(pal), p_lit, p_pulse, pal, tick);
+    surface.draw_led_jewel(
+        p_x + 10,
+        24,
+        4,
+        state.parity_state.color_in(pal),
+        p_lit,
+        p_pulse,
+        pal,
+        tick,
+    );
     draw_text(surface, p_x + 19, 21, &ptxt, pal.text_primary, 1);
 
     // Mini sparkline if room remains before MINI_BTN_UI_RECT (x = 354)
@@ -295,7 +349,16 @@ fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u
     };
     surface.fill_round_rect(px, 14, hpw, 22, rad6, pal.oled_bg);
     surface.stroke_round_rect(px, 14, hpw, 22, rad6, 1, h_border);
-    surface.draw_led_jewel(px + 10, 25, 4, state.hash_state.color_in(pal), h_lit, h_pulse, pal, tick);
+    surface.draw_led_jewel(
+        px + 10,
+        25,
+        4,
+        state.hash_state.color_in(pal),
+        h_lit,
+        h_pulse,
+        pal,
+        tick,
+    );
     draw_text(surface, px + 19, 22, &hash_txt, pal.text_primary, 1);
     px += hpw + 5;
 
@@ -311,7 +374,16 @@ fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u
     };
     surface.fill_round_rect(px, 14, ppw, 22, rad6, pal.oled_bg);
     surface.stroke_round_rect(px, 14, ppw, 22, rad6, 1, p_border);
-    surface.draw_led_jewel(px + 10, 25, 4, state.parity_state.color_in(pal), p_lit, p_pulse, pal, tick);
+    surface.draw_led_jewel(
+        px + 10,
+        25,
+        4,
+        state.parity_state.color_in(pal),
+        p_lit,
+        p_pulse,
+        pal,
+        tick,
+    );
     draw_text(surface, px + 19, 22, &par_txt, pal.text_primary, 1);
 
     // Hardware control buttons
@@ -352,7 +424,11 @@ fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u
     draw_button(
         surface,
         BTN_PROBE_RECT,
-        if state.probing_active { "PROBING" } else { "PROBE" },
+        if state.probing_active {
+            "PROBING"
+        } else {
+            "PROBE"
+        },
         matches!(state.hovered_hit, Some(HitTarget::ProbeAllBtn)),
         state.probing_active,
         hud,
@@ -411,7 +487,13 @@ fn render_header(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u
     draw_close_btn(surface, BTN_CLOSE_RECT, state.hovered_hit, hud, pal);
 }
 
-fn draw_close_btn(surface: &mut Surface, r: Rect, hovered_hit: Option<HitTarget>, sharp: bool, pal: &Palette) {
+fn draw_close_btn(
+    surface: &mut Surface,
+    r: Rect,
+    hovered_hit: Option<HitTarget>,
+    sharp: bool,
+    pal: &Palette,
+) {
     let close_hover = matches!(hovered_hit, Some(HitTarget::CloseBtn));
     let close_bg = if close_hover {
         pal.btn_close_hover
@@ -422,7 +504,14 @@ fn draw_close_btn(surface: &mut Surface, r: Rect, hovered_hit: Option<HitTarget>
     surface.fill_round_rect(r.x, r.y, r.w, r.h, rad, close_bg);
     surface.stroke_round_rect(r.x, r.y, r.w, r.h, rad, 1, pal.card_bezel);
     let xw = measure_text("X", 1);
-    draw_text(surface, r.x + (r.w - xw) / 2, r.y + 9, "X", pal.text_primary, 1);
+    draw_text(
+        surface,
+        r.x + (r.w - xw) / 2,
+        r.y + 9,
+        "X",
+        pal.text_primary,
+        1,
+    );
 }
 
 fn draw_button(
@@ -471,7 +560,14 @@ fn render_patchbay_well(surface: &mut Surface, state: &AppState, pal: &Palette, 
 
     draw_text(surface, 26, 58, "INPUT BUS", pal.text_dim, 1);
     draw_text(surface, 306, 58, "MCP SERVERS (JSON-RPC)", pal.text_dim, 1);
-    draw_text(surface, 688, 58, "TARGET RUNTIMES & BRIDGES", pal.text_dim, 1);
+    draw_text(
+        surface,
+        688,
+        58,
+        "TARGET RUNTIMES & BRIDGES",
+        pal.text_dim,
+        1,
+    );
 
     surface.set_clip(PATCHBAY_VIEWPORT);
 
@@ -491,9 +587,10 @@ fn render_patchbay_well(surface: &mut Surface, state: &AppState, pal: &Palette, 
         let is_focused = focus_node == Some(cable.src_node) || focus_node == Some(cable.dst_node);
         if is_focused
             && let Some((mx, my, col)) = draw_single_cable(surface, state, cable, true, pal, tick)
-                && !cable.label.is_empty() {
-                    mid_labels.push((mx, my, cable.label.clone(), col));
-                }
+            && !cable.label.is_empty()
+        {
+            mid_labels.push((mx, my, cable.label.clone(), col));
+        }
     }
 
     // Rack nodes
@@ -511,7 +608,15 @@ fn render_patchbay_well(surface: &mut Surface, state: &AppState, pal: &Palette, 
             let ly = my - 7;
             surface.fill_round_rect(lx, ly, lw, 13, 3, pal.oled_bg);
             surface.stroke_round_rect(lx, ly, lw, 13, 3, 1, with_alpha(col, 180));
-            draw_text_clipped(surface, lx + 5, ly + 3, &lbl, col, 1, Some(PATCHBAY_VIEWPORT));
+            draw_text_clipped(
+                surface,
+                lx + 5,
+                ly + 3,
+                &lbl,
+                col,
+                1,
+                Some(PATCHBAY_VIEWPORT),
+            );
         }
     }
 
@@ -585,7 +690,11 @@ fn render_rack_node(
     tick: u32,
 ) {
     let r = node.rect;
-    let bg = if hovered { pal.card_bg_hover } else { pal.card_bg };
+    let bg = if hovered {
+        pal.card_bg_hover
+    } else {
+        pal.card_bg
+    };
     let border = if selected {
         pal.card_selected
     } else if hovered {
@@ -604,7 +713,15 @@ fn render_rack_node(
     // 1px hardware bevels (top specular, bottom shadow)
     surface.hline(r.x + 6, r.x + r.w - 6, r.y + 1, pal.card_bevel_top);
     surface.hline(r.x + 6, r.x + r.w - 6, r.y + r.h - 2, pal.card_bevel_bot);
-    surface.stroke_round_rect(r.x, r.y, r.w, r.h, rad_card, if selected { 2 } else { 1 }, border);
+    surface.stroke_round_rect(
+        r.x,
+        r.y,
+        r.w,
+        r.h,
+        rad_card,
+        if selected { 2 } else { 1 },
+        border,
+    );
 
     // Rack corner rivets
     surface.fill_rect(r.x + 5, r.y + 5, 2, 2, pal.card_rivet);
@@ -638,9 +755,22 @@ fn render_rack_node(
                 13,
                 rad_pill,
                 1,
-                if lit { with_alpha(hst.color_in(pal), 140) } else { pal.well_border },
+                if lit {
+                    with_alpha(hst.color_in(pal), 140)
+                } else {
+                    pal.well_border
+                },
             );
-            surface.draw_led_jewel(pill_x + 8, r.y + 10, 3, hst.color_in(pal), lit, pulse, pal, tick);
+            surface.draw_led_jewel(
+                pill_x + 8,
+                r.y + 10,
+                3,
+                hst.color_in(pal),
+                lit,
+                pulse,
+                pal,
+                tick,
+            );
             draw_text_clipped(
                 surface,
                 pill_x + 15,
@@ -679,7 +809,9 @@ fn render_rack_node(
 
     match node.kind {
         NodeKind::HostBus => render_host_body(surface, state, node, pal, tick),
-        NodeKind::McpServer => render_server_body(surface, node, state.hovered_hit, node_idx, hud, pal, tick),
+        NodeKind::McpServer => {
+            render_server_body(surface, node, state.hovered_hit, node_idx, hud, pal, tick)
+        }
         NodeKind::OracleBank => render_oracle_bank_body(surface, node, pal, tick),
         NodeKind::RustBridge | NodeKind::GhydraBridge | NodeKind::UpstreamBank => {
             render_bridge_body(surface, node, pal, tick)
@@ -703,7 +835,14 @@ fn render_host_body(
 ) {
     let r = node.rect;
     surface.draw_semaphore(r.x + 12, r.y + 28, node.state, pal, tick);
-    draw_text(surface, r.x + 36, r.y + 30, node.state.label(), node.state.color_in(pal), 2);
+    draw_text(
+        surface,
+        r.x + 36,
+        r.y + 30,
+        node.state.label(),
+        node.state.color_in(pal),
+        2,
+    );
     draw_text_elided(
         surface,
         r.x + 36,
@@ -731,7 +870,14 @@ fn render_host_body(
         Some(ms) => format!("AVG RTT: {} ms", ms),
         None => String::from("AVG RTT: -- ms"),
     };
-    draw_text(surface, r.x + 12, r.y + 112, &rtt_str, pal.text_secondary, 1);
+    draw_text(
+        surface,
+        r.x + 12,
+        r.y + 112,
+        &rtt_str,
+        pal.text_secondary,
+        1,
+    );
     let vu_lit = match node.rtt_ms {
         Some(ms) => ((ms / 40).min(14) as usize).max(1),
         None => 0,
@@ -743,7 +889,11 @@ fn render_host_body(
         r.x + 30,
         r.y + 138,
         14,
-        if matches!(node.state, SemaphoreState::Ok) { 9 } else { vu_lit },
+        if matches!(node.state, SemaphoreState::Ok) {
+            9
+        } else {
+            vu_lit
+        },
         pal,
     );
 
@@ -761,8 +911,19 @@ fn render_host_body(
     );
     draw_text(surface, r.x + 17, r.y + 159, "RTT WAVE", pal.text_dim, 1);
 
-    let spec_line = format!("SPEC {}  DBG:{}", node.protocol_version, state.active_debug_sessions);
-    draw_text_elided(surface, r.x + 12, r.y + 205, r.w - 24, &spec_line, pal.text_oled, 1);
+    let spec_line = format!(
+        "SPEC {}  DBG:{}",
+        node.protocol_version, state.active_debug_sessions
+    );
+    draw_text_elided(
+        surface,
+        r.x + 12,
+        r.y + 205,
+        r.w - 24,
+        &spec_line,
+        pal.text_oled,
+        1,
+    );
 
     // Recessed Binary SHA-256 Hash Match LED Panel
     let hbox = Rect::new(r.x + 12, r.y + 224, r.w - 26, 68);
@@ -778,10 +939,30 @@ fn render_host_body(
         hbox.h,
         hbox_r,
         1,
-        if lit { with_alpha(hst.color_in(pal), 135) } else { pal.well_border },
+        if lit {
+            with_alpha(hst.color_in(pal), 135)
+        } else {
+            pal.well_border
+        },
     );
-    draw_text(surface, hbox.x + 10, hbox.y + 8, "BINARY SHA-256 LED", pal.text_dim, 1);
-    surface.draw_led_jewel(hbox.x + 22, hbox.y + 39, 7, hst.color_in(pal), lit, pulse, pal, tick);
+    draw_text(
+        surface,
+        hbox.x + 10,
+        hbox.y + 8,
+        "BINARY SHA-256 LED",
+        pal.text_dim,
+        1,
+    );
+    surface.draw_led_jewel(
+        hbox.x + 22,
+        hbox.y + 39,
+        7,
+        hst.color_in(pal),
+        lit,
+        pulse,
+        pal,
+        tick,
+    );
     let h_title = match hst {
         HashMatchState::Matched => "HASH MATCH",
         HashMatchState::Mismatch => "HASH MISMATCH",
@@ -789,7 +970,14 @@ fn render_host_body(
         HashMatchState::Checking => "CHECKING...",
         HashMatchState::Unknown => "UNVERIFIED",
     };
-    draw_text(surface, hbox.x + 40, hbox.y + 29, h_title, hst.color_in(pal), 1);
+    draw_text(
+        surface,
+        hbox.x + 40,
+        hbox.y + 29,
+        h_title,
+        hst.color_in(pal),
+        1,
+    );
     draw_text_elided(
         surface,
         hbox.x + 40,
@@ -829,7 +1017,14 @@ fn render_host_body(
         1,
     );
 
-    draw_text(surface, r.x + 12, r.y + 344, "OUT JACKS ->", pal.text_dim, 1);
+    draw_text(
+        surface,
+        r.x + 12,
+        r.y + 344,
+        "OUT JACKS ->",
+        pal.text_dim,
+        1,
+    );
 }
 
 fn render_server_body(
@@ -873,8 +1068,24 @@ fn render_server_body(
             }
         }
     };
-    draw_text_elided(surface, bx, r.y + 26, max_text_w, &status_line, node.state.color_in(pal), 1);
-    draw_text_elided(surface, bx, r.y + 39, max_text_w, &node.target_display, pal.text_dim, 1);
+    draw_text_elided(
+        surface,
+        bx,
+        r.y + 26,
+        max_text_w,
+        &status_line,
+        node.state.color_in(pal),
+        1,
+    );
+    draw_text_elided(
+        surface,
+        bx,
+        r.y + 39,
+        max_text_w,
+        &node.target_display,
+        pal.text_dim,
+        1,
+    );
 
     let segs = 10usize;
     let lit = match node.state {
@@ -922,21 +1133,54 @@ fn render_oracle_bank_body(surface: &mut Surface, node: &RackNode, pal: &Palette
         badge.h,
         5,
         1,
-        if h_lit { with_alpha(hst.color_in(pal), 145) } else { pal.well_border },
+        if h_lit {
+            with_alpha(hst.color_in(pal), 145)
+        } else {
+            pal.well_border
+        },
     );
-    surface.draw_led_jewel(badge.x + 11, badge.y + 11, 4, hst.color_in(pal), h_lit, h_pulse, pal, tick);
+    surface.draw_led_jewel(
+        badge.x + 11,
+        badge.y + 11,
+        4,
+        hst.color_in(pal),
+        h_lit,
+        h_pulse,
+        pal,
+        tick,
+    );
     draw_text(
         surface,
         badge.x + 21,
         badge.y + 8,
         "SHA",
-        if h_lit { hst.color_in(pal) } else { pal.text_dim },
+        if h_lit {
+            hst.color_in(pal)
+        } else {
+            pal.text_dim
+        },
         1,
     );
 
-    draw_text_elided(surface, r.x + 36, r.y + 28, r.w - 102, &node.subtitle, node.state.color_in(pal), 1);
+    draw_text_elided(
+        surface,
+        r.x + 36,
+        r.y + 28,
+        r.w - 102,
+        &node.subtitle,
+        node.state.color_in(pal),
+        1,
+    );
     if !node.protocol_version.is_empty() {
-        draw_text_elided(surface, r.x + 36, r.y + 42, r.w - 102, &node.protocol_version, pal.text_dim, 1);
+        draw_text_elided(
+            surface,
+            r.x + 36,
+            r.y + 42,
+            r.w - 102,
+            &node.protocol_version,
+            pal.text_dim,
+            1,
+        );
     }
 
     draw_text(surface, r.x + 15, r.y + 66, "B", pal.text_dim, 1);
@@ -949,7 +1193,16 @@ fn render_oracle_bank_body(surface: &mut Surface, node: &RackNode, pal: &Palette
         surface.fill_circle(r.x + 17, ry + 3, 3, bin_st.color_in(pal));
         let row_lit = !matches!(row_hst, HashMatchState::Unknown);
         let row_pulse = matches!(row_hst, HashMatchState::Checking);
-        surface.draw_led_jewel(r.x + 30, ry + 3, 3, row_hst.color_in(pal), row_lit, row_pulse, pal, tick);
+        surface.draw_led_jewel(
+            r.x + 30,
+            ry + 3,
+            3,
+            row_hst.color_in(pal),
+            row_lit,
+            row_pulse,
+            pal,
+            tick,
+        );
         draw_text(surface, r.x + 41, ry, name, pal.text_primary, 1);
         draw_text_elided(surface, r.x + 82, ry, r.w - 94, desc, pal.text_secondary, 1);
         ry += 15;
@@ -959,10 +1212,34 @@ fn render_oracle_bank_body(surface: &mut Surface, node: &RackNode, pal: &Palette
 fn render_bridge_body(surface: &mut Surface, node: &RackNode, pal: &Palette, tick: u32) {
     let r = node.rect;
     surface.draw_semaphore(r.x + 12, r.y + 24, node.state, pal, tick);
-    draw_text_elided(surface, r.x + 36, r.y + 26, r.w - 48, &node.subtitle, node.state.color_in(pal), 1);
-    draw_text_elided(surface, r.x + 36, r.y + 40, r.w - 48, &node.target_display, pal.text_secondary, 1);
+    draw_text_elided(
+        surface,
+        r.x + 36,
+        r.y + 26,
+        r.w - 48,
+        &node.subtitle,
+        node.state.color_in(pal),
+        1,
+    );
+    draw_text_elided(
+        surface,
+        r.x + 36,
+        r.y + 40,
+        r.w - 48,
+        &node.target_display,
+        pal.text_secondary,
+        1,
+    );
     if !node.protocol_version.is_empty() && r.h >= 72 {
-        draw_text_elided(surface, r.x + 36, r.y + 54, r.w - 48, &node.protocol_version, pal.text_dim, 1);
+        draw_text_elided(
+            surface,
+            r.x + 36,
+            r.y + 54,
+            r.w - 48,
+            &node.protocol_version,
+            pal.text_dim,
+            1,
+        );
     }
 }
 
@@ -1016,7 +1293,15 @@ fn render_inspector(surface: &mut Surface, state: &AppState, pal: &Palette) {
                     }
                 )
             };
-            draw_text_elided(surface, r.x + 14, r.y + 30, r.w - 28, &l2, pal.text_primary, 1);
+            draw_text_elided(
+                surface,
+                r.x + 14,
+                r.y + 30,
+                r.w - 28,
+                &l2,
+                pal.text_primary,
+                1,
+            );
         } else {
             let line2 = if !node.last_error.is_empty() {
                 format!("DIAGNOSTIC: {}", node.last_error)
@@ -1110,12 +1395,21 @@ fn render_inspector(surface: &mut Surface, state: &AppState, pal: &Palette) {
                             (Some(mn), Some(mx)) => format!("  MIN:{mn}ms  MAX:{mx}ms"),
                             _ => String::new(),
                         };
-                        format!("  |  UP:{}/{}{}", node.probe_ok_count, node.probe_total_count, minmax)
+                        format!(
+                            "  |  UP:{}/{}{}",
+                            node.probe_ok_count, node.probe_total_count, minmax
+                        )
                     } else {
                         String::new()
                     };
                     if let Some(hst) = node.hash_state {
-                        format!("RTT: {}{}  |  BIN HASH: [{}] {}", rtt, stats, hst.label(), node.hash_summary)
+                        format!(
+                            "RTT: {}{}  |  BIN HASH: [{}] {}",
+                            rtt,
+                            stats,
+                            hst.label(),
+                            node.hash_summary
+                        )
                     } else {
                         format!("RTT: {}{}  |  RIGHT-CLICK MENU", rtt, stats)
                     }
@@ -1200,7 +1494,15 @@ fn render_inspector(surface: &mut Surface, state: &AppState, pal: &Palette) {
     let legend = format!(
         "{live_tag}[R] PROBE  [S] SMOKE  [F] FILTER  [T] THEME  [M] MINI  [P] PIN  [CTRL+/-] ZOOM({zoom_pct}%)  [ALT+WHL] ALPHA({alpha_pct}%)"
     );
-    draw_text_elided(surface, r.x + 14, r.y + 72, r.w - 28, &legend, pal.text_dim, 1);
+    draw_text_elided(
+        surface,
+        r.x + 14,
+        r.y + 72,
+        r.w - 28,
+        &legend,
+        pal.text_dim,
+        1,
+    );
 }
 
 #[cfg(test)]
@@ -1236,8 +1538,16 @@ mod tests {
             server_name_info: String::from("ahk-mcp"),
             server_version_info: String::from("2.0.0"),
             tool_count: 8,
-            tool_preview: alloc::vec![String::from("version"), String::from("check"), String::from("run")],
-            all_tools: alloc::vec![String::from("version"), String::from("check"), String::from("run")],
+            tool_preview: alloc::vec![
+                String::from("version"),
+                String::from("check"),
+                String::from("run")
+            ],
+            all_tools: alloc::vec![
+                String::from("version"),
+                String::from("check"),
+                String::from("run")
+            ],
             error: String::new(),
             telemetry: Some(AhkMcpTelemetry {
                 tool_profile: String::from("compact"),
@@ -1248,8 +1558,12 @@ mod tests {
                     checksum_matched: true,
                     is_latest_checksum: true,
                     hash_overridden: false,
-                    sha256: String::from("b16d6e9ae90ac154a0940139cfeb0874ebab7eec4e4972fb181be42282ab57e9"),
-                    expected_sha256: String::from("b16d6e9ae90ac154a0940139cfeb0874ebab7eec4e4972fb181be42282ab57e9"),
+                    sha256: String::from(
+                        "b16d6e9ae90ac154a0940139cfeb0874ebab7eec4e4972fb181be42282ab57e9"
+                    ),
+                    expected_sha256: String::from(
+                        "b16d6e9ae90ac154a0940139cfeb0874ebab7eec4e4972fb181be42282ab57e9"
+                    ),
                     path: String::from("C:\\ahk\\AutoHotkey64.exe"),
                 }],
                 rust_ahk_configured: true,

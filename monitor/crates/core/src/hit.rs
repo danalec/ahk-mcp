@@ -146,9 +146,10 @@ pub fn hit_test(state: &AppState, mx: i32, my: i32) -> Option<HitTarget> {
                     continue;
                 }
                 if let Some(btn) = node.probe_btn
-                    && btn.contains(lx, ly) {
-                        return Some(HitTarget::NodeProbe(idx));
-                    }
+                    && btn.contains(lx, ly)
+                {
+                    return Some(HitTarget::NodeProbe(idx));
+                }
             }
             if node.rect.contains(lx, ly) {
                 return Some(HitTarget::Node(idx));
@@ -202,10 +203,7 @@ pub fn tooltip_for(state: &AppState, target: HitTarget) -> Option<String> {
         HitTarget::ToolsPrevBtn => Some(String::from("Previous tools page [Left]")),
         HitTarget::ToolsNextBtn => Some(String::from("Next tools page [Right]")),
         HitTarget::Scrollbar => Some(String::from("Click to jump scroll [Wheel/PgUp/PgDn]")),
-        HitTarget::NodeProbe(idx) => state
-            .nodes
-            .get(idx)
-            .map(|n| format!("Ping {} now", n.name)),
+        HitTarget::NodeProbe(idx) => state.nodes.get(idx).map(|n| format!("Ping {} now", n.name)),
         HitTarget::Node(idx) => state.nodes.get(idx).map(|n| match n.kind {
             NodeKind::OracleBank => String::from("B=Binary live | H=SHA-256 hash match"),
             NodeKind::McpServer if n.manual_only => {

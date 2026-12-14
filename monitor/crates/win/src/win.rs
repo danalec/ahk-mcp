@@ -404,7 +404,8 @@ unsafe extern "system" {
     pub fn CreateIconIndirect(piconinfo: *const ICONINFO) -> HICON;
     pub fn DestroyIcon(hIcon: HICON) -> BOOL;
     pub fn CreatePopupMenu() -> HMENU;
-    pub fn AppendMenuW(hMenu: HMENU, uFlags: UINT, uIDNewItem: usize, lpString: *const u16) -> BOOL;
+    pub fn AppendMenuW(hMenu: HMENU, uFlags: UINT, uIDNewItem: usize, lpString: *const u16)
+    -> BOOL;
     pub fn TrackPopupMenu(
         hMenu: HMENU,
         uFlags: UINT,

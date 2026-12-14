@@ -34,9 +34,17 @@ jobs:
         run: |
           cargo test --manifest-path monitor/Cargo.toml --workspace
           ./monitor/build.ps1
-      - name: Run offline unit & mock gates
+      - name: Fetch AutoHotkey v2.1 oracle for integration gates
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./fetch-oracles.ps1 download v2.1 --pin-profiles --verify
+      - name: Run unit, mock & interactive debugger gates
         run: |
           python -I -u test/test_fetch_oracles.py
           python -I -u test/test_upstream.py
           python -I -u test/test_tool_rag.py
           python -I -u test/test_artifacts.py
+          python -I -u test/test_timeline_export.py
+          python -I -u test/test_dap.py
+          python -I -u test/test_web_ui.py

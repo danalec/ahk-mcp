@@ -123,11 +123,14 @@ Both the Live Inspector Web UI and standalone exported Time-Travel HTML files bu
 - Dark Rack & Retro: **`obsidian`**, **`amber`**, **`nord`**, **`oled`**, **`crt`**, **`synthwave`**, **`dracula`**, **`gruvbox`**, **`mocha`**, **`solarized`**, **`tr808`**, **`barbie`**
 - Light Faceplate: **`silver`** (Eurorack Silver)
 
-Switch anytime using the header **`Theme:`** dropdown (persists in `localStorage` as `ahk-mcp-theme`) or force a theme via query string (`http://127.0.0.1:7331/?theme=synthwave` or `file:///path/to/trace.html?theme=silver`).
+Switch anytime using the header **`Theme:`** dropdown (or keep both apps synchronized automatically):
+
+- **Live Two-Way Sync with `ahk-mcp-monitor.exe`**: Both the Live Inspector server (`web_ui.cpp`), `trace_export` offline `.html` files, and `ahk-mcp-ui.cmd` read `%LOCALAPPDATA%\ahk-mcp-monitor\state.json` on load so the browser opens matching your monitor's active theme (`data-theme` / `window.__AHK_MONITOR_THEME__`) with zero paint flash. Changing themes in **`ahk-mcp-monitor.exe`** (`[T]` / theme picker) pushes an SSE **`event: theme`** update to open browser tabs in real time; changing themes in the Live Inspector **`Theme:`** dropdown calls authenticated **`POST /api/theme`** (`X-AHK-Token`) to update `state.json` (preserving placement, pin, zoom, and other monitor settings) and `ahk-mcp-monitor.exe` switches live to match.
+- **Explicit Override / Offline Fallback**: Pass `?theme=<id>` in the URL (`http://127.0.0.1:7331/?theme=synthwave` or `file:///path/to/trace.html?theme=silver`) to override per-tab; offline exported `.html` files also remember selections in `localStorage` (`ahk-mcp-theme`).
 
 Security defaults:
 - Binds strictly to `127.0.0.1` and rejects non-loopback `Host` headers (`403 Forbidden`) to prevent DNS rebinding.
-- Generates a random 32-hex `X-AHK-Token` required on all `POST /api/tool` requests (`401 Unauthorized` without token).
+- Generates a random 32-hex `X-AHK-Token` required on all `POST /api/tool` and `POST /api/theme` requests (`401 Unauthorized` without token).
 
 Panels in the zero-CDN offline SPA (`http://127.0.0.1:<port>/`):
 1. **Co-Debug Control Bar**: Live session selector, `+ Launch`, 1-click **Attach PID** (`debug_processes`), `Continue` / `Pause` / `Step Over` / `Step Into` / `Step Out` / `Detach` / `Terminate`, and SSE live status indicator.

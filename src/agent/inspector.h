@@ -48,6 +48,10 @@ IDispatch *FindCallableByName(const discovery::TargetLayout &layout, const std::
 bool ReadVariableValue(const discovery::TargetLayout &layout, const std::string &name,
                        json::Value &out_val);
 
+// Reads a variable plus its raw IDispatch* pointer if the value is an AHK object.
+bool ReadVariableOrObject(const discovery::TargetLayout &layout, const std::string &name,
+                          json::Value &out_val, IDispatch *&out_disp);
+
 // Safe read-only memory dump and loaded module/layout inspection.
 json::Value ReadMemory(uint64_t address, size_t size, const std::string &format);
 json::Value ListModules(const discovery::TargetLayout &layout);

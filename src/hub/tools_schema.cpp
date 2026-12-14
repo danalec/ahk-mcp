@@ -280,6 +280,7 @@ json::Value ToolRegistry::AllToolsList() const
         props.Set("vk", Prop("integer", "For action='inject': optional numeric Windows VK code override"));
         props.Set("modifiers", Prop("string", "For action='inject': optional modifier string ('ctrl+alt', '^!', etc.)"));
         props.Set("event", Prop("string", "For action='inject': press (default) | down | up"));
+        props.Set("source", Prop("string", "For action='inject': auto (default) | hotkey | ll_hook | post_message"));
         props.Set("source", Prop("string", "For action='conflicts': optional inline AHK script source to analyze statically"));
         props.Set("file", Prop("string", "For action='conflicts': optional path to .ahk script file to analyze"));
         json::Value files_prop = Prop("array", "For action='conflicts': multiple .ahk file paths to check for cross-script overlaps");

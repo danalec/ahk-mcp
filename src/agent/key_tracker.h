@@ -13,8 +13,9 @@ namespace key_tracker {
 // Installs IAT hooks on the main EXE (and AutoHotkey*.dll) and initializes the ring buffer.
 bool Install(HMODULE agent_module, bool block_hooks);
 
-// Unhooks any proxy hooks and restores all patched IAT slots cleanly (safe for debug_detach).
-void Uninstall();
+// Unhooks proxy hooks and restores all patched IAT slots cleanly.
+// When restore_orig_hooks is true (live debug_detach), restores original WH_KEYBOARD_LL/WH_MOUSE_LL callbacks.
+void Uninstall(bool restore_orig_hooks = false);
 
 void SetBlockHooks(bool block);
 bool GetBlockHooks();
@@ -30,10 +31,10 @@ json::Value ListHooksJson();
 // Executes hook enable/disable/reclaim synchronously or deferred for DBGp pause safepoint.
 json::Value ToggleHooks(bool enable, bool reclaim_top, bool defer);
 
-// Dispatches WM_HOTKEY or KBDLLHOOKSTRUCT into the target AHK runtime.
+// Dispatches WM_HOTKEY, KBDLLHOOKSTRUCT, or WM_KEYDOWN into the target AHK runtime.
 json::Value InjectKey(const std::string &key_spec, uint32_t vk_override,
                       const std::string &modifiers_spec, const std::string &event_mode,
-                      bool defer);
+                      bool defer, const std::string &source_mode = "auto");
 
 // Collects a deferred ToggleHooks or InjectKey safepoint result by ticket.
 bool CollectDeferred(int64_t ticket, json::Value &out_val);

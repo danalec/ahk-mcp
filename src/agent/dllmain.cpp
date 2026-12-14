@@ -557,8 +557,9 @@ json::Value HandleCommand(const json::Value &req)
             uint32_t vk = req.find("vk") ? (uint32_t)req.find("vk")->AsInt64(0) : 0;
             std::string mods = req.find("modifiers") ? req.find("modifiers")->AsString() : std::string();
             std::string ev_mode = req.find("event") ? req.find("event")->AsString() : "press";
+            std::string src_mode = req.find("source") ? req.find("source")->AsString() : "auto";
             bool defer = req.find("defer") ? req.find("defer")->AsBool(false) : false;
-            data = key_tracker::InjectKey(key, vk, mods, ev_mode, defer);
+            data = key_tracker::InjectKey(key, vk, mods, ev_mode, defer, src_mode);
         }
         else if (action == "conflicts")
         {
@@ -581,7 +582,7 @@ json::Value HandleCommand(const json::Value &req)
         veh_guard::Shutdown();
         inspector::Shutdown();
         tracer::Shutdown();
-        key_tracker::Uninstall();
+        key_tracker::Uninstall(true);
         iat_shield::Uninstall();
         resp.Set("ok", json::Value::Bool(true));
         return resp;

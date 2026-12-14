@@ -1226,7 +1226,8 @@ std::string CanonicalizeModifiersAndKey(const std::string &raw_lhs,
     out_up = false;
 
     std::string low = enc::ToLowerAscii(s);
-    if (low.size() > 3 && low.rfind(" up") == low.size() - 3)
+    if (low.size() > 3 && low.rfind(" up") == low.size() - 3 &&
+        (low.size() < 5 || low.rfind(" & up") != low.size() - 5))
     {
         out_up = true;
         s = enc::TrimAscii(s.substr(0, s.size() - 3));
@@ -1289,6 +1290,7 @@ std::string StripLineComment(const std::string &line, bool &in_block_comment)
     std::string out;
     bool in_quote = false;
     char quote_ch = 0;
+    size_t first_non_ws = line.find_first_not_of(" \t");
     for (size_t i = 0; i < line.size(); ++i)
     {
         if (in_block_comment)
@@ -1300,9 +1302,17 @@ std::string StripLineComment(const std::string &line, bool &in_block_comment)
             }
             continue;
         }
-        if (!in_quote && line[i] == '/' && i + 1 < line.size() && line[i + 1] == '*')
+        if (!in_quote && first_non_ws != std::string::npos && i == first_non_ws &&
+            line[i] == '/' && i + 1 < line.size() && line[i + 1] == '*')
         {
             in_block_comment = true;
+            ++i;
+            continue;
+        }
+        if (in_quote && line[i] == '`' && i + 1 < line.size())
+        {
+            out.push_back(line[i]);
+            out.push_back(line[i + 1]);
             ++i;
             continue;
         }
@@ -1326,12 +1336,79 @@ std::string StripLineComment(const std::string &line, bool &in_block_comment)
     return enc::TrimAscii(out);
 }
 
+int CountOutsideStringBraces(const std::string &line, int &brace_depth)
+{
+    bool in_quote = false;
+    char quote_ch = 0;
+    for (size_t i = 0; i < line.size(); ++i)
+    {
+        if (in_quote && line[i] == '`' && i + 1 < line.size())
+        {
+            ++i;
+            continue;
+        }
+        if (!in_quote && (line[i] == '"' || line[i] == '\''))
+        {
+            in_quote = true;
+            quote_ch = line[i];
+            continue;
+        }
+        if (in_quote && line[i] == quote_ch)
+        {
+            in_quote = false;
+            continue;
+        }
+        if (!in_quote)
+        {
+            if (line[i] == '{') ++brace_depth;
+            else if (line[i] == '}' && brace_depth > 0) --brace_depth;
+        }
+    }
+    return brace_depth;
+}
+
+bool IsLikelyRemapRhs(const std::string &rhs)
+{
+    std::string r = enc::TrimAscii(rhs);
+    if (r.empty() || r.find('(') != std::string::npos || r.find('=') != std::string::npos ||
+        r.find('{') != std::string::npos || r.find('"') != std::string::npos || r.find('\'') != std::string::npos)
+        return false;
+    std::string low = enc::ToLowerAscii(r);
+    if (low == "return" || low == "exit" || low == "exitapp" || low == "reload" || low == "suspend")
+        return false;
+    // Key remaps are single key/modifier tokens (no spaces) on the right of ::
+    return r.find_first_of(" \t") == std::string::npos;
+}
+
+bool IsWildcardModifierShadow(const std::string &wild_mods, const std::string &other_mods)
+{
+    if (wild_mods.empty())
+        return true;
+    // Check if every modifier required by wildcard is also present in other_mods
+    for (size_t i = 0; i < wild_mods.size(); ++i)
+    {
+        char m = wild_mods[i];
+        if ((m == '<' || m == '>') && i + 1 < wild_mods.size())
+        {
+            std::string tok = wild_mods.substr(i, 2);
+            if (other_mods.find(tok) == std::string::npos)
+                return false;
+            ++i;
+            continue;
+        }
+        if (other_mods.find(m) == std::string::npos)
+            return false;
+    }
+    return true;
+}
+
 void ParseScriptForHotkeys(const std::string &src, const std::string &label,
                           std::vector<ParsedHotkeyBinding> &out_bindings,
                           bool &out_explicit_keybd_hook)
 {
     bool in_block = false;
     std::string cur_hotif = "global";
+    std::string runtime_hotif = "global";
     bool cur_use_hook = false;
     bool cur_suspend_exempt = false;
     int brace_depth = 0;
@@ -1354,11 +1431,19 @@ void ParseScriptForHotkeys(const std::string &src, const std::string &label,
             if (low.rfind("#installkeybdhook", 0) == 0 || low.find("installkeybdhook(") != std::string::npos)
                 out_explicit_keybd_hook = true;
 
-            if (low.rfind("#hotif", 0) == 0 || low.rfind("#if", 0) == 0)
+            if (low.rfind("#hotif", 0) == 0 || low.rfind("#ifwinactive", 0) == 0 ||
+                low.rfind("#ifwinnotactive", 0) == 0 || low.rfind("#ifwinexist", 0) == 0 ||
+                low.rfind("#ifwinnotexist", 0) == 0 || low == "#if" || low.rfind("#if ", 0) == 0 ||
+                low.rfind("#if\t", 0) == 0 || low.rfind("#if,", 0) == 0)
             {
-                size_t sp = line.find_first_of(" \t");
+                size_t sp = line.find_first_of(" \t,");
+                std::string dir = (sp == std::string::npos) ? low : low.substr(0, sp);
                 std::string cond = (sp == std::string::npos) ? std::string() : enc::TrimAscii(line.substr(sp + 1));
-                cur_hotif = cond.empty() ? "global" : cond;
+                if (cond.empty() && (dir == "#hotif" || dir == "#if" || dir == "#ifwinactive"))
+                    cur_hotif = "global";
+                else
+                    cur_hotif = (dir == "#hotif" || dir == "#if") ? (cond.empty() ? "global" : cond)
+                                                                  : (dir + (cond.empty() ? "" : (" " + cond)));
             }
             else if (low.rfind("#usehook", 0) == 0)
             {
@@ -1371,75 +1456,132 @@ void ParseScriptForHotkeys(const std::string &src, const std::string &label,
             }
             else if (low.rfind("#suspendexempt", 0) == 0)
             {
-                size_t sp = line.find_first_of(" \t");
+                size_t sp = line.find_first_of(" \t,");
                 std::string arg = (sp == std::string::npos) ? std::string() : enc::ToLowerAscii(enc::TrimAscii(line.substr(sp + 1)));
                 cur_suspend_exempt = (arg.empty() || arg == "true" || arg == "on" || arg == "1");
             }
+            else if (low.rfind("hotif(", 0) == 0 || low.rfind("hotif,", 0) == 0)
+            {
+                size_t op_p = line.find_first_of("(,");
+                std::string arg = (op_p != std::string::npos) ? enc::TrimAscii(line.substr(op_p + 1)) : std::string();
+                if (!arg.empty() && arg.back() == ')') arg.pop_back();
+                arg = enc::TrimAscii(arg);
+                if (arg.empty() || arg == "\"\"" || arg == "''")
+                    runtime_hotif = "global";
+                else
+                    runtime_hotif = arg;
+            }
             else if (brace_depth == 0)
             {
-                // Static hotkey label `<lhs>::[body]` (not hotstring `::...::` and not `:=`)
+                // Static hotkey label `<lhs>::[body]` or remap `<lhs>::<rhs>` (not hotstring `::...::` and not `:=`)
                 size_t dcol = line.find("::");
                 if (dcol != std::string::npos && dcol > 0 && line[0] != ':')
                 {
-                    std::string lhs = enc::TrimAscii(line.substr(0, dcol));
-                    bool bad_lhs = lhs.empty() || lhs.find('=') != std::string::npos ||
+                    std::string raw_before = line.substr(0, dcol);
+                    std::string lhs = enc::TrimAscii(raw_before);
+                    std::string rhs = line.substr(dcol + 2);
+                    std::string low_lhs = enc::ToLowerAscii(lhs);
+                    bool ws_before_col = !raw_before.empty() && (raw_before.back() == ' ' || raw_before.back() == '\t');
+                    bool bad_lhs = ws_before_col || lhs.empty() || lhs.find('=') != std::string::npos ||
                                    lhs.find('(') != std::string::npos || lhs.find('"') != std::string::npos;
                     if (!bad_lhs && (lhs.find(' ') == std::string::npos ||
                                      lhs.find(" & ") != std::string::npos ||
-                                     enc::ToLowerAscii(lhs).rfind(" up") == lhs.size() - 3))
+                                     (low_lhs.size() > 3 && low_lhs.rfind(" up") == low_lhs.size() - 3)))
                     {
+                        bool is_remap = IsLikelyRemapRhs(rhs);
                         ParsedHotkeyBinding b;
                         b.file = label;
                         b.line = line_no;
                         b.raw = lhs;
                         b.context = cur_hotif;
-                        b.kind = "static";
+                        b.kind = is_remap ? "remap" : "static";
                         b.suspend_exempt = cur_suspend_exempt;
-                        b.norm_combo = CanonicalizeModifiersAndKey(lhs, b.mods, b.base_key,
+                        std::string canon_lhs = (is_remap && lhs[0] != '*') ? ("*" + lhs) : lhs;
+                        b.norm_combo = CanonicalizeModifiersAndKey(canon_lhs, b.mods, b.base_key,
                                                                    b.has_hook_prefix, b.passthrough, b.wildcard, b.is_up);
-                        b.use_hook = cur_use_hook || b.has_hook_prefix || b.passthrough || b.wildcard ||
+                        b.use_hook = cur_use_hook || is_remap || b.has_hook_prefix || b.passthrough || b.wildcard ||
                                      (cur_hotif != "global") || (lhs.find(" & ") != std::string::npos);
-                        out_bindings.push_back(std::move(b));
-                    }
-                }
-            }
-
-            // Also match dynamic Hotkey("combo", ...) calls cleanly
-            size_t hkp = low.find("hotkey(");
-            if (hkp != std::string::npos)
-            {
-                size_t q1 = line.find_first_of("\"'", hkp + 7);
-                if (q1 != std::string::npos)
-                {
-                    char qch = line[q1];
-                    size_t q2 = line.find(qch, q1 + 1);
-                    if (q2 != std::string::npos && q2 > q1 + 1)
-                    {
-                        std::string lhs = enc::TrimAscii(line.substr(q1 + 1, q2 - q1 - 1));
-                        if (!lhs.empty() && lhs != "If" && lhs != "IfWinActive")
+                        out_bindings.push_back(b);
+                        if (is_remap && !b.is_up)
                         {
-                            ParsedHotkeyBinding b;
-                            b.file = label;
-                            b.line = line_no;
-                            b.raw = lhs;
-                            b.context = cur_hotif;
-                            b.kind = "dynamic";
-                            b.suspend_exempt = cur_suspend_exempt;
-                            b.norm_combo = CanonicalizeModifiersAndKey(lhs, b.mods, b.base_key,
-                                                                       b.has_hook_prefix, b.passthrough, b.wildcard, b.is_up);
-                            b.use_hook = cur_use_hook || b.has_hook_prefix || b.passthrough || b.wildcard ||
-                                         (cur_hotif != "global");
-                            out_bindings.push_back(std::move(b));
+                            ParsedHotkeyBinding bup = b;
+                            bup.is_up = true;
+                            bup.norm_combo += " up";
+                            out_bindings.push_back(std::move(bup));
                         }
                     }
                 }
             }
 
-            for (char c : line)
+            // Dynamic Hotkey("combo", callback, options?) or v1 `Hotkey, combo, label`
+            size_t hkp = low.find("hotkey(");
+            if (hkp != std::string::npos)
             {
-                if (c == '{') ++brace_depth;
-                else if (c == '}' && brace_depth > 0) --brace_depth;
+                bool word_ok = (hkp == 0 || (!isalnum((unsigned char)low[hkp - 1]) && low[hkp - 1] != '_'));
+                if (word_ok)
+                {
+                    std::string after = enc::TrimAscii(line.substr(hkp + 7));
+                    if (!after.empty() && (after[0] == '"' || after[0] == '\''))
+                    {
+                        char qch = after[0];
+                        size_t q2 = after.find(qch, 1);
+                        if (q2 != std::string::npos && q2 > 1)
+                        {
+                            std::string lhs = enc::TrimAscii(after.substr(1, q2 - 1));
+                            std::string low_lhs = enc::ToLowerAscii(lhs);
+                            std::string rest_args = after.substr(q2 + 1);
+                            bool is_disable = (enc::ToLowerAscii(rest_args).find("\"off\"") != std::string::npos ||
+                                               enc::ToLowerAscii(rest_args).find("'off'") != std::string::npos);
+                            if (!lhs.empty() && !is_disable &&
+                                low_lhs != "if" && low_lhs.rfind("ifwin", 0) != 0)
+                            {
+                                ParsedHotkeyBinding b;
+                                b.file = label;
+                                b.line = line_no;
+                                b.raw = lhs;
+                                b.context = (runtime_hotif != "global") ? runtime_hotif : cur_hotif;
+                                b.kind = "dynamic";
+                                b.suspend_exempt = cur_suspend_exempt;
+                                b.norm_combo = CanonicalizeModifiersAndKey(lhs, b.mods, b.base_key,
+                                                                           b.has_hook_prefix, b.passthrough, b.wildcard, b.is_up);
+                                b.use_hook = cur_use_hook || b.has_hook_prefix || b.passthrough || b.wildcard ||
+                                             (b.context != "global");
+                                out_bindings.push_back(std::move(b));
+                            }
+                        }
+                    }
+                }
             }
+            else if (low.rfind("hotkey,", 0) == 0 || low.rfind("hotkey ", 0) == 0)
+            {
+                size_t comma = line.find(',');
+                if (comma != std::string::npos)
+                {
+                    std::string rest = line.substr(comma + 1);
+                    size_t comma2 = rest.find(',');
+                    std::string lhs = enc::TrimAscii(comma2 == std::string::npos ? rest : rest.substr(0, comma2));
+                    std::string target_lbl = comma2 == std::string::npos ? std::string() : enc::ToLowerAscii(enc::TrimAscii(rest.substr(comma2 + 1)));
+                    std::string low_lhs = enc::ToLowerAscii(lhs);
+                    if (!lhs.empty() && low_lhs != "if" && low_lhs.rfind("ifwin", 0) != 0 &&
+                        target_lbl != "off" && target_lbl != "toggle")
+                    {
+                        ParsedHotkeyBinding b;
+                        b.file = label;
+                        b.line = line_no;
+                        b.raw = lhs;
+                        b.context = (runtime_hotif != "global") ? runtime_hotif : cur_hotif;
+                        b.kind = "dynamic";
+                        b.suspend_exempt = cur_suspend_exempt;
+                        b.norm_combo = CanonicalizeModifiersAndKey(lhs, b.mods, b.base_key,
+                                                                   b.has_hook_prefix, b.passthrough, b.wildcard, b.is_up);
+                        b.use_hook = cur_use_hook || b.has_hook_prefix || b.passthrough || b.wildcard ||
+                                     (b.context != "global");
+                        out_bindings.push_back(std::move(b));
+                    }
+                }
+            }
+
+            CountOutsideStringBraces(line, brace_depth);
         }
 
         if (nl == std::string::npos)
@@ -1499,7 +1641,8 @@ json::Value AnalyzeScriptHotkeyConflicts(const std::vector<std::pair<std::string
                 ctype = cross_file ? "global_overlap" : "duplicate";
                 detail = "Conflicting binding for '" + a.norm_combo + "' in context '" + a.context + "'";
             }
-            else if (same_ctx && a.base_key == b.base_key && (a.wildcard != b.wildcard) && !a.is_up && !b.is_up)
+            else if (same_ctx && a.base_key == b.base_key && (a.wildcard != b.wildcard) && !a.is_up && !b.is_up &&
+                     IsWildcardModifierShadow(a.wildcard ? a.mods : b.mods, a.wildcard ? b.mods : a.mods))
             {
                 ctype = "wildcard_shadow";
                 detail = "Wildcard '*' binding '" + (a.wildcard ? a.raw : b.raw) +
@@ -1649,6 +1792,7 @@ json::Value ToolRegistry::ToolKeyHistory(const json::Value &args)
     if (const json::Value *v = args.find("vk")) cmd.Set("vk", *v);
     if (const json::Value *v = args.find("modifiers")) cmd.Set("modifiers", *v);
     if (const json::Value *v = args.find("event")) cmd.Set("event", *v);
+    if (const json::Value *v = args.find("source")) cmd.Set("source", *v);
     if (needs_main_thread)
         cmd.Set("defer", json::Value::Bool(paused_dbgp));
 

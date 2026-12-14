@@ -62,7 +62,8 @@ struct TrackedHook {
     int id_hook = 0;
     HOOKPROC orig_lpfn = nullptr;
     HINSTANCE orig_hmod = nullptr;
-    DWORD tid = 0;
+    DWORD tid = 0;       // dwThreadId passed to SetWindowsHookEx
+    DWORD owner_tid = 0; // GetCurrentThreadId() of caller thread
     bool active = false;
     bool blocked = false;
     uint64_t install_seq = 0;
@@ -109,6 +110,7 @@ std::atomic<HOOKPROC> g_kb_orig_lpfn{nullptr};
 std::atomic<HOOKPROC> g_mouse_orig_lpfn{nullptr};
 std::atomic<HHOOK> g_kb_os_handle{nullptr};
 std::atomic<HHOOK> g_mouse_os_handle{nullptr};
+std::atomic<int> g_hook_inflight{0};
 thread_local int tls_in_injector = 0;
 
 std::mutex g_deferred_mu;
@@ -241,12 +243,9 @@ void ResolveKeyName(uint32_t vk, uint32_t sc, char *out, size_t cap)
     wchar_t wbuf[32]{};
     if (scan != 0 && GetKeyNameTextW(lp, wbuf, _countof(wbuf)) > 0)
     {
-        std::string u8 = enc::WideToUtf8(wbuf);
-        if (!u8.empty())
-        {
-            CopyCStr(out, cap, u8.c_str());
+        int n = WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, out, (int)cap, nullptr, nullptr);
+        if (n > 1)
             return;
-        }
     }
     snprintf(out, cap, "vk%02X", (unsigned)vk);
 }
@@ -300,6 +299,7 @@ uint64_t PushEvent(uint32_t kind, uint32_t vk, uint32_t sc, uint32_t mods, DWORD
 
 LRESULT CALLBACK Proxy_LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam)
 {
+    g_hook_inflight.fetch_add(1, std::memory_order_acq_rel);
     HOOKPROC orig = g_kb_orig_lpfn.load(std::memory_order_acquire);
     LRESULT res = orig ? orig(nCode, wParam, lParam) : CallNextHookEx(nullptr, nCode, wParam, lParam);
     if (nCode >= 0 && lParam && tls_in_injector == 0)
@@ -322,11 +322,13 @@ LRESULT CALLBACK Proxy_LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lPa
                   "wh_keyboard_ll",
                   swallowed ? "consumed by AHK hook" : "passed");
     }
+    g_hook_inflight.fetch_sub(1, std::memory_order_release);
     return res;
 }
 
 LRESULT CALLBACK Proxy_LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam)
 {
+    g_hook_inflight.fetch_add(1, std::memory_order_acq_rel);
     HOOKPROC orig = g_mouse_orig_lpfn.load(std::memory_order_acquire);
     LRESULT res = orig ? orig(nCode, wParam, lParam) : CallNextHookEx(nullptr, nCode, wParam, lParam);
     if (nCode >= 0 && lParam && wParam != WM_MOUSEMOVE)
@@ -354,6 +356,7 @@ LRESULT CALLBACK Proxy_LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam
         PushEvent(kind, vk, 0, 0, ms->flags, 0, 0, inj, false, swallowed,
                   name, "wh_mouse_ll", swallowed ? "consumed by AHK hook" : "passed");
     }
+    g_hook_inflight.fetch_sub(1, std::memory_order_release);
     return res;
 }
 
@@ -364,6 +367,7 @@ HHOOK InstallHookImpl(bool is_wide, int idHook, HOOKPROC lpfn, HINSTANCE hmod, D
     if (idHook != WH_KEYBOARD_LL && idHook != WH_MOUSE_LL)
         return orig_fn ? orig_fn(idHook, lpfn, hmod, tid) : nullptr;
 
+    DWORD caller_tid = GetCurrentThreadId();
     const char *hname = (idHook == WH_KEYBOARD_LL) ? "WH_KEYBOARD_LL" : "WH_MOUSE_LL";
     if (g_block_hooks.load(std::memory_order_acquire))
     {
@@ -378,6 +382,7 @@ HHOOK InstallHookImpl(bool is_wide, int idHook, HOOKPROC lpfn, HINSTANCE hmod, D
             th.orig_lpfn = lpfn;
             th.orig_hmod = hmod;
             th.tid = tid;
+            th.owner_tid = caller_tid;
             th.active = true;
             th.blocked = true;
             g_hooks.push_back(th);
@@ -420,6 +425,7 @@ HHOOK InstallHookImpl(bool is_wide, int idHook, HOOKPROC lpfn, HINSTANCE hmod, D
         th.orig_lpfn = lpfn;
         th.orig_hmod = hmod;
         th.tid = tid;
+        th.owner_tid = caller_tid;
         th.active = true;
         th.blocked = false;
         g_hooks.push_back(th);
@@ -470,21 +476,31 @@ BOOL WINAPI Hook_UnhookWindowsHookEx(HHOOK hhk)
         }
         if (found)
         {
-            bool any_kb = false, any_ms = false;
-            for (const auto &h : g_hooks)
+            HOOKPROC next_kb = nullptr, next_ms = nullptr;
+            HHOOK next_kb_h = nullptr, next_ms_h = nullptr;
+            for (auto it = g_hooks.rbegin(); it != g_hooks.rend(); ++it)
             {
-                if (h.active && h.id_hook == WH_KEYBOARD_LL) any_kb = true;
-                if (h.active && h.id_hook == WH_MOUSE_LL) any_ms = true;
+                if (!it->active) continue;
+                if (it->id_hook == WH_KEYBOARD_LL && !next_kb)
+                {
+                    next_kb = it->orig_lpfn;
+                    next_kb_h = it->os_handle;
+                }
+                if (it->id_hook == WH_MOUSE_LL && !next_ms)
+                {
+                    next_ms = it->orig_lpfn;
+                    next_ms_h = it->os_handle;
+                }
             }
-            if (!any_kb)
+            if (id_hook == WH_KEYBOARD_LL)
             {
-                g_kb_orig_lpfn.store(nullptr, std::memory_order_release);
-                g_kb_os_handle.store(nullptr, std::memory_order_release);
+                g_kb_orig_lpfn.store(next_kb, std::memory_order_release);
+                g_kb_os_handle.store(next_kb_h, std::memory_order_release);
             }
-            if (!any_ms)
+            if (id_hook == WH_MOUSE_LL)
             {
-                g_mouse_orig_lpfn.store(nullptr, std::memory_order_release);
-                g_mouse_os_handle.store(nullptr, std::memory_order_release);
+                g_mouse_orig_lpfn.store(next_ms, std::memory_order_release);
+                g_mouse_os_handle.store(next_ms_h, std::memory_order_release);
             }
         }
     }
@@ -891,78 +907,128 @@ json::Value ToggleHooksOnMainThread(bool enable, bool reclaim_top)
     RegisterHotKeyFn rhk = g_orig_RegisterHotKey ? g_orig_RegisterHotKey : &RegisterHotKey;
     UnregisterHotKeyFn urhk = g_orig_UnregisterHotKey ? g_orig_UnregisterHotKey : &UnregisterHotKey;
 
+    std::vector<TrackedHook> hooks_snap;
+    std::vector<TrackedHotKey> hotkeys_snap;
+    {
+        std::lock_guard<std::mutex> lock(g_state_mu);
+        hooks_snap = g_hooks;
+        hotkeys_snap = g_hotkeys;
+    }
+
     int changed_hooks = 0;
     int changed_hotkeys = 0;
     int conflicts = 0;
+    int errors = 0;
 
+    // Perform Win32 hook / hotkey updates outside g_state_mu to avoid lock inversion
+    for (auto &h : hooks_snap)
     {
-        std::lock_guard<std::mutex> lock(g_state_mu);
-        for (auto &h : g_hooks)
+        if (!h.active)
+            continue;
+        if (!enable)
         {
-            if (!h.active)
-                continue;
-            if (!enable)
+            if (h.os_handle)
             {
-                if (h.os_handle)
-                {
-                    uwh(h.os_handle);
-                    h.os_handle = nullptr;
-                    h.blocked = true;
-                    changed_hooks++;
-                    if (h.id_hook == WH_KEYBOARD_LL) g_kb_os_handle.store(nullptr, std::memory_order_release);
-                    if (h.id_hook == WH_MOUSE_LL) g_mouse_os_handle.store(nullptr, std::memory_order_release);
-                }
+                uwh(h.os_handle);
+                h.os_handle = nullptr;
+                h.blocked = true;
+                changed_hooks++;
+                if (h.id_hook == WH_KEYBOARD_LL) g_kb_os_handle.store(nullptr, std::memory_order_release);
+                if (h.id_hook == WH_MOUSE_LL) g_mouse_os_handle.store(nullptr, std::memory_order_release);
             }
-            else if (h.blocked || !h.os_handle || reclaim_top)
+        }
+        else if (h.blocked || !h.os_handle || reclaim_top)
+        {
+            if (h.os_handle && reclaim_top)
             {
-                if (h.os_handle && reclaim_top)
+                uwh(h.os_handle);
+                h.os_handle = nullptr;
+            }
+            HOOKPROC proxy = (h.id_hook == WH_KEYBOARD_LL) ? Proxy_LowLevelKeyboardProc : Proxy_LowLevelMouseProc;
+            HINSTANCE proxy_mod = g_agent_module ? g_agent_module : h.orig_hmod;
+            HHOOK nh = swh(h.id_hook, proxy, proxy_mod, h.tid);
+            if (nh)
+            {
+                h.os_handle = nh;
+                h.blocked = false;
+                changed_hooks++;
+                if (h.id_hook == WH_KEYBOARD_LL) g_kb_os_handle.store(nh, std::memory_order_release);
+                if (h.id_hook == WH_MOUSE_LL) g_mouse_os_handle.store(nh, std::memory_order_release);
+            }
+            else
+            {
+                h.blocked = true;
+                if (h.id_hook == WH_KEYBOARD_LL) g_kb_os_handle.store(nullptr, std::memory_order_release);
+                if (h.id_hook == WH_MOUSE_LL) g_mouse_os_handle.store(nullptr, std::memory_order_release);
+                errors++;
+            }
+        }
+    }
+
+    for (auto &hk : hotkeys_snap)
+    {
+        if (!hk.active)
+            continue;
+        if (!enable)
+        {
+            if (!hk.blocked)
+            {
+                urhk(hk.hwnd, hk.id);
+                hk.blocked = true;
+                changed_hotkeys++;
+            }
+        }
+        else if (hk.blocked)
+        {
+            BOOL ok = rhk(hk.hwnd, hk.id, hk.mods, hk.vk);
+            DWORD gle = GetLastError();
+            if (ok)
+            {
+                hk.blocked = false;
+                hk.conflict = false;
+                hk.last_error = 0;
+                changed_hotkeys++;
+            }
+            else
+            {
+                hk.last_error = gle;
+                if (gle == ERROR_HOTKEY_ALREADY_REGISTERED)
                 {
-                    uwh(h.os_handle);
-                    h.os_handle = nullptr;
+                    hk.conflict = true;
+                    conflicts++;
                 }
-                HOOKPROC proxy = (h.id_hook == WH_KEYBOARD_LL) ? Proxy_LowLevelKeyboardProc : Proxy_LowLevelMouseProc;
-                HINSTANCE proxy_mod = g_agent_module ? g_agent_module : h.orig_hmod;
-                HHOOK nh = swh(h.id_hook, proxy, proxy_mod, h.tid);
-                if (nh)
+                else
                 {
-                    h.os_handle = nh;
-                    h.blocked = false;
-                    changed_hooks++;
-                    if (h.id_hook == WH_KEYBOARD_LL) g_kb_os_handle.store(nh, std::memory_order_release);
-                    if (h.id_hook == WH_MOUSE_LL) g_mouse_os_handle.store(nh, std::memory_order_release);
+                    errors++;
                 }
             }
         }
+    }
 
-        for (auto &hk : g_hotkeys)
+    {
+        std::lock_guard<std::mutex> lock(g_state_mu);
+        for (const auto &hs : hooks_snap)
         {
-            if (!hk.active)
-                continue;
-            if (!enable)
+            for (auto &dst : g_hooks)
             {
-                if (!hk.blocked)
+                if (dst.reported_handle == hs.reported_handle)
                 {
-                    urhk(hk.hwnd, hk.id);
-                    hk.blocked = true;
-                    changed_hotkeys++;
+                    dst.os_handle = hs.os_handle;
+                    dst.blocked = hs.blocked;
+                    break;
                 }
             }
-            else if (hk.blocked)
+        }
+        for (const auto &hks : hotkeys_snap)
+        {
+            for (auto &dst : g_hotkeys)
             {
-                BOOL ok = rhk(hk.hwnd, hk.id, hk.mods, hk.vk);
-                DWORD gle = GetLastError();
-                if (ok)
+                if (dst.hwnd == hks.hwnd && dst.id == hks.id)
                 {
-                    hk.blocked = false;
-                    hk.conflict = false;
-                    hk.last_error = 0;
-                    changed_hotkeys++;
-                }
-                else if (gle == ERROR_HOTKEY_ALREADY_REGISTERED)
-                {
-                    hk.conflict = true;
-                    hk.last_error = gle;
-                    conflicts++;
+                    dst.blocked = hks.blocked;
+                    dst.conflict = hks.conflict;
+                    dst.last_error = hks.last_error;
+                    break;
                 }
             }
         }
@@ -970,19 +1036,37 @@ json::Value ToggleHooksOnMainThread(bool enable, bool reclaim_top)
 
     const char *lbl = !enable ? "hooks_disabled" : (reclaim_top ? "hooks_reclaimed" : "hooks_enabled");
     PushEvent(enable ? kHookInstall : kHookRemove, 0, 0, 0, 0, 0, 0,
-              false, !enable, false, lbl, "toggle_hooks",
+              false, !enable, errors > 0, lbl, "toggle_hooks",
               reclaim_top ? "reinstalled at top of LIFO hook chain" : lbl);
 
     json::Value hl = ListHooksJson();
     json::Value out = json::Value::Object();
-    out.Set("ok", json::Value::Bool(true));
+    out.Set("ok", json::Value::Bool(errors == 0));
     out.Set("blockHooks", json::Value::Bool(!enable));
+    out.Set("hooksEnabled", json::Value::Bool(enable));
     out.Set("reclaimed", json::Value::Bool(enable && reclaim_top));
     out.Set("hooksChanged", json::Value::Int(changed_hooks));
     out.Set("hotkeysChanged", json::Value::Int(changed_hotkeys));
     out.Set("conflicts", json::Value::Int(conflicts));
+    if (errors > 0)
+        out.Set("errors", json::Value::Int(errors));
     out.Set("hooks", hl.find("hooks") ? *hl.find("hooks") : json::Value::Array());
     return out;
+}
+
+bool IsExtendedVk(uint32_t vk)
+{
+    switch (vk)
+    {
+    case VK_INSERT: case VK_DELETE: case VK_HOME: case VK_END:
+    case VK_PRIOR: case VK_NEXT: case VK_LEFT: case VK_RIGHT:
+    case VK_UP: case VK_DOWN: case VK_RMENU: case VK_RCONTROL:
+    case VK_LWIN: case VK_RWIN: case VK_APPS: case VK_SNAPSHOT:
+    case VK_DIVIDE: case VK_NUMLOCK: case VK_CANCEL:
+        return true;
+    default:
+        return false;
+    }
 }
 
 bool ParseSingleKeyToken(const std::string &raw, uint32_t &out_vk)
@@ -1019,6 +1103,33 @@ bool ParseSingleKeyToken(const std::string &raw, uint32_t &out_vk)
     if (k == "pause") { out_vk = VK_PAUSE; return true; }
     if (k == "printscreen") { out_vk = VK_SNAPSHOT; return true; }
     if (k == "appskey" || k == "apps") { out_vk = VK_APPS; return true; }
+    if (k == "lbutton") { out_vk = VK_LBUTTON; return true; }
+    if (k == "rbutton") { out_vk = VK_RBUTTON; return true; }
+    if (k == "mbutton") { out_vk = VK_MBUTTON; return true; }
+    if (k == "xbutton1") { out_vk = VK_XBUTTON1; return true; }
+    if (k == "xbutton2") { out_vk = VK_XBUTTON2; return true; }
+    if (k == "volume_mute") { out_vk = VK_VOLUME_MUTE; return true; }
+    if (k == "volume_down") { out_vk = VK_VOLUME_DOWN; return true; }
+    if (k == "volume_up") { out_vk = VK_VOLUME_UP; return true; }
+    if (k == "media_next") { out_vk = VK_MEDIA_NEXT_TRACK; return true; }
+    if (k == "media_prev") { out_vk = VK_MEDIA_PREV_TRACK; return true; }
+    if (k == "media_stop") { out_vk = VK_MEDIA_STOP; return true; }
+    if (k == "media_play_pause") { out_vk = VK_MEDIA_PLAY_PAUSE; return true; }
+    if (k == "browser_back") { out_vk = VK_BROWSER_BACK; return true; }
+    if (k == "browser_forward") { out_vk = VK_BROWSER_FORWARD; return true; }
+    if (k == "browser_refresh") { out_vk = VK_BROWSER_REFRESH; return true; }
+    if (k == "browser_home") { out_vk = VK_BROWSER_HOME; return true; }
+    if (k == "numpadadd") { out_vk = VK_ADD; return true; }
+    if (k == "numpadsub") { out_vk = VK_SUBTRACT; return true; }
+    if (k == "numpadmult") { out_vk = VK_MULTIPLY; return true; }
+    if (k == "numpaddiv") { out_vk = VK_DIVIDE; return true; }
+    if (k == "numpaddot" || k == "numpaddel") { out_vk = VK_DECIMAL; return true; }
+    if (k == "numpadenter") { out_vk = VK_RETURN; return true; }
+    if (k.size() == 7 && k.rfind("numpad", 0) == 0 && k[6] >= '0' && k[6] <= '9')
+    {
+        out_vk = (uint32_t)(VK_NUMPAD0 + (k[6] - '0'));
+        return true;
+    }
     if (k[0] == 'f' && k.size() >= 2 && k.size() <= 3)
     {
         unsigned fn = (unsigned)strtoul(k.c_str() + 1, nullptr, 10);
@@ -1031,6 +1142,12 @@ bool ParseSingleKeyToken(const std::string &raw, uint32_t &out_vk)
     if (k.rfind("vk", 0) == 0 && k.size() > 2)
     {
         out_vk = (uint32_t)strtoul(k.c_str() + 2, nullptr, 16);
+        return out_vk != 0;
+    }
+    if (k.rfind("sc", 0) == 0 && k.size() > 2)
+    {
+        UINT sc_val = (UINT)strtoul(k.c_str() + 2, nullptr, 16);
+        out_vk = (uint32_t)MapVirtualKeyW(sc_val, MAPVK_VSC_TO_VK_EX);
         return out_vk != 0;
     }
     if (k.rfind("0x", 0) == 0 && k.size() > 2)
@@ -1070,12 +1187,25 @@ bool ParseKeyAndModifiers(const std::string &key_spec, uint32_t vk_override,
     if (!modifiers_spec.empty())
     {
         std::string tok;
-        for (char ch : modifiers_spec)
+        for (size_t i = 0; i < modifiers_spec.size(); ++i)
         {
-            if (ch == '+' || ch == ',' || ch == ' ')
+            char ch = modifiers_spec[i];
+            if (ch == ',' || ch == ' ')
             {
                 apply_mod_word(tok);
                 tok.clear();
+            }
+            else if (ch == '+')
+            {
+                if (!tok.empty())
+                {
+                    apply_mod_word(tok);
+                    tok.clear();
+                }
+                else
+                {
+                    out_mods |= MOD_SHIFT; // AHK Shift symbol '+'
+                }
             }
             else if (ch == '^') out_mods |= MOD_CONTROL;
             else if (ch == '!') out_mods |= MOD_ALT;
@@ -1092,10 +1222,18 @@ bool ParseKeyAndModifiers(const std::string &key_spec, uint32_t vk_override,
     if (spec.empty())
         return false;
 
-    // Leading AHK prefix characters (^ ! + #), stopping if trailing '+' is the key name itself
+    // Leading AHK prefix characters (^ ! + #), stopping when remaining token is '+' itself
     while (spec.size() > 1)
     {
         char c = spec[0];
+        if (c == '<' || c == '>')
+        {
+            if (spec.size() > 2 && (spec[1] == '^' || spec[1] == '!' || spec[1] == '+' || spec[1] == '#'))
+            {
+                spec.erase(spec.begin());
+                continue;
+            }
+        }
         if (c == '^') { out_mods |= MOD_CONTROL; spec.erase(spec.begin()); }
         else if (c == '!') { out_mods |= MOD_ALT; spec.erase(spec.begin()); }
         else if (c == '+') { out_mods |= MOD_SHIFT; spec.erase(spec.begin()); }
@@ -1104,17 +1242,22 @@ bool ParseKeyAndModifiers(const std::string &key_spec, uint32_t vk_override,
         else break;
     }
 
-    // Also support "Ctrl+Alt+K" style
+    // Handle "Ctrl++" (ending in literal '+') as well as "Ctrl+Alt+K"
     if (spec.find('+') != std::string::npos && spec.size() > 1)
     {
+        bool trailing_plus = (spec.size() >= 2 && spec[spec.size() - 1] == '+' && spec[spec.size() - 2] == '+');
+        std::string core = trailing_plus ? spec.substr(0, spec.size() - 1) : spec;
         std::vector<std::string> parts;
         std::string cur;
-        for (char c : spec)
+        for (char c : core)
         {
             if (c == '+') { parts.push_back(cur); cur.clear(); }
             else cur.push_back(c);
         }
-        parts.push_back(cur);
+        if (!trailing_plus)
+            parts.push_back(cur);
+        else
+            parts.push_back("+");
         for (size_t i = 0; i + 1 < parts.size(); ++i)
             apply_mod_word(parts[i]);
         return ParseSingleKeyToken(parts.back(), out_vk);
@@ -1128,19 +1271,23 @@ struct ScopedInjectFlag {
     ~ScopedInjectFlag() { --tls_in_injector; }
 };
 
-json::Value InjectKeyOnMainThread(uint32_t vk, uint32_t sc, UINT mods, const std::string &event_mode)
+json::Value InjectKeyOnMainThread(uint32_t vk, uint32_t sc, UINT mods,
+                                  const std::string &event_mode,
+                                  const std::string &source_mode)
 {
     char combo[48]{};
     FormatCombo(mods, vk, combo, sizeof(combo));
+    std::string smode = source_mode.empty() ? "auto" : enc::ToLowerAscii(enc::TrimAscii(source_mode));
 
-    // 1. Check matching active RegisterHotKey first
+    // 1. Check matching active RegisterHotKey unless caller explicitly requested ll_hook / post_message
     TrackedHotKey matched_hk{};
     bool has_hk = false;
+    if (smode == "auto" || smode == "hotkey")
     {
         std::lock_guard<std::mutex> lock(g_state_mu);
         for (const auto &hk : g_hotkeys)
         {
-            if (hk.active && hk.vk == vk && hk.mods == mods)
+            if (hk.active && hk.vk == vk && (hk.mods & 0x0Fu) == (mods & 0x0Fu))
             {
                 matched_hk = hk;
                 has_hk = true;
@@ -1170,18 +1317,26 @@ json::Value InjectKeyOnMainThread(uint32_t vk, uint32_t sc, UINT mods, const std
         return out;
     }
 
-    // 2. Otherwise dispatch through active WH_KEYBOARD_LL callback (virtualized or live)
-    HOOKPROC kb_proc = g_kb_orig_lpfn.load(std::memory_order_acquire);
+    // 2. Dispatch through active WH_KEYBOARD_LL callback (virtualized or live)
+    HOOKPROC kb_proc = (smode == "auto" || smode == "ll_hook")
+                           ? g_kb_orig_lpfn.load(std::memory_order_acquire)
+                           : nullptr;
     if (kb_proc)
     {
         ScopedInjectFlag guard;
-        auto fire_ll = [&](UINT msg, uint32_t key_vk, bool is_up) -> LRESULT {
+        bool alt_down = (mods & MOD_ALT) != 0;
+        auto fire_ll = [&](uint32_t key_vk, bool is_up) -> LRESULT {
             KBDLLHOOKSTRUCT ks{};
             ks.vkCode = key_vk;
             ks.scanCode = (key_vk == vk && sc) ? sc : MapVirtualKeyW(key_vk, MAPVK_VK_TO_VSC);
-            ks.flags = is_up ? LLKHF_UP : 0u;
+            DWORD fl = 0;
+            if (is_up) fl |= LLKHF_UP;
+            if (IsExtendedVk(key_vk)) fl |= LLKHF_EXTENDED;
+            if (alt_down) fl |= LLKHF_ALTDOWN;
+            ks.flags = fl;
             ks.time = GetTickCount();
             ks.dwExtraInfo = 0;
+            UINT msg = alt_down ? (is_up ? WM_SYSKEYUP : WM_SYSKEYDOWN) : (is_up ? WM_KEYUP : WM_KEYDOWN);
             return kb_proc(HC_ACTION, msg, (LPARAM)&ks);
         };
 
@@ -1195,16 +1350,22 @@ json::Value InjectKeyOnMainThread(uint32_t vk, uint32_t sc, UINT mods, const std
         if (event_mode == "down" || event_mode == "press")
         {
             for (uint32_t mvk : held_mods)
-                fire_ll(WM_KEYDOWN, mvk, false);
-            lres = fire_ll(WM_KEYDOWN, vk, false);
+                fire_ll(mvk, false);
+            lres = fire_ll(vk, false);
         }
         if (event_mode == "up" || event_mode == "press")
         {
-            LRESULT up_res = fire_ll(WM_KEYUP, vk, true);
+            LRESULT up_res = fire_ll(vk, true);
             if (event_mode == "up")
                 lres = up_res;
             for (auto it = held_mods.rbegin(); it != held_mods.rend(); ++it)
-                fire_ll(WM_KEYUP, *it, true);
+                fire_ll(*it, true);
+        }
+        else if (event_mode == "down")
+        {
+            // Release synthetic modifiers so AHK does not keep Ctrl/Alt/Shift/Win logically stuck down
+            for (auto it = held_mods.rbegin(); it != held_mods.rend(); ++it)
+                fire_ll(*it, true);
         }
 
         bool consumed = (lres != 0);
@@ -1228,10 +1389,11 @@ json::Value InjectKeyOnMainThread(uint32_t vk, uint32_t sc, UINT mods, const std
     {
         ScopedInjectFlag guard;
         PostMessageWFn pm = g_orig_PostMessageW ? g_orig_PostMessageW : &PostMessageW;
+        DWORD ext_bit = IsExtendedVk(vk) ? (1u << 24) : 0u;
         if (event_mode == "down" || event_mode == "press")
-            pm(main_w, WM_KEYDOWN, (WPARAM)vk, (LPARAM)(1 | (sc << 16)));
+            pm(main_w, WM_KEYDOWN, (WPARAM)vk, (LPARAM)(1u | (sc << 16) | ext_bit));
         if (event_mode == "up" || event_mode == "press")
-            pm(main_w, WM_KEYUP, (WPARAM)vk, (LPARAM)(1 | (sc << 16) | 0xC0000000u));
+            pm(main_w, WM_KEYUP, (WPARAM)vk, (LPARAM)(1u | (sc << 16) | ext_bit | 0xC0000000u));
         uint64_t seq = PushEvent(kDebuggerInject, vk, sc, mods, 0, 0, 0,
                                  true, false, false, combo, "debugger_inject",
                                  "posted WM_KEY* to main window");
@@ -1262,6 +1424,7 @@ struct InjectTaskCtx {
     uint32_t sc = 0;
     UINT mods = 0;
     std::string event_mode;
+    std::string source_mode;
     json::Value result;
 };
 
@@ -1310,9 +1473,18 @@ bool Install(HMODULE agent_module, bool block_hooks)
     return true;
 }
 
-void Uninstall()
+void Uninstall(bool restore_orig_hooks)
 {
+    struct RestoreItem {
+        int id_hook = 0;
+        HOOKPROC lpfn = nullptr;
+        HINSTANCE hmod = nullptr;
+        DWORD tid = 0;
+    };
     std::vector<HHOOK> to_unhook;
+    std::vector<RestoreItem> to_restore;
+    SetWindowsHookExWFn orig_swh = g_orig_SetWindowsHookExW;
+    UnhookWindowsHookExFn orig_uwh = g_orig_UnhookWindowsHookEx;
     {
         std::lock_guard<std::mutex> lock(g_state_mu);
         if (!g_installed)
@@ -1323,6 +1495,8 @@ void Uninstall()
             if (h.active && h.os_handle)
             {
                 to_unhook.push_back(h.os_handle);
+                if (restore_orig_hooks && !h.blocked && h.orig_lpfn)
+                    to_restore.push_back(RestoreItem{h.id_hook, h.orig_lpfn, h.orig_hmod, h.tid});
                 h.os_handle = nullptr;
             }
             h.active = false;
@@ -1342,12 +1516,39 @@ void Uninstall()
             }
         }
         g_backups.clear();
+        g_hooks.clear();
+        g_hotkeys.clear();
         g_installed = false;
+        g_orig_SetWindowsHookExW = nullptr;
+        g_orig_SetWindowsHookExA = nullptr;
+        g_orig_UnhookWindowsHookEx = nullptr;
+        g_orig_RegisterHotKey = nullptr;
+        g_orig_UnregisterHotKey = nullptr;
+        g_orig_SendInput = nullptr;
+        g_orig_keybd_event = nullptr;
+        g_orig_mouse_event = nullptr;
+        g_orig_PostMessageW = nullptr;
+        g_orig_PostMessageA = nullptr;
     }
 
-    UnhookWindowsHookExFn uwh = g_orig_UnhookWindowsHookEx ? g_orig_UnhookWindowsHookEx : &UnhookWindowsHookEx;
+    UnhookWindowsHookExFn uwh = orig_uwh ? orig_uwh : &UnhookWindowsHookEx;
     for (HHOOK h : to_unhook)
         uwh(h);
+    if (restore_orig_hooks)
+    {
+        SetWindowsHookExWFn swh = orig_swh ? orig_swh : &SetWindowsHookExW;
+        for (const auto &r : to_restore)
+            swh(r.id_hook, r.lpfn, r.hmod, r.tid);
+    }
+
+    for (int w = 0; w < 50 && g_hook_inflight.load(std::memory_order_acquire) > 0; ++w)
+        Sleep(5);
+
+    if (!restore_orig_hooks && g_ring_cs_init)
+    {
+        DeleteCriticalSection(&g_ring_cs);
+        g_ring_cs_init = false;
+    }
 }
 
 void SetBlockHooks(bool block)
@@ -1396,6 +1597,7 @@ json::Value ReadHistoryJson(uint64_t since_seq, size_t max_events,
     std::string ft = enc::ToLowerAscii(enc::TrimAscii(filter_type));
 
     std::vector<KeyEvent> snap;
+    snap.reserve(kRingCapacity);
     uint64_t total_recorded = 0;
     uint64_t origin_qpc = 0;
     if (g_ring_cs_init)
@@ -1438,9 +1640,11 @@ json::Value ReadHistoryJson(uint64_t since_seq, size_t max_events,
     for (size_t i = start_idx; i < matched.size(); ++i)
         arr.Push(std::move(matched[i]));
 
+    bool bh = g_block_hooks.load(std::memory_order_acquire);
     json::Value out = json::Value::Object();
     out.Set("ok", json::Value::Bool(true));
-    out.Set("blockHooks", json::Value::Bool(g_block_hooks.load(std::memory_order_acquire)));
+    out.Set("blockHooks", json::Value::Bool(bh));
+    out.Set("hooksEnabled", json::Value::Bool(!bh));
     out.Set("totalEvents", json::Value::Int((int64_t)total_recorded));
     out.Set("returned", json::Value::Int((int64_t)arr.items.size()));
     out.Set("events", std::move(arr));
@@ -1501,9 +1705,11 @@ json::Value ListHotkeysJson()
         }
     }
 
+    bool bh = g_block_hooks.load(std::memory_order_acquire);
     json::Value out = json::Value::Object();
     out.Set("ok", json::Value::Bool(true));
-    out.Set("blockHooks", json::Value::Bool(g_block_hooks.load(std::memory_order_acquire)));
+    out.Set("blockHooks", json::Value::Bool(bh));
+    out.Set("hooksEnabled", json::Value::Bool(!bh));
     out.Set("hotkeys", std::move(hk_arr));
     out.Set("conflicts", std::move(conf_arr));
     return out;
@@ -1524,15 +1730,17 @@ json::Value ListHooksJson()
         o.Set("idHook", json::Value::Int(h.id_hook));
         o.Set("hookType", json::Value::String(h.id_hook == WH_KEYBOARD_LL ? "WH_KEYBOARD_LL"
                                              : (h.id_hook == WH_MOUSE_LL ? "WH_MOUSE_LL" : "OTHER")));
-        o.Set("tid", json::Value::Int((int64_t)h.tid));
+        o.Set("tid", json::Value::Int((int64_t)(h.owner_tid ? h.owner_tid : h.tid)));
         o.Set("active", json::Value::Bool(h.active));
         o.Set("blocked", json::Value::Bool(h.blocked));
         o.Set("virtualized", json::Value::Bool(h.active && h.os_handle == nullptr));
         arr.Push(std::move(o));
     }
+    bool bh = g_block_hooks.load(std::memory_order_acquire);
     json::Value out = json::Value::Object();
     out.Set("ok", json::Value::Bool(true));
-    out.Set("blockHooks", json::Value::Bool(g_block_hooks.load(std::memory_order_acquire)));
+    out.Set("blockHooks", json::Value::Bool(bh));
+    out.Set("hooksEnabled", json::Value::Bool(!bh));
     out.Set("keyboardHookCallback", json::Value::Bool(g_kb_orig_lpfn.load() != nullptr));
     out.Set("mouseHookCallback", json::Value::Bool(g_mouse_orig_lpfn.load() != nullptr));
     out.Set("hooks", std::move(arr));
@@ -1557,13 +1765,19 @@ json::Value ToggleHooks(bool enable, bool reclaim_top, bool defer)
             &ctx, 3000);
         if (ran && !ctx.result.IsNull())
             return ctx.result;
-        return ToggleHooksOnMainThread(enable, reclaim_top);
+        json::Value err = json::Value::Object();
+        err.Set("ok", json::Value::Bool(false));
+        err.Set("error", json::Value::String("main thread safepoint timed out for toggle_hooks"));
+        return err;
     }
 
+    int64_t ticket = inspector::AllocateSafepointTicket();
     auto *tctx = new ToggleTaskCtx();
+    tctx->ticket = ticket;
     tctx->enable = enable;
     tctx->reclaim_top = reclaim_top;
-    int64_t ticket = inspector::QueueDeferredSafepoint(
+    inspector::EnqueueAllocatedSafepoint(
+        ticket,
         [](void *p) {
             auto *c = (ToggleTaskCtx *)p;
             json::Value r = ToggleHooksOnMainThread(c->enable, c->reclaim_top);
@@ -1572,7 +1786,6 @@ json::Value ToggleHooks(bool enable, bool reclaim_top, bool defer)
             delete c;
         },
         tctx);
-    tctx->ticket = ticket;
 
     json::Value out = json::Value::Object();
     out.Set("ok", json::Value::Bool(true));
@@ -1583,7 +1796,7 @@ json::Value ToggleHooks(bool enable, bool reclaim_top, bool defer)
 
 json::Value InjectKey(const std::string &key_spec, uint32_t vk_override,
                       const std::string &modifiers_spec, const std::string &event_mode,
-                      bool defer)
+                      bool defer, const std::string &source_mode)
 {
     uint32_t vk = 0;
     UINT mods = 0;
@@ -1614,35 +1827,42 @@ json::Value InjectKey(const std::string &key_spec, uint32_t vk_override,
             uint32_t sc = 0;
             UINT mods = 0;
             std::string mode;
+            std::string source_mode;
             json::Value result;
-        } ctx{vk, sc, mods, mode, json::Value::Null()};
+        } ctx{vk, sc, mods, mode, source_mode, json::Value::Null()};
 
         bool ran = inspector::RunOnMainThread(
             [](void *p) {
                 auto *c = (SyncCtx *)p;
-                c->result = InjectKeyOnMainThread(c->vk, c->sc, c->mods, c->mode);
+                c->result = InjectKeyOnMainThread(c->vk, c->sc, c->mods, c->mode, c->source_mode);
             },
             &ctx, 3000);
         if (ran && !ctx.result.IsNull())
             return ctx.result;
-        return InjectKeyOnMainThread(vk, sc, mods, mode);
+        json::Value err = json::Value::Object();
+        err.Set("ok", json::Value::Bool(false));
+        err.Set("error", json::Value::String("main thread safepoint timed out for inject"));
+        return err;
     }
 
+    int64_t ticket = inspector::AllocateSafepointTicket();
     auto *ictx = new InjectTaskCtx();
+    ictx->ticket = ticket;
     ictx->vk = vk;
     ictx->sc = sc;
     ictx->mods = mods;
     ictx->event_mode = mode;
-    int64_t ticket = inspector::QueueDeferredSafepoint(
+    ictx->source_mode = source_mode;
+    inspector::EnqueueAllocatedSafepoint(
+        ticket,
         [](void *p) {
             auto *c = (InjectTaskCtx *)p;
-            json::Value r = InjectKeyOnMainThread(c->vk, c->sc, c->mods, c->event_mode);
+            json::Value r = InjectKeyOnMainThread(c->vk, c->sc, c->mods, c->event_mode, c->source_mode);
             std::lock_guard<std::mutex> lk(g_deferred_mu);
             g_deferred[c->ticket] = DeferredKeyResult{true, std::move(r)};
             delete c;
         },
         ictx);
-    ictx->ticket = ticket;
 
     json::Value out = json::Value::Object();
     out.Set("ok", json::Value::Bool(true));

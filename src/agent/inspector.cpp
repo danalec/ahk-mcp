@@ -1063,6 +1063,14 @@ IDispatch *FindCallableByName(const discovery::TargetLayout &layout, const std::
 bool ReadVariableValue(const discovery::TargetLayout &layout, const std::string &name,
                        json::Value &out_val)
 {
+    IDispatch *unused = nullptr;
+    return ReadVariableOrObject(layout, name, out_val, unused);
+}
+
+bool ReadVariableOrObject(const discovery::TargetLayout &layout, const std::string &name,
+                          json::Value &out_val, IDispatch *&out_disp)
+{
+    out_disp = nullptr;
     std::string low = enc::ToLowerAscii(name);
     std::vector<ParsedVar> vars;
     CollectScriptVars(layout, vars);
@@ -1076,6 +1084,8 @@ bool ReadVariableValue(const discovery::TargetLayout &layout, const std::string 
                 out_val = json::Value::Double(pv.float_val);
             else
                 out_val = json::Value::String(pv.preview);
+            if (pv.is_object && pv.obj_ptr)
+                out_disp = pv.obj_ptr;
             return true;
         }
     }

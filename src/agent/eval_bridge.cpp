@@ -19,18 +19,49 @@ namespace eval_bridge {
 
 namespace {
 
-// POD-only SEH wrapper around raw COM IDispatch::Invoke so a bad vtable cannot crash the target.
-HRESULT SafeDispatchInvoke(IDispatch *disp, DISPPARAMS *dp, VARIANT *res, EXCEPINFO *ex, UINT *arg_err)
+// POD-only SEH wrappers around raw COM IDispatch calls so a bad vtable cannot crash the target.
+HRESULT SafeDispatchGetId(IDispatch *disp, LPOLESTR name, DISPID *out_id)
 {
     __try
     {
-        return disp->Invoke(DISPID_VALUE, IID_NULL, LOCALE_USER_DEFAULT,
-                            DISPATCH_METHOD, dp, res, ex, arg_err);
+        return disp->GetIDsOfNames(IID_NULL, &name, 1, LOCALE_USER_DEFAULT, out_id);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
         return E_FAIL;
     }
+}
+
+HRESULT SafeDispatchInvokeEx(IDispatch *disp, DISPID dispid, WORD flags,
+                             DISPPARAMS *dp, VARIANT *res, EXCEPINFO *ex, UINT *arg_err)
+{
+    __try
+    {
+        return disp->Invoke(dispid, IID_NULL, LOCALE_USER_DEFAULT,
+                            flags, dp, res, ex, arg_err);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return E_FAIL;
+    }
+}
+
+void SafeDispatchRelease(IDispatch *disp)
+{
+    if (!disp)
+        return;
+    __try
+    {
+        disp->Release();
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
+HRESULT SafeDispatchInvoke(IDispatch *disp, DISPPARAMS *dp, VARIANT *res, EXCEPINFO *ex, UINT *arg_err)
+{
+    return SafeDispatchInvokeEx(disp, DISPID_VALUE, DISPATCH_METHOD, dp, res, ex, arg_err);
 }
 
 json::Value VariantToJson(const VARIANT &v, std::string &out_type)
@@ -204,16 +235,143 @@ json::Value InvokeCallableDirect(const discovery::TargetLayout &layout,
     return out;
 }
 
-// Lightweight recursive-descent expression parser backed by live variables + callable functions
+// Evaluates a COM IDispatch member access (.prop / .Method(...)) or indexed access ([idx, ...]).
+bool InvokeMemberRaw(const discovery::TargetLayout &layout, IDispatch *disp,
+                     DISPID dispid, WORD flags,
+                     const std::vector<json::Value> &args,
+                     json::Value &out_val, IDispatch *&out_disp, bool &out_owned,
+                     std::string &out_err, HRESULT *out_hr = nullptr)
+{
+    out_disp = nullptr;
+    out_owned = false;
+    if (!disp)
+    {
+        out_err = "null object reference";
+        if (out_hr) *out_hr = E_POINTER;
+        return false;
+    }
+
+    size_t n = args.size();
+    std::vector<VARIANTARG> vargs(n);
+    for (size_t i = 0; i < n; ++i)
+        JsonToVariant(args[n - 1 - i], vargs[i]);
+
+    DISPPARAMS dp{};
+    dp.cArgs = (UINT)n;
+    dp.rgvarg = n ? vargs.data() : nullptr;
+
+    VARIANT res{};
+    VariantInit(&res);
+    EXCEPINFO ex{};
+    UINT arg_err = 0;
+
+    void *saved_line = nullptr;
+    if (layout.addr_m_curr_line && !layout.is_tls_debugger)
+        tracer::SafeReadBytes(layout.addr_m_curr_line, &saved_line, sizeof(saved_line));
+
+    tracer::SetSafepointBypass(true);
+    HRESULT hr = SafeDispatchInvokeEx(disp, dispid, flags, &dp, &res, &ex, &arg_err);
+    tracer::SetSafepointBypass(false);
+
+    if (layout.addr_m_curr_line && saved_line && !layout.is_tls_debugger)
+        tracer::SafeWriteBytes(layout.addr_m_curr_line, &saved_line, sizeof(saved_line));
+
+    for (auto &va : vargs)
+        VariantClear(&va);
+
+    if (out_hr)
+        *out_hr = hr;
+
+    if (FAILED(hr))
+    {
+        if (hr == DISP_E_EXCEPTION && ex.bstrDescription)
+            out_err = enc::WideToUtf8(ex.bstrDescription);
+        else
+        {
+            char hex[32];
+            snprintf(hex, sizeof(hex), "member Invoke failed (0x%08lX)", (unsigned long)hr);
+            out_err = hex;
+        }
+        if (ex.bstrSource) SysFreeString(ex.bstrSource);
+        if (ex.bstrDescription) SysFreeString(ex.bstrDescription);
+        if (ex.bstrHelpFile) SysFreeString(ex.bstrHelpFile);
+        VariantClear(&res);
+        return false;
+    }
+
+    if (res.vt == VT_DISPATCH && res.pdispVal)
+    {
+        IDispatch *ret_disp = res.pdispVal;
+        res.pdispVal = nullptr;
+        res.vt = VT_EMPTY;
+        char buf[32];
+        snprintf(buf, sizeof(buf), "<Object@0x%llX>", (unsigned long long)(uintptr_t)ret_disp);
+        out_val = json::Value::String(buf);
+        out_disp = ret_disp;
+        out_owned = true;
+        return true;
+    }
+
+    std::string dummy_type;
+    out_val = VariantToJson(res, dummy_type);
+    VariantClear(&res);
+    return true;
+}
+
+struct EvalValue {
+    json::Value val;
+    IDispatch *disp = nullptr;
+    bool owned = false;
+
+    EvalValue() = default;
+    ~EvalValue() { reset_disp(); }
+    EvalValue(const EvalValue &) = delete;
+    EvalValue &operator=(const EvalValue &) = delete;
+    EvalValue(EvalValue &&o) noexcept : val(std::move(o.val)), disp(o.disp), owned(o.owned) {
+        o.disp = nullptr;
+        o.owned = false;
+    }
+    EvalValue &operator=(EvalValue &&o) noexcept {
+        if (this != &o)
+        {
+            reset_disp();
+            val = std::move(o.val);
+            disp = o.disp;
+            owned = o.owned;
+            o.disp = nullptr;
+            o.owned = false;
+        }
+        return *this;
+    }
+    void reset_disp() {
+        if (disp && owned)
+            SafeDispatchRelease(disp);
+        disp = nullptr;
+        owned = false;
+    }
+    void set_scalar(json::Value v) {
+        reset_disp();
+        val = std::move(v);
+    }
+    void set_object(json::Value preview, IDispatch *d, bool own) {
+        reset_disp();
+        val = std::move(preview);
+        disp = d;
+        owned = own;
+    }
+};
+
+// Lightweight recursive-descent expression parser backed by live variables, object paths & callable functions
 class ExprParser {
 public:
-    ExprParser(const discovery::TargetLayout &layout, const std::string &src)
-        : layout_(layout), s_(src), pos_(0) {}
+    ExprParser(const discovery::TargetLayout &layout, const std::string &src, bool allow_invoke)
+        : layout_(layout), s_(src), pos_(0), allow_invoke_(allow_invoke) {}
 
     bool Parse(json::Value &out_val, std::string &out_err)
     {
         SkipWs();
-        if (!ParseOr(out_val, out_err))
+        EvalValue ev;
+        if (!ParseOr(ev, out_err))
             return false;
         SkipWs();
         if (pos_ != s_.size())
@@ -221,6 +379,7 @@ public:
             out_err = "unexpected token near: " + s_.substr(pos_);
             return false;
         }
+        out_val = std::move(ev.val);
         return true;
     }
 
@@ -228,6 +387,7 @@ private:
     const discovery::TargetLayout &layout_;
     const std::string &s_;
     size_t pos_;
+    bool allow_invoke_;
 
     void SkipWs()
     {
@@ -304,54 +464,54 @@ private:
         return std::string();
     }
 
-    bool ParseOr(json::Value &v, std::string &err)
+    bool ParseOr(EvalValue &ev, std::string &err)
     {
-        if (!ParseAnd(v, err)) return false;
+        if (!ParseAnd(ev, err)) return false;
         while (Match("||"))
         {
-            json::Value rhs;
+            EvalValue rhs;
             if (!ParseAnd(rhs, err)) return false;
-            v = json::Value::Int((ToBool(v) || ToBool(rhs)) ? 1 : 0);
+            ev.set_scalar(json::Value::Int((ToBool(ev.val) || ToBool(rhs.val)) ? 1 : 0));
         }
         return true;
     }
 
-    bool ParseAnd(json::Value &v, std::string &err)
+    bool ParseAnd(EvalValue &ev, std::string &err)
     {
-        if (!ParseEq(v, err)) return false;
+        if (!ParseEq(ev, err)) return false;
         while (Match("&&"))
         {
-            json::Value rhs;
+            EvalValue rhs;
             if (!ParseEq(rhs, err)) return false;
-            v = json::Value::Int((ToBool(v) && ToBool(rhs)) ? 1 : 0);
+            ev.set_scalar(json::Value::Int((ToBool(ev.val) && ToBool(rhs.val)) ? 1 : 0));
         }
         return true;
     }
 
-    bool ParseEq(json::Value &v, std::string &err)
+    bool ParseEq(EvalValue &ev, std::string &err)
     {
-        if (!ParseRel(v, err)) return false;
+        if (!ParseRel(ev, err)) return false;
         for (;;)
         {
             if (Match("=="))
             {
-                json::Value r;
+                EvalValue r;
                 if (!ParseRel(r, err)) return false;
                 double a = 0, b = 0;
-                if (ToDouble(v, a) && ToDouble(r, b))
-                    v = json::Value::Int(a == b ? 1 : 0);
+                if (ToDouble(ev.val, a) && ToDouble(r.val, b))
+                    ev.set_scalar(json::Value::Int(a == b ? 1 : 0));
                 else
-                    v = json::Value::Int(ToStr(v) == ToStr(r) ? 1 : 0);
+                    ev.set_scalar(json::Value::Int(ToStr(ev.val) == ToStr(r.val) ? 1 : 0));
             }
             else if (Match("!="))
             {
-                json::Value r;
+                EvalValue r;
                 if (!ParseRel(r, err)) return false;
                 double a = 0, b = 0;
-                if (ToDouble(v, a) && ToDouble(r, b))
-                    v = json::Value::Int(a != b ? 1 : 0);
+                if (ToDouble(ev.val, a) && ToDouble(r.val, b))
+                    ev.set_scalar(json::Value::Int(a != b ? 1 : 0));
                 else
-                    v = json::Value::Int(ToStr(v) != ToStr(r) ? 1 : 0);
+                    ev.set_scalar(json::Value::Int(ToStr(ev.val) != ToStr(r.val) ? 1 : 0));
             }
             else
                 break;
@@ -359,9 +519,9 @@ private:
         return true;
     }
 
-    bool ParseRel(json::Value &v, std::string &err)
+    bool ParseRel(EvalValue &ev, std::string &err)
     {
-        if (!ParseConcat(v, err)) return false;
+        if (!ParseConcat(ev, err)) return false;
         for (;;)
         {
             int op = 0;
@@ -371,10 +531,10 @@ private:
             else if (Match(">")) op = 4;
             else break;
 
-            json::Value r;
+            EvalValue r;
             if (!ParseConcat(r, err)) return false;
             double a = 0, b = 0;
-            if (!ToDouble(v, a) || !ToDouble(r, b))
+            if (!ToDouble(ev.val, a) || !ToDouble(r.val, b))
             {
                 err = "non-numeric comparison";
                 return false;
@@ -384,62 +544,69 @@ private:
             else if (op == 2) res = (a >= b);
             else if (op == 3) res = (a < b);
             else res = (a > b);
-            v = json::Value::Int(res ? 1 : 0);
+            ev.set_scalar(json::Value::Int(res ? 1 : 0));
         }
         return true;
     }
 
-    bool ParseConcat(json::Value &v, std::string &err)
+    bool ParseConcat(EvalValue &ev, std::string &err)
     {
-        if (!ParseAdd(v, err)) return false;
+        if (!ParseAdd(ev, err)) return false;
         for (;;)
         {
+            size_t before = pos_;
             SkipWs();
-            if (pos_ + 2 <= s_.size() && s_[pos_] == '.' &&
-                (s_[pos_ + 1] == ' ' || s_[pos_ + 1] == '\t' || s_[pos_ + 1] == '"' || s_[pos_ + 1] == '\'' || s_[pos_ + 1] == '(' || isalpha((unsigned char)s_[pos_ + 1])))
+            bool had_ws = (pos_ > before);
+            // AHK string concatenation operator requires whitespace before '.' so obj.prop is never misparsed
+            if (had_ws && pos_ + 2 <= s_.size() && s_[pos_] == '.' &&
+                (s_[pos_ + 1] == ' ' || s_[pos_ + 1] == '\t' || s_[pos_ + 1] == '"' ||
+                 s_[pos_ + 1] == '\'' || s_[pos_ + 1] == '('))
             {
                 ++pos_;
-                json::Value r;
+                EvalValue r;
                 if (!ParseAdd(r, err)) return false;
-                v = json::Value::String(ToStr(v) + ToStr(r));
+                ev.set_scalar(json::Value::String(ToStr(ev.val) + ToStr(r.val)));
             }
             else
+            {
+                pos_ = before;
                 break;
+            }
         }
         return true;
     }
 
-    bool ParseAdd(json::Value &v, std::string &err)
+    bool ParseAdd(EvalValue &ev, std::string &err)
     {
-        if (!ParseMul(v, err)) return false;
+        if (!ParseMul(ev, err)) return false;
         for (;;)
         {
             bool is_add = Match("+");
             bool is_sub = !is_add && Match("-");
             if (!is_add && !is_sub) break;
-            json::Value r;
+            EvalValue r;
             if (!ParseMul(r, err)) return false;
             int64_t ia = 0, ib = 0;
-            if (!(v.IsNumber() && !v.is_int) && !(r.IsNumber() && !r.is_int) &&
-                ToInt64(v, ia) && ToInt64(r, ib))
+            if (!(ev.val.IsNumber() && !ev.val.is_int) && !(r.val.IsNumber() && !r.val.is_int) &&
+                ToInt64(ev.val, ia) && ToInt64(r.val, ib))
             {
-                v = json::Value::Int(is_add ? (ia + ib) : (ia - ib));
+                ev.set_scalar(json::Value::Int(is_add ? (ia + ib) : (ia - ib)));
                 continue;
             }
             double da = 0, db = 0;
-            if (!ToDouble(v, da) || !ToDouble(r, db))
+            if (!ToDouble(ev.val, da) || !ToDouble(r.val, db))
             {
                 err = "non-numeric arithmetic operand";
                 return false;
             }
-            v = json::Value::Double(is_add ? (da + db) : (da - db));
+            ev.set_scalar(json::Value::Double(is_add ? (da + db) : (da - db)));
         }
         return true;
     }
 
-    bool ParseMul(json::Value &v, std::string &err)
+    bool ParseMul(EvalValue &ev, std::string &err)
     {
-        if (!ParseUnary(v, err)) return false;
+        if (!ParseUnary(ev, err)) return false;
         for (;;)
         {
             char op = 0;
@@ -449,27 +616,27 @@ private:
             else if (Match("%")) op = '%';
             else break;
 
-            json::Value r;
+            EvalValue r;
             if (!ParseUnary(r, err)) return false;
             int64_t ia = 0, ib = 0;
             if (op == '\\' || op == '%')
             {
-                if (!ToInt64(v, ia) || !ToInt64(r, ib) || ib == 0)
+                if (!ToInt64(ev.val, ia) || !ToInt64(r.val, ib) || ib == 0)
                 {
                     err = "invalid integer division";
                     return false;
                 }
-                v = json::Value::Int(op == '\\' ? (ia / ib) : (ia % ib));
+                ev.set_scalar(json::Value::Int(op == '\\' ? (ia / ib) : (ia % ib)));
                 continue;
             }
-            if (op == '*' && !(v.IsNumber() && !v.is_int) && !(r.IsNumber() && !r.is_int) &&
-                ToInt64(v, ia) && ToInt64(r, ib))
+            if (op == '*' && !(ev.val.IsNumber() && !ev.val.is_int) && !(r.val.IsNumber() && !r.val.is_int) &&
+                ToInt64(ev.val, ia) && ToInt64(r.val, ib))
             {
-                v = json::Value::Int(ia * ib);
+                ev.set_scalar(json::Value::Int(ia * ib));
                 continue;
             }
             double da = 0, db = 0;
-            if (!ToDouble(v, da) || !ToDouble(r, db))
+            if (!ToDouble(ev.val, da) || !ToDouble(r.val, db))
             {
                 err = "non-numeric multiplicative operand";
                 return false;
@@ -477,29 +644,29 @@ private:
             if (op == '/')
             {
                 if (db == 0.0) { err = "division by zero"; return false; }
-                v = json::Value::Double(da / db);
+                ev.set_scalar(json::Value::Double(da / db));
             }
             else
-                v = json::Value::Double(da * db);
+                ev.set_scalar(json::Value::Double(da * db));
         }
         return true;
     }
 
-    bool ParseUnary(json::Value &v, std::string &err)
+    bool ParseUnary(EvalValue &ev, std::string &err)
     {
         if (Match("!"))
         {
-            if (!ParseUnary(v, err)) return false;
-            v = json::Value::Int(ToBool(v) ? 0 : 1);
+            if (!ParseUnary(ev, err)) return false;
+            ev.set_scalar(json::Value::Int(ToBool(ev.val) ? 0 : 1));
             return true;
         }
         if (Match("-"))
         {
-            if (!ParseUnary(v, err)) return false;
-            if (v.IsNumber() && v.is_int)
-                v = json::Value::Int(-v.int_val);
-            else if (v.IsNumber())
-                v = json::Value::Double(-v.number);
+            if (!ParseUnary(ev, err)) return false;
+            if (ev.val.IsNumber() && ev.val.is_int)
+                ev.set_scalar(json::Value::Int(-ev.val.int_val));
+            else if (ev.val.IsNumber())
+                ev.set_scalar(json::Value::Double(-ev.val.number));
             else
             {
                 err = "unary minus on non-number";
@@ -507,10 +674,146 @@ private:
             }
             return true;
         }
-        return ParsePrimary(v, err);
+        return ParsePostfix(ev, err);
     }
 
-    bool ParsePrimary(json::Value &v, std::string &err)
+    bool ParseArgList(std::vector<json::Value> &args, char close_ch, const char *ctx_name, std::string &err)
+    {
+        std::string close_s(1, close_ch);
+        if (Match(close_s.c_str()))
+            return true;
+        for (;;)
+        {
+            EvalValue av;
+            if (!ParseOr(av, err)) return false;
+            args.push_back(std::move(av.val));
+            if (Match(close_s.c_str())) break;
+            if (!Match(","))
+            {
+                err = std::string("expected ',' or '") + close_ch + "' in " + ctx_name;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool ParsePostfix(EvalValue &ev, std::string &err)
+    {
+        if (!ParsePrimary(ev, err))
+            return false;
+        for (;;)
+        {
+            if (pos_ + 1 < s_.size() && s_[pos_] == '.' &&
+                (isalpha((unsigned char)s_[pos_ + 1]) || s_[pos_ + 1] == '_'))
+            {
+                if (!allow_invoke_)
+                {
+                    err = "member evaluation requires main-thread safepoint";
+                    return false;
+                }
+                ++pos_;
+                size_t start = pos_;
+                while (pos_ < s_.size() && (isalnum((unsigned char)s_[pos_]) || s_[pos_] == '_'))
+                    ++pos_;
+                std::string member = s_.substr(start, pos_ - start);
+
+                std::vector<json::Value> args;
+                bool is_method = false;
+                if (pos_ < s_.size() && s_[pos_] == '(')
+                {
+                    ++pos_;
+                    is_method = true;
+                    if (!ParseArgList(args, ')', member.c_str(), err))
+                        return false;
+                }
+
+                if (!ev.disp)
+                {
+                    err = "cannot access member '" + member + "' on non-object";
+                    return false;
+                }
+                std::wstring wmem = enc::Utf8ToWide(member);
+                DISPID did = DISPID_UNKNOWN;
+                HRESULT ghr = SafeDispatchGetId(ev.disp, const_cast<LPOLESTR>(wmem.c_str()), &did);
+                if (FAILED(ghr))
+                {
+                    err = "unknown object member: " + member;
+                    return false;
+                }
+
+                json::Value next_val;
+                IDispatch *next_disp = nullptr;
+                bool next_owned = false;
+                WORD flags = is_method ? (WORD)(DISPATCH_METHOD | DISPATCH_PROPERTYGET) : (WORD)DISPATCH_PROPERTYGET;
+                if (!InvokeMemberRaw(layout_, ev.disp, did, flags, args, next_val, next_disp, next_owned, err))
+                    return false;
+                if (next_disp)
+                    ev.set_object(std::move(next_val), next_disp, next_owned);
+                else
+                    ev.set_scalar(std::move(next_val));
+                continue;
+            }
+            if (pos_ < s_.size() && s_[pos_] == '[')
+            {
+                if (!allow_invoke_)
+                {
+                    err = "index evaluation requires main-thread safepoint";
+                    return false;
+                }
+                ++pos_;
+                std::vector<json::Value> args;
+                if (!ParseArgList(args, ']', "indexer", err))
+                    return false;
+                if (args.empty())
+                {
+                    err = "empty index expression '[]'";
+                    return false;
+                }
+                if (!ev.disp)
+                {
+                    err = "cannot index non-object";
+                    return false;
+                }
+                json::Value next_val;
+                IDispatch *next_disp = nullptr;
+                bool next_owned = false;
+                HRESULT ihr = S_OK;
+                if (!InvokeMemberRaw(layout_, ev.disp, DISPID_VALUE, DISPATCH_PROPERTYGET, args,
+                                     next_val, next_disp, next_owned, err, &ihr))
+                {
+                    if (ihr == DISP_E_MEMBERNOTFOUND || ihr == DISP_E_UNKNOWNNAME)
+                    {
+                        DISPID item_id = DISPID_UNKNOWN;
+                        wchar_t witem[] = L"__Item";
+                        if (SUCCEEDED(SafeDispatchGetId(ev.disp, witem, &item_id)))
+                        {
+                            err.clear();
+                            if (!InvokeMemberRaw(layout_, ev.disp, item_id, DISPATCH_PROPERTYGET, args,
+                                                 next_val, next_disp, next_owned, err))
+                                return false;
+                        }
+                        else
+                        {
+                            return false;
+                        }
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                if (next_disp)
+                    ev.set_object(std::move(next_val), next_disp, next_owned);
+                else
+                    ev.set_scalar(std::move(next_val));
+                continue;
+            }
+            break;
+        }
+        return true;
+    }
+
+    bool ParsePrimary(EvalValue &ev, std::string &err)
     {
         SkipWs();
         if (pos_ >= s_.size())
@@ -522,7 +825,7 @@ private:
         if (c == '(')
         {
             ++pos_;
-            if (!ParseOr(v, err)) return false;
+            if (!ParseOr(ev, err)) return false;
             if (!Match(")"))
             {
                 err = "missing ')'";
@@ -555,7 +858,7 @@ private:
                 return false;
             }
             ++pos_;
-            v = json::Value::String(str);
+            ev.set_scalar(json::Value::String(str));
             return true;
         }
         if (isdigit((unsigned char)c))
@@ -567,7 +870,7 @@ private:
             {
                 long long iv = strtoll(start, &endp, 16);
                 pos_ = (size_t)(endp - s_.c_str());
-                v = json::Value::Int((int64_t)iv);
+                ev.set_scalar(json::Value::Int((int64_t)iv));
                 return true;
             }
             bool has_dot = false;
@@ -581,13 +884,13 @@ private:
             {
                 double dv = strtod(start, &endp);
                 pos_ = (size_t)(endp - s_.c_str());
-                v = json::Value::Double(dv);
+                ev.set_scalar(json::Value::Double(dv));
             }
             else
             {
                 long long iv = strtoll(start, &endp, 10);
                 pos_ = (size_t)(endp - s_.c_str());
-                v = json::Value::Int((int64_t)iv);
+                ev.set_scalar(json::Value::Int((int64_t)iv));
             }
             return true;
         }
@@ -600,41 +903,33 @@ private:
 
             if (Match("("))
             {
-                std::vector<json::Value> args;
-                if (!Match(")"))
+                if (!allow_invoke_)
                 {
-                    for (;;)
-                    {
-                        json::Value av;
-                        if (!ParseOr(av, err)) return false;
-                        args.push_back(std::move(av));
-                        if (Match(")")) break;
-                        if (!Match(","))
-                        {
-                            err = "expected ',' or ')' in call to " + ident;
-                            return false;
-                        }
-                    }
+                    err = "function call requires main-thread safepoint";
+                    return false;
                 }
+                std::vector<json::Value> args;
+                if (!ParseArgList(args, ')', ident.c_str(), err))
+                    return false;
                 json::Value cres = InvokeCallableDirect(layout_, ident, args);
                 if (!cres.find("ok") || !cres.find("ok")->AsBool(false))
                 {
                     err = cres.find("error") ? cres.find("error")->AsString() : "call failed";
                     return false;
                 }
-                v = cres.find("value") ? *cres.find("value") : json::Value::Null();
+                ev.set_scalar(cres.find("value") ? *cres.find("value") : json::Value::Null());
                 return true;
             }
 
             std::string low = enc::ToLowerAscii(ident);
-            if (low == "true") { v = json::Value::Int(1); return true; }
-            if (low == "false") { v = json::Value::Int(0); return true; }
-            if (low == "a_tickcount") { v = json::Value::Int((int64_t)GetTickCount64()); return true; }
+            if (low == "true") { ev.set_scalar(json::Value::Int(1)); return true; }
+            if (low == "false") { ev.set_scalar(json::Value::Int(0)); return true; }
+            if (low == "a_tickcount") { ev.set_scalar(json::Value::Int((int64_t)GetTickCount64())); return true; }
             if (low == "a_linenumber")
             {
                 uint32_t fi = 0, ln = 0; uint16_t dp = 0;
                 tracer::GetCurrentLocation(fi, ln, dp);
-                v = json::Value::Int((int64_t)ln);
+                ev.set_scalar(json::Value::Int((int64_t)ln));
                 return true;
             }
             if (low == "a_scriptfullpath" || low == "a_scriptname")
@@ -645,11 +940,19 @@ private:
                     size_t sl = fp.find_last_of("\\/");
                     if (sl != std::string::npos) fp = fp.substr(sl + 1);
                 }
-                v = json::Value::String(fp);
+                ev.set_scalar(json::Value::String(fp));
                 return true;
             }
-            if (inspector::ReadVariableValue(layout_, ident, v))
+            json::Value val;
+            IDispatch *obj = nullptr;
+            if (inspector::ReadVariableOrObject(layout_, ident, val, obj))
+            {
+                if (obj)
+                    ev.set_object(std::move(val), obj, false);
+                else
+                    ev.set_scalar(std::move(val));
                 return true;
+            }
 
             err = "undefined variable: " + ident;
             return false;
@@ -662,6 +965,7 @@ private:
 struct DeferredBox {
     discovery::TargetLayout layout;
     bool is_call = false;
+    bool allow_invoke = true;
     std::string expr;
     std::string func_name;
     std::vector<json::Value> args;
@@ -684,7 +988,7 @@ void BoxRunner(void *ctx)
     {
         json::Value val;
         std::string err;
-        ExprParser parser(box->layout, box->expr);
+        ExprParser parser(box->layout, box->expr, box->allow_invoke);
         json::Value res = json::Value::Object();
         if (parser.Parse(val, err))
         {
@@ -714,15 +1018,17 @@ json::Value EvalOnMainThread(const discovery::TargetLayout &layout, const std::s
     auto box = std::make_shared<DeferredBox>();
     box->layout = layout;
     box->is_call = false;
+    box->allow_invoke = true;
     box->expr = expr;
 
     if (defer_if_paused)
     {
-        int64_t tid = inspector::QueueDeferredSafepoint(BoxRunner, box.get());
+        int64_t tid = inspector::AllocateSafepointTicket();
         {
             std::lock_guard<std::mutex> lock(g_box_mu);
             g_boxes[tid] = box;
         }
+        inspector::EnqueueAllocatedSafepoint(tid, BoxRunner, box.get());
         if (out_ticket) *out_ticket = tid;
         json::Value pending = json::Value::Object();
         pending.Set("ok", json::Value::Bool(true));
@@ -733,7 +1039,8 @@ json::Value EvalOnMainThread(const discovery::TargetLayout &layout, const std::s
 
     if (!inspector::RunOnMainThread(BoxRunner, box.get(), 2000))
     {
-        // Fallback: evaluate pure/global expression directly if main thread is unhooked
+        // Off-thread fallback permits pure variable/scalar inspection only, never IDispatch::Invoke.
+        box->allow_invoke = false;
         BoxRunner(box.get());
     }
     return box->result;
@@ -751,11 +1058,12 @@ json::Value CallOnMainThread(const discovery::TargetLayout &layout, const std::s
 
     if (defer_if_paused)
     {
-        int64_t tid = inspector::QueueDeferredSafepoint(BoxRunner, box.get());
+        int64_t tid = inspector::AllocateSafepointTicket();
         {
             std::lock_guard<std::mutex> lock(g_box_mu);
             g_boxes[tid] = box;
         }
+        inspector::EnqueueAllocatedSafepoint(tid, BoxRunner, box.get());
         if (out_ticket) *out_ticket = tid;
         json::Value pending = json::Value::Object();
         pending.Set("ok", json::Value::Bool(true));

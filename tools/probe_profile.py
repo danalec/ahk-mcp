@@ -112,15 +112,27 @@ KNOWN_META = {
 def read_pe(path):
     with open(path, "rb") as f:
         data = f.read()
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        raise ValueError("not a DOS/PE executable (missing MZ)")
     sha256 = hashlib.sha256(data).hexdigest()
     e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
+    if e_lfanew < 0x40 or e_lfanew + 24 > len(data):
+        raise ValueError("invalid PE e_lfanew offset")
     sig = struct.unpack_from("<I", data, e_lfanew)[0]
     if sig != 0x4550:
         raise ValueError("not PE")
     mach, nsec, ts, _, _, opt_sz, _ = struct.unpack_from("<HHIIIHH", data, e_lfanew + 4)
+    if mach not in (0x8664, 0x014C):
+        raise ValueError(f"unsupported PE machine 0x{mach:04x} (expected x64/x86)")
     is64 = (mach == 0x8664)
-    img_base = struct.unpack_from("<Q" if is64 else "<I", data, e_lfanew + 24 + (24 if is64 else 28))[0]
+    ib_off = e_lfanew + 24 + (24 if is64 else 28)
+    ib_sz = 8 if is64 else 4
+    if opt_sz < (24 + ib_sz) or ib_off + ib_sz > len(data):
+        raise ValueError("truncated PE optional header")
+    img_base = struct.unpack_from("<Q" if is64 else "<I", data, ib_off)[0]
     sec_off = e_lfanew + 24 + opt_sz
+    if sec_off + nsec * 40 > len(data):
+        raise ValueError("truncated PE section table")
     secs = []
     for i in range(nsec):
         name, vsz, va, rsz, rptr = struct.unpack_from("<8sIIII", data, sec_off + i * 40)
@@ -130,7 +142,7 @@ def read_pe(path):
         for _, va, vsz, rp, rs in secs:
             if va <= rva < va + max(vsz, rs):
                 off = rp + (rva - va)
-                return off if off < len(data) else None
+                return off if 0 <= off < len(data) else None
         return None
 
     def off_to_rva(off):
@@ -159,10 +171,15 @@ def analyze_binary(label, path, meta=None):
     img_base = pe["imageBase"]
     rva_to_off = pe["rva_to_off"]
     off_to_rva = pe["off_to_rva"]
-    text_sec = next(s for s in pe["secs"] if s[0] == ".text")
+    text_sec = next((s for s in pe["secs"] if s[0] == ".text"), None)
+    if text_sec is None:
+        raise ValueError(f"missing .text section in {path}")
     t_va, _, t_rp, t_rs = text_sec[1], text_sec[2], text_sec[3], text_sec[4]
+    t_end = min(len(data), t_rp + t_rs)
 
     def read_cstr(va):
+        if va < img_base:
+            return None
         off = rva_to_off(va - img_base)
         if off is None:
             return None
@@ -174,8 +191,9 @@ def analyze_binary(label, path, meta=None):
     # 1. Locate DBGp command table via "breakpoint_set\0"
     idx = data.find(b"breakpoint_set\x00")
     cmds = {}
-    if idx != -1:
-        bp_va = img_base + off_to_rva(idx)
+    idx_rva = off_to_rva(idx) if idx != -1 else None
+    if idx != -1 and idx_rva is not None:
+        bp_va = img_base + idx_rva
         ptr_sz = 8 if is64 else 4
         stride = ptr_sz * 2
         pat = struct.pack("<Q" if is64 else "<I", bp_va)
@@ -220,16 +238,20 @@ def analyze_binary(label, path, meta=None):
     if "stop" in cmds:
         st_rva = cmds["stop"]
         st_off = rva_to_off(st_rva)
-        if is64:
+        if st_off is not None and is64:
             for j in range(0, 56):
+                if st_off + j + 7 > len(data):
+                    break
                 op2 = data[st_off + j:st_off + j + 3]
                 if op2 in (b"\x48\x8D\x0D", b"\x48\x8B\x0D"):
                     disp = struct.unpack_from("<i", data, st_off + j + 3)[0]
                     rvas["g_script"] = st_rva + j + 7 + disp
                     rvas["g_script_is_ptr"] = (op2[1] == 0x8B)
                     break
-        else:
+        elif st_off is not None:
             for j in range(0, 48):
+                if st_off + j + 6 > len(data):
+                    break
                 if data[st_off + j] == 0xB9:  # mov ecx, imm32
                     addr = struct.unpack_from("<I", data, st_off + j + 1)[0]
                     if img_base + t_va + t_rs <= addr < img_base + 0x600000:
@@ -250,7 +272,7 @@ def analyze_binary(label, path, meta=None):
 
     if is64:
         cmp_hits = {}
-        for off in range(t_rp, t_rp + t_rs - 8):
+        for off in range(t_rp, max(t_rp, t_end - 8)):
             if data[off:off + 3] == b"\x48\x83\x3D" and data[off + 7] == 0xFF:
                 rva = t_va + (off - t_rp)
                 disp = struct.unpack_from("<i", data, off + 3)[0]
@@ -264,7 +286,11 @@ def analyze_binary(label, path, meta=None):
                 call_counts = {}
                 for rva in locs:
                     off = rva_to_off(rva)
+                    if off is None:
+                        continue
                     for k in range(8, 44):
+                        if off + k + 5 > len(data):
+                            break
                         if data[off + k] == 0xE8:
                             rel = struct.unpack_from("<i", data, off + k + 1)[0]
                             tgt = rva + k + 5 + rel
@@ -274,7 +300,7 @@ def analyze_binary(label, path, meta=None):
                     pre_exec = max(call_counts.items(), key=lambda kv: kv[1])[0]
     else:
         cmp_hits = {}
-        for off in range(t_rp, t_rp + t_rs - 7):
+        for off in range(t_rp, max(t_rp, t_end - 7)):
             if data[off:off + 2] == b"\x83\x3D" and data[off + 6] == 0xFF:
                 addr = struct.unpack_from("<I", data, off + 2)[0]
                 if img_base + t_va + t_rs <= addr < img_base + 0x600000:
@@ -286,7 +312,11 @@ def analyze_binary(label, path, meta=None):
                 call_counts = {}
                 for rva in locs:
                     off = rva_to_off(rva)
+                    if off is None:
+                        continue
                     for k in range(7, 36):
+                        if off + k + 5 > len(data):
+                            break
                         if data[off + k] == 0xE8:
                             rel = struct.unpack_from("<i", data, off + k + 1)[0]
                             tgt = rva + k + 5 + rel
@@ -299,8 +329,10 @@ def analyze_binary(label, path, meta=None):
     if pre_exec is not None:
         rvas["preExecLine"] = pre_exec
         poff = rva_to_off(pre_exec)
-        if is64:
+        if poff is not None and is64:
             for k in range(0, 40):
+                if poff + k + 7 > len(data):
+                    break
                 b3 = data[poff + k:poff + k + 3]
                 if b3 == b"\x48\x89\x15":
                     pre_abi = "rdx"
@@ -312,8 +344,10 @@ def analyze_binary(label, path, meta=None):
                     disp = struct.unpack_from("<i", data, poff + k + 3)[0]
                     rvas["mCurrLine"] = pre_exec + k + 7 + disp
                     break
-        else:
+        elif poff is not None:
             for k in range(0, 28):
+                if poff + k + 6 > len(data):
+                    break
                 if data[poff + k:poff + k + 2] == b"\x89\x0D":
                     pre_abi = "stdcall_1" if b"\x8B\x4C\x24" in data[poff:poff + k] else "fastcall_rcx"
                     addr = struct.unpack_from("<I", data, poff + k + 2)[0]
@@ -326,17 +360,20 @@ def analyze_binary(label, path, meta=None):
         run_rva = cmds["run"]
         lo_off = rva_to_off(max(t_va, run_rva - 0x4000))
         hi_off = rva_to_off(min(t_va + t_rs - 64, run_rva + 0x8000))
-        for off in range(lo_off, hi_off):
-            if (data[off:off + 5] == b"\xB8\x01\x00\x00\x00" and
-                    data[off + 5:off + 8] == b"\xF0\x0F\xC1"):
-                fn_off = off
-                while fn_off > lo_off and data[fn_off - 1] not in (0xCC, 0xC3):
-                    fn_off -= 1
-                pre_exec = off_to_rva(fn_off)
-                rvas["preExecLine"] = pre_exec
-                rvas["preExecLineAbi"] = "rdx_this"
-                rvas["isTlsDebugger"] = True
-                break
+        if lo_off is not None and hi_off is not None and hi_off > lo_off:
+            for off in range(lo_off, min(hi_off, len(data) - 8)):
+                if (data[off:off + 5] == b"\xB8\x01\x00\x00\x00" and
+                        data[off + 5:off + 8] == b"\xF0\x0F\xC1"):
+                    fn_off = off
+                    while fn_off > lo_off and data[fn_off - 1] not in (0xCC, 0xC3):
+                        fn_off -= 1
+                    pe_rva = off_to_rva(fn_off)
+                    if pe_rva is not None:
+                        pre_exec = pe_rva
+                        rvas["preExecLine"] = pre_exec
+                        rvas["preExecLineAbi"] = "rdx_this"
+                        rvas["isTlsDebugger"] = True
+                        break
 
     if m_socket is not None:
         rvas["mSocket"] = m_socket
@@ -345,23 +382,29 @@ def analyze_binary(label, path, meta=None):
     if is64 and "stack_get" in cmds:
         sg_rva = cmds["stack_get"]
         sg_off = rva_to_off(sg_rva)
-        for j in range(0, 512):
-            if data[sg_off + j:sg_off + j + 3] == b"\x4C\x8B\x0D":
-                disp = struct.unpack_from("<i", data, sg_off + j + 3)[0]
-                rvas["sSourceFile"] = sg_rva + j + 7 + disp
-                break
+        if sg_off is not None:
+            for j in range(0, 512):
+                if sg_off + j + 7 > len(data):
+                    break
+                if data[sg_off + j:sg_off + j + 3] == b"\x4C\x8B\x0D":
+                    disp = struct.unpack_from("<i", data, sg_off + j + 3)[0]
+                    rvas["sSourceFile"] = sg_rva + j + 7 + disp
+                    break
 
     # 5. Resolve EnterBreakState from break()
     if is64 and "break" in cmds:
         brk_rva = cmds["break"]
         brk_off = rva_to_off(brk_rva)
-        for j in range(10, 32):
-            if data[brk_off + j] in (0xE8, 0xE9):
-                rel = struct.unpack_from("<i", data, brk_off + j + 1)[0]
-                cand = brk_rva + j + 5 + rel
-                if data[brk_off + j] == 0xE8 or j > 11:
-                    rvas["enterBreakState"] = cand
+        if brk_off is not None:
+            for j in range(10, 32):
+                if brk_off + j + 5 > len(data):
                     break
+                if data[brk_off + j] in (0xE8, 0xE9):
+                    rel = struct.unpack_from("<i", data, brk_off + j + 1)[0]
+                    cand = brk_rva + j + 5 + rel
+                    if data[brk_off + j] == 0xE8 or j > 11:
+                        rvas["enterBreakState"] = cand
+                        break
 
     merged_meta = dict(KNOWN_META.get(label, {}))
     if meta:
@@ -408,7 +451,12 @@ def verify_paths(paths, profiles_dir=PROFILES_DIR):
             print(f"MISSING {path}")
             rc = 1
             continue
-        pe = read_pe(path)
+        try:
+            pe = read_pe(path)
+        except Exception as exc:
+            print(f"INVALID {path} ({exc})")
+            rc = 1
+            continue
         sha = pe["sha256"].lower()
         match = next(((fn, d) for fn, d in profiles if d.get("sha256", "").lower() == sha), None)
         if match:
@@ -570,18 +618,25 @@ def main():
             label, path = spec.split("=", 1)
             targets.append((label, path))
     else:
+        def _pick(*cands):
+            for c in cands:
+                if os.path.isfile(c):
+                    return c
+            return cands[0]
+
+        org = os.path.join(ROOT, "oracles")
         targets = [
-            ("ahk-v2.0.33-x64", r"C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe"),
-            ("ahk-v2.0.33-x86", r"C:\Program Files\AutoHotkey\v2\AutoHotkey32.exe"),
-            ("ahk-v2.1-alpha.40-x64", os.path.join(ROOT, "..", "ahk-v2.1-headless", "temp", "vanilla", "AutoHotkey64.exe")),
+            ("ahk-v2.0.33-x64", _pick(os.path.join(org, "v2", "AutoHotkey64.exe"), r"C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe")),
+            ("ahk-v2.0.33-x86", _pick(os.path.join(org, "v2", "AutoHotkey32.exe"), r"C:\Program Files\AutoHotkey\v2\AutoHotkey32.exe")),
+            ("ahk-v2.1-alpha.40-x64", _pick(os.path.join(org, "v2.1", "AutoHotkey64.exe"), os.path.join(ROOT, "..", "ahk-v2.1-headless", "temp", "vanilla", "AutoHotkey64.exe"))),
             ("ahk-v2.1-alpha.39-x64", os.path.join(ROOT, "..", "refs", "ahk-v2.1-alpha.39", "extracted", "AutoHotkey64.exe")),
-            ("ahk-v2.1-alpha.39-x86", os.path.join(ROOT, "..", "refs", "ahk-v2.1-alpha.39", "extracted", "AutoHotkey32.exe")),
-            ("ahk-v1.1.37.02-x64", os.path.join(ROOT, "..", "refs", "ahk-v1.1.37.02", "AutoHotkeyU64.exe")),
-            ("ahk-v1.1.37.02-x86", os.path.join(ROOT, "..", "refs", "ahk-v1.1.37.02", "AutoHotkeyU32.exe")),
-            ("ahk-h-v1-x64", os.path.join(ROOT, "..", "ahkdll-v1-release", "x64w", "AutoHotkey.exe")),
-            ("ahk-h-v1-x86", os.path.join(ROOT, "..", "ahkdll-v1-release", "Win32w", "AutoHotkey.exe")),
-            ("ahk-h-v2-x64", os.path.join(ROOT, "..", "ahkdll-v2-release", "x64w", "AutoHotkey.exe")),
-            ("ahk-h-v2-x86", os.path.join(ROOT, "..", "ahkdll-v2-release", "Win32w", "AutoHotkey.exe")),
+            ("ahk-v2.1-alpha.39-x86", _pick(os.path.join(org, "v2.1", "AutoHotkey32.exe"), os.path.join(ROOT, "..", "refs", "ahk-v2.1-alpha.39", "extracted", "AutoHotkey32.exe"))),
+            ("ahk-v1.1.37.02-x64", _pick(os.path.join(org, "v1", "AutoHotkeyU64.exe"), os.path.join(ROOT, "..", "refs", "ahk-v1.1.37.02", "AutoHotkeyU64.exe"))),
+            ("ahk-v1.1.37.02-x86", _pick(os.path.join(org, "v1", "AutoHotkeyU32.exe"), os.path.join(ROOT, "..", "refs", "ahk-v1.1.37.02", "AutoHotkeyU32.exe"))),
+            ("ahk-h-v1-x64", _pick(os.path.join(org, "h-v1", "x64w", "AutoHotkey.exe"), os.path.join(ROOT, "..", "ahkdll-v1-release", "x64w", "AutoHotkey.exe"))),
+            ("ahk-h-v1-x86", _pick(os.path.join(org, "h-v1", "Win32w", "AutoHotkey.exe"), os.path.join(ROOT, "..", "ahkdll-v1-release", "Win32w", "AutoHotkey.exe"))),
+            ("ahk-h-v2-x64", _pick(os.path.join(org, "h-v2", "x64w", "AutoHotkey.exe"), os.path.join(ROOT, "..", "ahkdll-v2-release", "x64w", "AutoHotkey.exe"))),
+            ("ahk-h-v2-x86", _pick(os.path.join(org, "h-v2", "Win32w", "AutoHotkey.exe"), os.path.join(ROOT, "..", "ahkdll-v2-release", "Win32w", "AutoHotkey.exe"))),
         ]
 
     for label, path in targets:

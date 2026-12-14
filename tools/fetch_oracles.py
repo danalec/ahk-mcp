@@ -127,6 +127,19 @@ def to_config_path(path):
     return os.path.normpath(ap)
 
 
+def from_config_path(path):
+    """Translates a Windows path stored in config (<DRIVE>:\\...) to a local host path on WSL/Linux."""
+    if not path:
+        return ""
+    if os.name != "nt":
+        m = re.match(r"^([a-zA-Z]):[\\/](.*)$", path.strip())
+        if m:
+            drv = m.group(1).lower()
+            rest = m.group(2).replace("\\", "/")
+            return f"/mnt/{drv}/{rest}"
+    return os.path.normpath(path)
+
+
 def inspect_pe(path):
     """Parses PE machine/bits, VS_FIXEDFILEINFO file version, and SHA-256 without external deps."""
     if not path or not os.path.isfile(path):
@@ -251,9 +264,6 @@ def _http_download(url, dest_file, timeout=120, retries=3):
         "User-Agent": "ahk-mcp-fetch-oracles/1.0",
         "Connection": "close",
     }
-    tok = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
-    if tok.strip():
-        headers["Authorization"] = f"Bearer {tok.strip()}"
     last_err = None
     for attempt in range(retries):
         req = urllib.request.Request(url, headers=headers)
@@ -386,8 +396,11 @@ def resolve_release_source(family, profiles, api_base="https://api.github.com",
     raise RuntimeError(f"Could not resolve GitHub release zip for family '{family}' in {repo}")
 
 
+MAX_ZIP_UNCOMPRESSED_BYTES = 512 * 1024 * 1024
+
+
 def safe_extract_zip(zip_path, dest_dir, strip_single_root=False):
-    """Safely extracts `zip_path` into `dest_dir` with Zip-Slip path traversal guards."""
+    """Safely extracts `zip_path` into `dest_dir` with Zip-Slip and zip-bomb guards."""
     dest_real = os.path.realpath(dest_dir)
     os.makedirs(dest_real, exist_ok=True)
 
@@ -395,6 +408,7 @@ def safe_extract_zip(zip_path, dest_dir, strip_single_root=False):
         infos = zf.infolist()
         top_segments = set()
         norm_members = []
+        declared_total = 0
         for info in infos:
             raw_name = info.filename
             if not raw_name:
@@ -407,6 +421,9 @@ def safe_extract_zip(zip_path, dest_dir, strip_single_root=False):
                 continue
             if any(p == ".." for p in parts):
                 raise ValueError(f"zip-slip path traversal detected: {raw_name}")
+            declared_total += max(0, int(info.file_size))
+            if declared_total > MAX_ZIP_UNCOMPRESSED_BYTES:
+                raise ValueError(f"zip archive exceeds {MAX_ZIP_UNCOMPRESSED_BYTES} byte uncompressed limit")
             top_segments.add(parts[0])
             norm_members.append((info, parts))
 
@@ -418,6 +435,7 @@ def safe_extract_zip(zip_path, dest_dir, strip_single_root=False):
                 strip_prefix = only_top
 
         extracted = []
+        actual_total = 0
         for info, parts in norm_members:
             rel_parts = parts[1:] if (strip_prefix and parts[0] == strip_prefix) else parts
             if not rel_parts:
@@ -431,7 +449,14 @@ def safe_extract_zip(zip_path, dest_dir, strip_single_root=False):
             else:
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with zf.open(info, "r") as src, open(target, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
+                    while True:
+                        buf = src.read(65536)
+                        if not buf:
+                            break
+                        actual_total += len(buf)
+                        if actual_total > MAX_ZIP_UNCOMPRESSED_BYTES:
+                            raise ValueError(f"zip archive stream exceeds {MAX_ZIP_UNCOMPRESSED_BYTES} byte limit")
+                        dst.write(buf)
                 extracted.append(os.path.relpath(target, dest_real))
         return extracted
 
@@ -492,7 +517,11 @@ def download_family(family, oracles_dir, profiles, api_base="https://api.github.
     # Short-circuit if already installed at exact same tag/commit and all binaries valid (unless --force)
     manifest = load_manifest(oracles_dir)
     prev = manifest.get("families", {}).get(family)
-    if not force and prev and prev.get("tag") == rel["tag"] and prev.get("commit", "") == rel.get("commit", ""):
+    commit_ok = (
+        (rel.get("mode") != "branch" and not rel.get("commit"))
+        or (bool(rel.get("commit")) and prev and prev.get("commit", "") == rel.get("commit", ""))
+    )
+    if not force and prev and prev.get("tag") == rel["tag"] and commit_ok:
         all_ok = True
         cached_results = {}
         for oname, (rel_exe, exp_bits) in meta["binaries"].items():
@@ -502,6 +531,9 @@ def download_family(family, oracles_dir, profiles, api_base="https://api.github.
                 all_ok = False
                 break
             t1 = match_tier1_profile(pe, profiles, oname)
+            if pin_profiles and not t1:
+                all_ok = False
+                break
             cached_results[oname] = {
                 "path": pe["path"],
                 "config_path": pe["config_path"],
@@ -518,7 +550,7 @@ def download_family(family, oracles_dir, profiles, api_base="https://api.github.
     os.makedirs(oracles_dir, exist_ok=True)
     work = tempfile.mkdtemp(prefix=f".dl-{family}-", dir=oracles_dir)
     try:
-        zip_path = os.path.join(work, rel["asset_name"])
+        zip_path = os.path.join(work, "archive.zip")
         stage_dir = os.path.join(work, "extracted")
         _http_download(rel["download_url"], zip_path)
         safe_extract_zip(zip_path, stage_dir, strip_single_root=rel["strip_single_root"])
@@ -534,6 +566,12 @@ def download_family(family, oracles_dir, profiles, api_base="https://api.github.
                 raise RuntimeError(
                     f"Binary '{rel_exe}' failed {exp_bits}-bit PE validation (got {got_bits})"
                 )
+            if pin_profiles:
+                t1 = match_tier1_profile(pe, profiles, oname)
+                if not t1:
+                    raise RuntimeError(
+                        f"Binary '{rel_exe}' ({oname}) SHA-256 {pe['sha256']} does not match any Tier-1 profile under --pin-profiles"
+                    )
 
         _replace_dir_atomic(stage_dir, target_dir)
 
@@ -728,6 +766,9 @@ def apply_custom_use(specs, profiles, oracles_dir=DEFAULT_ORACLES_DIR, rust_ahk=
             raise ValueError(f"rust_ahk is not a valid PE binary: {rust_ahk}")
         resolved_rust = pe["config_path"]
 
+    if not specs and not rust_ahk:
+        raise ValueError("specify at least one <family|oracle>=<path> mapping or --rust-ahk <path>")
+
     for raw in specs:
         if "=" not in raw:
             raise ValueError(f"invalid --use spec '{raw}': expected <family|oracle>=<path>")
@@ -851,10 +892,10 @@ def run_smoke_check(config_path, hub_exe=HUB_EXE, target_oracles=None):
         return {"ok": False, "error": f"ahk-mcp.exe not found: {hub_exe}"}
 
     proc = subprocess.Popen(
-        [hub_exe, "--config", config_path],
+        [hub_exe, "--config", to_config_path(config_path)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
     )
     rid = 1
 
@@ -955,13 +996,16 @@ def cmd_list(args, profiles):
         for oname, (rel_exe, exp_bits) in meta["binaries"].items():
             org_path = os.path.join(args.dir, fam, rel_exe)
             cfg_entry = cfg_oracles.get(oname, {})
-            cfg_path = cfg_entry.get("path", "") if isinstance(cfg_entry, dict) else ""
+            cfg_path = from_config_path(cfg_entry.get("path", "")) if isinstance(cfg_entry, dict) else ""
             active_path = cfg_path or (org_path if os.path.isfile(org_path) else "")
             pe = inspect_pe(active_path) if active_path else None
             if pe and pe["bits"] == exp_bits:
                 t1 = match_tier1_profile(pe, profiles, oname)
                 tier = f"Tier-1 ({t1['profile']})" if t1 else "Tier-2 (runtime offsets)"
-                src_lbl = "organized" if to_config_path(active_path).lower().startswith(to_config_path(args.dir).lower()) else "custom"
+                norm_active = to_config_path(active_path).lower()
+                norm_dir = to_config_path(args.dir).rstrip("\\/").lower() + "\\"
+                is_org = norm_active.startswith(norm_dir)
+                src_lbl = "organized" if is_org else "custom"
                 print(f"  - {oname:8s}: OK [{src_lbl}, {pe['bits']}-bit, {tier}] -> {to_config_path(active_path)}")
             else:
                 print(f"  - {oname:8s}: missing (organized target: {to_config_path(org_path)})")
@@ -1042,7 +1086,7 @@ def cmd_verify(args, profiles):
         for oname, (rel_exe, exp_bits) in FAMILIES[fam]["binaries"].items():
             org_path = os.path.join(args.dir, fam, rel_exe)
             cfg_entry = cfg_oracles.get(oname, {})
-            path = (cfg_entry.get("path", "") if isinstance(cfg_entry, dict) else "") or (
+            path = (from_config_path(cfg_entry.get("path", "")) if isinstance(cfg_entry, dict) else "") or (
                 org_path if os.path.isfile(org_path) else ""
             )
             if not path:
@@ -1177,7 +1221,7 @@ def build_parser():
     sp_dl.add_argument("--smoke", action="store_true", help="Run live ahk-mcp.exe injection+run smoke test")
 
     sp_use = sub.add_parser("use", parents=[common_sub], help="Point families or individual oracles to custom local directories/.exe paths")
-    sp_use.add_argument("specs", nargs="+", help="Mappings like v2='C:\\Program Files\\AutoHotkey\\v2' or v1='C:\\...\\AutoHotkeyU64.exe'")
+    sp_use.add_argument("specs", nargs="*", default=[], help="Mappings like v2='C:\\Program Files\\AutoHotkey\\v2' or v1='C:\\...\\AutoHotkeyU64.exe'")
     sp_use.add_argument("--rust-ahk", default=None, help="Optional custom Rust ahk.exe path")
     sp_use.add_argument("--verify", action="store_true", help="Verify configured binaries")
     sp_use.add_argument("--smoke", action="store_true", help="Run live ahk-mcp.exe injection+run smoke test")

@@ -14,6 +14,7 @@ class KeyManager {
     Bindings := []
     Conflicts := []
     ReclaimCount := 0
+    _LeaderActive := false
 
     __New(defaultLayer := "default", conflictPolicy := "warn", registerOsHotkeys := true) {
         this.ActiveLayer := defaultLayer
@@ -28,11 +29,24 @@ class KeyManager {
         key := StrLower(Trim(name))
         if (key = "")
             throw ValueError("Layer name cannot be empty")
+        condFn := ""
+        if (key = "global") {
+            if (predicate) {
+                pred := predicate
+                condFn := (*) => pred.Call()
+            }
+        } else if (predicate) {
+            pred := predicate
+            condFn := (*) => (this.ActiveLayer = key && pred.Call())
+        } else {
+            condFn := (*) => (this.ActiveLayer = key)
+        }
         if !this.Layers.Has(key) {
-            this.Layers[key] := Map("name", name, "predicate", predicate)
+            this.Layers[key] := Map("name", name, "predicate", predicate, "condFn", condFn)
             this.LayerOrder.Push(key)
         } else {
             this.Layers[key]["predicate"] := predicate
+            this.Layers[key]["condFn"] := condFn
         }
         return this
     }
@@ -92,7 +106,8 @@ class KeyManager {
 
         norm := KeyManager.NormalizeKey(keySpec)
         effective := norm["spec"]
-        if (forceHook && !norm["hasHookPrefix"] && !norm["passthrough"] && !norm["wildcard"])
+        passthrough := norm["passthrough"]
+        if (forceHook && !norm["hasHookPrefix"] && !passthrough && !norm["wildcard"])
             effective := "$" . effective
 
         detected := this._FindConflicts(norm, lyrKey)
@@ -109,6 +124,12 @@ class KeyManager {
                     if (c["type"] = "duplicate" && c.Has("existingIndex"))
                         this._DisableBindingAt(c["existingIndex"])
                 }
+            } else if (policy = "passthrough" && !passthrough) {
+                passthrough := true
+                if (SubStr(effective, 1, 1) = "$")
+                    effective := "$~" . SubStr(effective, 2)
+                else
+                    effective := "~" . effective
             }
         }
 
@@ -122,10 +143,11 @@ class KeyManager {
             "callback", callback,
             "description", desc,
             "enabled", true,
-            "passthrough", norm["passthrough"],
+            "registered", false,
+            "passthrough", passthrough,
             "wildcard", norm["wildcard"],
             "isUp", norm["isUp"],
-            "usesHook", forceHook || norm["hasHookPrefix"] || norm["passthrough"] || norm["wildcard"] || (lyrKey != "global"),
+            "usesHook", forceHook || norm["hasHookPrefix"] || passthrough || norm["wildcard"] || (lyrKey != "global"),
             "suspendExempt", suspendExempt
         )
         this.Bindings.Push(entry)
@@ -289,7 +311,7 @@ class KeyManager {
         hasHookPrefix := false
         passthrough := false
         wildcard := false
-        mods := ""
+        modSet := Map()
 
         while (StrLen(s) > 1) {
             c := SubStr(s, 1, 1)
@@ -303,13 +325,13 @@ class KeyManager {
                 wildcard := true
                 s := SubStr(s, 2)
             } else if (c = "^" || c = "!" || c = "+" || c = "#") {
-                if !InStr(mods, c)
-                    mods .= c
+                modSet[c] := true
                 s := SubStr(s, 2)
             } else if ((c = "<" || c = ">") && StrLen(s) > 2) {
                 pair := SubStr(s, 1, 2)
-                if (SubStr(pair, 2, 1) = "^" || SubStr(pair, 2, 1) = "!" || SubStr(pair, 2, 1) = "+" || SubStr(pair, 2, 1) = "#") {
-                    mods .= pair
+                p2 := SubStr(pair, 2, 1)
+                if (p2 = "^" || p2 = "!" || p2 = "+" || p2 = "#") {
+                    modSet[pair] := true
                     s := SubStr(s, 3)
                 } else {
                     break
@@ -319,19 +341,41 @@ class KeyManager {
             }
         }
 
-        ; Support "Ctrl+Alt+K" friendly strings too
+        ; Support "Ctrl+Alt+K" and "Ctrl++" friendly strings too
         if (InStr(s, "+") && StrLen(s) > 1) {
-            parts := StrSplit(s, "+")
+            parts := []
+            if (RegExMatch(s, "^(.+)\+\+$", &m)) {
+                parts := StrSplit(m[1], "+")
+                parts.Push("+")
+            } else {
+                parts := StrSplit(s, "+")
+            }
             loop parts.Length - 1 {
                 w := StrLower(Trim(parts[A_Index]))
                 if (w = "ctrl" || w = "control")
-                    mods .= "^"
+                    modSet["^"] := true
+                else if (w = "lctrl" || w = "lcontrol")
+                    modSet["<^"] := true
+                else if (w = "rctrl" || w = "rcontrol")
+                    modSet[">^"] := true
                 else if (w = "alt")
-                    mods .= "!"
+                    modSet["!"] := true
+                else if (w = "lalt")
+                    modSet["<!"] := true
+                else if (w = "ralt")
+                    modSet[">!"] := true
                 else if (w = "shift")
-                    mods .= "+"
-                else if (w = "win" || w = "lwin")
-                    mods .= "#"
+                    modSet["+"] := true
+                else if (w = "lshift")
+                    modSet["<+"] := true
+                else if (w = "rshift")
+                    modSet[">+"] := true
+                else if (w = "win")
+                    modSet["#"] := true
+                else if (w = "lwin")
+                    modSet["<#"] := true
+                else if (w = "rwin")
+                    modSet[">#"] := true
             }
             s := Trim(parts[parts.Length])
         }
@@ -344,7 +388,7 @@ class KeyManager {
 
         canonMods := ""
         for _, sym in ["^", "<^", ">^", "!", "<!", ">!", "+", "<+", ">+", "#", "<#", ">#"] {
-            if InStr(mods, sym)
+            if modSet.Has(sym)
                 canonMods .= sym
         }
 
@@ -371,12 +415,37 @@ class KeyManager {
         return out
     }
 
+    static _HasAllModifierTokens(subMods, supMods) {
+        if (subMods = "")
+            return true
+        i := 1
+        len := StrLen(subMods)
+        while (i <= len) {
+            ch := SubStr(subMods, i, 1)
+            tok := ch
+            if ((ch = "<" || ch = ">") && i < len) {
+                tok := SubStr(subMods, i, 2)
+                i += 2
+            } else {
+                i += 1
+            }
+            if InStr(supMods, tok)
+                continue
+            ; Sided modifier <^ matches neutral ^ in a wildcard superset? Only if superset covers it.
+            if (StrLen(tok) = 2 && InStr(supMods, SubStr(tok, 2, 1)))
+                continue
+            return false
+        }
+        return true
+    }
+
     _FindConflicts(norm, lyrKey) {
         found := []
         for idx, existing in this.Bindings {
             if !existing["enabled"]
                 continue
             sameLayer := (existing["layer"] = lyrKey)
+            globalCross := (!sameLayer && (existing["layer"] = "global" || lyrKey = "global"))
             if (sameLayer && existing["normalized"] = norm["normalized"] && !norm["passthrough"] && !existing["passthrough"]) {
                 found.Push(Map(
                     "type", "duplicate",
@@ -385,15 +454,19 @@ class KeyManager {
                     "existingIndex", idx,
                     "detail", "Duplicate hotkey '" . norm["normalized"] . "' already bound in layer '" . lyrKey . "'"
                 ))
-            } else if (sameLayer && existing["baseKey"] = norm["baseKey"] && (existing["wildcard"] != norm["wildcard"]) && !existing["isUp"] && !norm["isUp"]) {
-                found.Push(Map(
-                    "type", "wildcard_shadow",
-                    "combo", norm["normalized"],
-                    "layer", lyrKey,
-                    "existingIndex", idx,
-                    "detail", "Wildcard '*' hotkey shadows modified hotkey on '" . norm["baseKey"] . "' in layer '" . lyrKey . "'"
-                ))
-            } else if (!sameLayer && (existing["layer"] = "global" || lyrKey = "global") && existing["normalized"] = norm["normalized"] && !norm["passthrough"] && !existing["passthrough"]) {
+            } else if ((sameLayer || globalCross) && existing["baseKey"] = norm["baseKey"] && (existing["wildcard"] != norm["wildcard"]) && !existing["isUp"] && !norm["isUp"]) {
+                wcMods := existing["wildcard"] ? existing["modifiers"] : norm["modifiers"]
+                spMods := existing["wildcard"] ? norm["modifiers"] : existing["modifiers"]
+                if KeyManager._HasAllModifierTokens(wcMods, spMods) {
+                    found.Push(Map(
+                        "type", "wildcard_shadow",
+                        "combo", norm["normalized"],
+                        "layer", lyrKey,
+                        "existingIndex", idx,
+                        "detail", "Wildcard '*' hotkey shadows modified hotkey on '" . norm["baseKey"] . "' in layer '" . lyrKey . "'"
+                    ))
+                }
+            } else if (globalCross && existing["normalized"] = norm["normalized"] && !norm["passthrough"] && !existing["passthrough"]) {
                 found.Push(Map(
                     "type", "global_overlap",
                     "combo", norm["normalized"],
@@ -431,31 +504,55 @@ class KeyManager {
     }
 
     _LayerCondFn(lyrKey) {
-        meta := this.Layers.Has(lyrKey) ? this.Layers[lyrKey] : ""
-        pred := (meta is Map) ? meta["predicate"] : ""
-        if (lyrKey = "global") {
-            return pred ? (*) => pred.Call() : (*) => true
+        if this.Layers.Has(lyrKey) {
+            meta := this.Layers[lyrKey]
+            if (meta is Map && meta.Has("condFn"))
+                return meta["condFn"]
         }
-        return pred
-            ? (*) => (this.ActiveLayer = lyrKey && pred.Call())
-            : (*) => (this.ActiveLayer = lyrKey)
+        if (lyrKey = "global")
+            return ""
+        return (*) => (this.ActiveLayer = lyrKey)
     }
 
     _ApplyOsBinding(entry, turnOn) {
         cond := this._LayerCondFn(entry["layer"])
-        HotIf(cond)
+        if (cond)
+            HotIf(cond)
+        else
+            HotIf()
         try {
-            if (turnOn && this.HookEnabled || (!entry["usesHook"] && turnOn)) {
+            if (turnOn && (this.HookEnabled || !entry["usesHook"])) {
                 opt := entry["suspendExempt"] ? "On S" : "On"
                 try {
                     Hotkey(entry["effective"], entry["callback"], opt)
-                } catch {
-                    Hotkey(entry["effective"], entry["callback"], "On")
+                    entry["registered"] := true
+                } catch as err {
+                    if (entry["suspendExempt"]) {
+                        Hotkey(entry["effective"], entry["callback"], "On")
+                        entry["registered"] := true
+                    } else {
+                        this.Conflicts.Push(Map(
+                            "type", "hotkey_error",
+                            "combo", entry["normalized"],
+                            "layer", entry["layer"],
+                            "detail", err.Message
+                        ))
+                    }
                 }
-            } else {
+            } else if (entry.Has("registered") && entry["registered"]) {
                 try {
                     Hotkey(entry["effective"], "Off")
-                } catch {
+                    entry["registered"] := false
+                } catch as err {
+                    if !InStr(err.Message, "Nonexistent")
+                        this.Conflicts.Push(Map(
+                            "type", "hotkey_error",
+                            "combo", entry["normalized"],
+                            "layer", entry["layer"],
+                            "detail", err.Message
+                        ))
+                    else
+                        entry["registered"] := false
                 }
             }
         } finally {
@@ -469,11 +566,20 @@ class KeyManager {
     }
 
     _RunLeader(chordMap, timeoutMs) {
-        ih := InputHook("L1 T" . (timeoutMs / 1000.0))
-        ih.Start()
-        ih.Wait()
-        k := ih.Input
-        ih.Stop()
+        if (this._LeaderActive)
+            return
+        this._LeaderActive := true
+        ih := InputHook("L1 T" . (timeoutMs / 1000.0), "{Escape}")
+        try {
+            ih.Start()
+            ih.Wait()
+            if (ih.EndReason = "EndKey" && ih.EndKey = "Escape")
+                return
+            k := ih.Input
+        } finally {
+            ih.Stop()
+            this._LeaderActive := false
+        }
         if (k = "")
             return
         if (chordMap.Has(k))

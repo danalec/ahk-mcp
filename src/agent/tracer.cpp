@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <unordered_map>
 
@@ -83,11 +84,16 @@ std::unordered_map<uint32_t, std::vector<BreakpointRule>> g_rules_by_line;
 std::atomic<bool> g_has_any_rules{false};
 std::atomic<uint64_t> g_rule_line_mask{0};
 
-// Safepoint synchronization for Phase 4
+// Safepoint synchronization for Phase 4 (FIFO queue, lock-free fast-path empty check)
+struct QueuedSafepoint {
+    SafepointFn fn = nullptr;
+    void *ctx = nullptr;
+    HANDLE done_ev = nullptr;
+};
+std::mutex g_sp_mu;
+std::deque<QueuedSafepoint> g_sp_queue;
 std::atomic<bool> g_safepoint_req{false};
 std::atomic<bool> g_safepoint_bypass{false};
-SafepointFn g_safepoint_fn = nullptr;
-void *g_safepoint_ctx = nullptr;
 HANDLE g_safepoint_done_ev = nullptr;
 
 inline uint64_t QpcNow()
@@ -700,8 +706,8 @@ bool CheckHitCondition(const std::string &hc, int64_t hv, uint64_t actual)
 
 void PushLineEventFast(uint64_t now, uint32_t file_idx, uint32_t line_num, uint16_t depth)
 {
-    g_ring_writers.fetch_add(1, std::memory_order_acq_rel);
-    if (!g_ring_reconfiguring.load(std::memory_order_acquire) && g_ring_data)
+    g_ring_writers.fetch_add(1, std::memory_order_seq_cst);
+    if (!g_ring_reconfiguring.load(std::memory_order_seq_cst) && g_ring_data)
     {
         uint64_t seq = g_seq.fetch_add(1, std::memory_order_relaxed) + 1;
         TraceEvent &slot = g_ring_data[(size_t)(seq - 1) & g_ring_mask];
@@ -714,18 +720,18 @@ void PushLineEventFast(uint64_t now, uint32_t file_idx, uint32_t line_num, uint1
         std::atomic_thread_fence(std::memory_order_release);
         slot.seq = seq;
     }
-    g_ring_writers.fetch_sub(1, std::memory_order_release);
+    g_ring_writers.fetch_sub(1, std::memory_order_seq_cst);
 }
 
 void PushRingEvent(EventKind kind, uint32_t file_idx, uint32_t line_num,
                    uint16_t depth, uint32_t aux, const std::string &log_text)
 {
     uint64_t now = QpcNow();
-    uint64_t seq = g_seq.fetch_add(1, std::memory_order_relaxed) + 1;
-
     std::lock_guard<std::mutex> lock(g_ring_mu);
-    if (g_ring_data)
+    g_ring_writers.fetch_add(1, std::memory_order_seq_cst);
+    if (!g_ring_reconfiguring.load(std::memory_order_seq_cst) && g_ring_data)
     {
+        uint64_t seq = g_seq.fetch_add(1, std::memory_order_relaxed) + 1;
         TraceEvent &slot = g_ring_data[(size_t)(seq - 1) & g_ring_mask];
         slot.qpc_tick = now;
         slot.file_index = file_idx;
@@ -746,6 +752,7 @@ void PushRingEvent(EventKind kind, uint32_t file_idx, uint32_t line_num,
         std::atomic_thread_fence(std::memory_order_release);
         slot.seq = seq;
     }
+    g_ring_writers.fetch_sub(1, std::memory_order_seq_cst);
 }
 
 int HandlePreExecLine(BYTE *aLine, bool call_orig, void *arg0, void *arg1)
@@ -777,6 +784,7 @@ int HandlePreExecLine(BYTE *aLine, bool call_orig, void *arg0, void *arg1)
         LineProf *lp = nullptr;
         if (file_idx == 0 && line_num < kFastProfLines && !g_fast_prof.empty())
         {
+            std::lock_guard<std::mutex> lock(g_prof_mu);
             lp = &g_fast_prof[line_num];
             lp->hits++;
             if (g_last_prof_ptr && now >= g_last_qpc)
@@ -1074,11 +1082,11 @@ void EmitWin32CallDetail(const std::string &api, const std::string &args,
         summary += " [gle=" + std::to_string((unsigned long)gle) + "]";
 
     uint64_t now = QpcNow();
-    uint64_t seq = g_seq.fetch_add(1, std::memory_order_relaxed) + 1;
-
     std::lock_guard<std::mutex> lock(g_ring_mu);
-    if (g_ring_data)
+    g_ring_writers.fetch_add(1, std::memory_order_seq_cst);
+    if (!g_ring_reconfiguring.load(std::memory_order_seq_cst) && g_ring_data)
     {
+        uint64_t seq = g_seq.fetch_add(1, std::memory_order_relaxed) + 1;
         TraceEvent &slot = g_ring_data[(size_t)(seq - 1) & g_ring_mask];
         slot.qpc_tick = now;
         slot.file_index = fi;
@@ -1095,6 +1103,7 @@ void EmitWin32CallDetail(const std::string &api, const std::string &args,
         std::atomic_thread_fence(std::memory_order_release);
         slot.seq = seq;
     }
+    g_ring_writers.fetch_sub(1, std::memory_order_seq_cst);
 }
 
 struct Win32ReentrancyGuard {
@@ -1748,13 +1757,38 @@ void UninstallWin32Hooks()
         }
     }
     g_win32_backups.clear();
+    g_orig_CreateFileW = nullptr;
+    g_orig_DeleteFileW = nullptr;
+    g_orig_LoadLibraryW = nullptr;
+    g_orig_LoadLibraryExW = nullptr;
+    g_orig_GetProcAddress = nullptr;
+    g_orig_CreateProcessW = nullptr;
+    g_orig_GetEnvironmentVariableW = nullptr;
+    g_orig_SetEnvironmentVariableW = nullptr;
+    g_orig_FindWindowW = nullptr;
+    g_orig_SendMessageW = nullptr;
+    g_orig_PostMessageW = nullptr;
+    g_orig_SendMessageTimeoutW = nullptr;
+    g_orig_CreateWindowExW = nullptr;
+    g_orig_ShowWindow = nullptr;
+    g_orig_SetTimer = nullptr;
+    g_orig_KillTimer = nullptr;
+    g_orig_RegisterHotKey = nullptr;
+    g_orig_SetWindowsHookExW = nullptr;
+    g_orig_SendInput = nullptr;
+    g_orig_RegOpenKeyExW = nullptr;
+    g_orig_RegQueryValueExW = nullptr;
+    g_orig_RegSetValueExW = nullptr;
+    g_orig_ShellExecuteExW = nullptr;
+    g_orig_CLSIDFromProgID = nullptr;
+    g_orig_CoCreateInstance = nullptr;
     g_win32_hooks_installed = false;
 }
 
 void ReconfigureRingLocked(uint32_t cap, bool clear_logs)
 {
-    g_ring_reconfiguring.store(true, std::memory_order_release);
-    while (g_ring_writers.load(std::memory_order_acquire) > 0)
+    g_ring_reconfiguring.store(true, std::memory_order_seq_cst);
+    while (g_ring_writers.load(std::memory_order_seq_cst) > 0)
         YieldProcessor();
     g_ring.assign(cap, TraceEvent{});
     g_ring_data = g_ring.data();
@@ -1765,7 +1799,7 @@ void ReconfigureRingLocked(uint32_t cap, bool clear_logs)
         g_win32_details.clear();
     }
     g_seq.store(0, std::memory_order_release);
-    g_ring_reconfiguring.store(false, std::memory_order_release);
+    g_ring_reconfiguring.store(false, std::memory_order_seq_cst);
 }
 
 void RebuildRuleMaskLocked()
@@ -1855,16 +1889,30 @@ void Shutdown()
     g_initialized.store(false);
     {
         std::lock_guard<std::mutex> lock(g_ring_mu);
-        g_ring_reconfiguring.store(true, std::memory_order_release);
-        while (g_ring_writers.load(std::memory_order_acquire) > 0)
+        g_ring_reconfiguring.store(true, std::memory_order_seq_cst);
+        while (g_ring_writers.load(std::memory_order_seq_cst) > 0)
             YieldProcessor();
         g_ring_data = nullptr;
-        g_ring_reconfiguring.store(false, std::memory_order_release);
+        g_ring_reconfiguring.store(false, std::memory_order_seq_cst);
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_sp_mu);
+        g_sp_queue.clear();
+        g_safepoint_req.store(false, std::memory_order_release);
     }
     if (g_safepoint_done_ev)
     {
         CloseHandle(g_safepoint_done_ev);
         g_safepoint_done_ev = nullptr;
+    }
+    DWORD tls_idx = g_probe_tls_idx;
+    if (tls_idx != TLS_OUT_OF_INDEXES)
+    {
+        if (InterlockedCompareExchange((volatile LONG *)&g_probe_tls_idx,
+                                       (LONG)TLS_OUT_OF_INDEXES, (LONG)tls_idx) == (LONG)tls_idx)
+        {
+            TlsFree(tls_idx);
+        }
     }
 }
 
@@ -1968,22 +2016,43 @@ void RecordExternalEvent(EventKind kind, uint32_t file_index, uint32_t line_numb
 
 void QueueAsyncSafepoint(SafepointFn fn, void *ctx)
 {
-    g_safepoint_fn = fn;
-    g_safepoint_ctx = ctx;
+    if (!fn)
+        return;
+    std::lock_guard<std::mutex> lock(g_sp_mu);
+    g_sp_queue.push_back(QueuedSafepoint{fn, ctx, nullptr});
     g_safepoint_req.store(true, std::memory_order_release);
 }
 
 bool PollAndRunSafepoint()
 {
-    if (!g_safepoint_req.exchange(false, std::memory_order_acq_rel))
+    if (!g_safepoint_req.load(std::memory_order_acquire))
         return false;
-    SafepointFn fn = g_safepoint_fn;
-    void *ctx = g_safepoint_ctx;
-    if (fn)
-        fn(ctx);
-    if (g_safepoint_done_ev)
-        SetEvent(g_safepoint_done_ev);
-    return true;
+    bool ran_any = false;
+    for (;;)
+    {
+        QueuedSafepoint item;
+        {
+            std::lock_guard<std::mutex> lock(g_sp_mu);
+            if (g_sp_queue.empty())
+            {
+                g_safepoint_req.store(false, std::memory_order_release);
+                break;
+            }
+            item = g_sp_queue.front();
+            g_sp_queue.pop_front();
+            if (g_sp_queue.empty())
+                g_safepoint_req.store(false, std::memory_order_release);
+        }
+        ran_any = true;
+        if (item.fn)
+            item.fn(item.ctx);
+        if (item.done_ev)
+        {
+            SetEvent(item.done_ev);
+            CloseHandle(item.done_ev);
+        }
+    }
+    return ran_any;
 }
 
 void SetSafepointBypass(bool enable)
@@ -1993,17 +2062,25 @@ void SetSafepointBypass(bool enable)
 
 bool RequestSafepoint(SafepointFn fn, void *ctx, DWORD timeout_ms)
 {
-    if (!g_safepoint_done_ev)
+    if (!fn)
         return false;
-    ResetEvent(g_safepoint_done_ev);
-    g_safepoint_fn = fn;
-    g_safepoint_ctx = ctx;
-    g_safepoint_req.store(true, std::memory_order_release);
-    DWORD w = WaitForSingleObject(g_safepoint_done_ev, timeout_ms);
-    if (w == WAIT_OBJECT_0)
-        return true;
-    g_safepoint_req.store(false, std::memory_order_release);
-    return false;
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ev)
+        return false;
+    HANDLE dup_ev = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), ev, GetCurrentProcess(), &dup_ev, 0, FALSE, DUPLICATE_SAME_ACCESS))
+    {
+        CloseHandle(ev);
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_sp_mu);
+        g_sp_queue.push_back(QueuedSafepoint{fn, ctx, dup_ev});
+        g_safepoint_req.store(true, std::memory_order_release);
+    }
+    DWORD w = WaitForSingleObject(ev, timeout_ms);
+    CloseHandle(ev);
+    return w == WAIT_OBJECT_0;
 }
 
 void SetWin32CategoriesMask(uint32_t mask)
@@ -2126,9 +2203,14 @@ json::Value ReadTraceJson(uint64_t since_seq, size_t max_events,
             {
                 for (uint64_t s = total_seq; ; --s)
                 {
-                    const TraceEvent ev = g_ring[(size_t)(s - 1) & g_ring_mask];
+                    const size_t idx = (size_t)(s - 1) & g_ring_mask;
+                    const volatile uint64_t *seq_ptr = &g_ring[idx].seq;
+                    uint64_t s1 = *seq_ptr;
                     std::atomic_thread_fence(std::memory_order_acquire);
-                    if (ev.seq == s &&
+                    const TraceEvent ev = g_ring[idx];
+                    std::atomic_thread_fence(std::memory_order_acquire);
+                    uint64_t s2 = *seq_ptr;
+                    if (s1 == s && s2 == s &&
                         (kind_filter <= 0 || ev.kind == (uint16_t)kind_filter) &&
                         (f_low.empty() || ev.file_index >= files.size() ||
                          enc::ToLowerAscii(files[ev.file_index]).find(f_low) != std::string::npos))
@@ -2146,9 +2228,14 @@ json::Value ReadTraceJson(uint64_t since_seq, size_t max_events,
             {
                 for (uint64_t s = start_seq; s <= total_seq; ++s)
                 {
-                    const TraceEvent ev = g_ring[(size_t)(s - 1) & g_ring_mask];
+                    const size_t idx = (size_t)(s - 1) & g_ring_mask;
+                    const volatile uint64_t *seq_ptr = &g_ring[idx].seq;
+                    uint64_t s1 = *seq_ptr;
                     std::atomic_thread_fence(std::memory_order_acquire);
-                    if (ev.seq != s)
+                    const TraceEvent ev = g_ring[idx];
+                    std::atomic_thread_fence(std::memory_order_acquire);
+                    uint64_t s2 = *seq_ptr;
+                    if (s1 != s || s2 != s)
                         continue;
                     collected.push_back(ev);
                 }

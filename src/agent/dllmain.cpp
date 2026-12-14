@@ -196,8 +196,16 @@ BOOL CALLBACK FallbackDeskProc(HWND hwnd, LPARAM lp)
     if (!local.go_on)
         return TRUE;
     bool is_interp = iat_shield::LooksLikeInterpreterMessage(local.message);
-    if (!is_interp && !g_cfg.suppress_all_dialogs)
+    if (!is_interp && !iat_shield::GetSuppressAll())
         return TRUE;
+
+    static ULONGLONG last_tick = 0;
+    static HWND last_hwnd = nullptr;
+    ULONGLONG now = GetTickCount64();
+    if (hwnd == last_hwnd && (now - last_tick) < 250)
+        return TRUE;
+    last_hwnd = hwnd;
+    last_tick = now;
 
     iat_shield::DialogEvent ev;
     ev.title = local.title;
@@ -215,7 +223,7 @@ DWORD WINAPI WatchThreadProc(LPVOID)
     DWORD pid = GetCurrentProcessId();
     while (!InterlockedCompareExchange(&g_stopping, 0, 0))
     {
-        if (g_cfg.suppress_all_dialogs)
+        if (iat_shield::GetSuppressAll())
         {
             FallbackScan scan;
             scan.pid = pid;
@@ -326,6 +334,7 @@ json::Value HandleCommand(const json::Value &req)
         bool clear = req.find("clear") ? req.find("clear")->AsBool(false) : false;
         uint32_t cap = req.find("capacity") ? (uint32_t)req.find("capacity")->AsInt64(0) : 0;
         tracer::Control(enabled, clear, cap);
+        g_cfg.trace_enabled = enabled ? 1u : 0u;
         if (const json::Value *tc = req.find("traceCalls"))
             tracer::SetTraceCalls(tc->AsBool(false));
         if (const json::Value *wc = req.find("win32Categories"))
@@ -607,6 +616,11 @@ DWORD WINAPI IpcThreadProc(LPVOID)
                 CloseHandle(g_watch_thread);
                 g_watch_thread = nullptr;
             }
+            if (g_cancel_ev)
+            {
+                CloseHandle(g_cancel_ev);
+                g_cancel_ev = nullptr;
+            }
             {
                 std::lock_guard<std::mutex> lock(g_pipe_mu);
                 if (g_pipe != INVALID_HANDLE_VALUE)
@@ -726,6 +740,11 @@ __declspec(dllexport) void __stdcall Stop()
         WaitForSingleObject(g_ipc_thread, 2000);
         CloseHandle(g_ipc_thread);
         g_ipc_thread = nullptr;
+    }
+    if (g_cancel_ev)
+    {
+        CloseHandle(g_cancel_ev);
+        g_cancel_ev = nullptr;
     }
     if (g_watch_thread)
     {

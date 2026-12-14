@@ -20,6 +20,29 @@ PVOID g_veh_handle = nullptr;
 CrashCallback g_crash_cb = nullptr;
 void *g_crash_ctx = nullptr;
 volatile LONG g_in_fatal = 0;
+thread_local bool t_in_watchpoint_read = false;
+
+struct CrashSnapshot {
+    DWORD code = 0;
+    DWORD pid = 0;
+    DWORD tid = 0;
+    uintptr_t ex_va = 0;
+    bool has_av = false;
+    ULONG_PTR access_op = 0;
+    ULONG_PTR access_addr = 0;
+    CONTEXT ctx{};
+    void *bt[24]{};
+    USHORT nframes = 0;
+    uint32_t fi = 0;
+    uint32_t ln = 0;
+    uint16_t dp = 0;
+};
+
+CrashSnapshot g_crash_snap{};
+HANDLE g_crash_trigger_ev = nullptr;
+HANDLE g_crash_done_ev = nullptr;
+HANDLE g_crash_thread = nullptr;
+std::atomic<bool> g_crash_stop{false};
 
 struct WatchSlot {
     bool active = false;
@@ -170,7 +193,9 @@ bool HandleSingleStep(PEXCEPTION_POINTERS ep)
         {
             handled = true;
             uint64_t new_val = 0;
+            t_in_watchpoint_read = true;
             ReadWatchValue(g_slots[slot].address, g_slots[slot].size, new_val);
+            t_in_watchpoint_read = false;
             uint64_t old_val = g_slots[slot].last_val;
             g_slots[slot].last_val = new_val;
 
@@ -207,12 +232,71 @@ bool HandleSingleStep(PEXCEPTION_POINTERS ep)
     return false;
 }
 
+DWORD WINAPI CrashReporterThread(LPVOID)
+{
+    for (;;)
+    {
+        if (!g_crash_trigger_ev)
+            break;
+        WaitForSingleObject(g_crash_trigger_ev, INFINITE);
+        if (g_crash_stop.load(std::memory_order_acquire))
+            break;
+
+        const CrashSnapshot &s = g_crash_snap;
+        json::Value rep = json::Value::Object();
+        rep.Set("type", json::Value::String("event"));
+        rep.Set("event", json::Value::String("crash"));
+        rep.Set("code", json::Value::String(FormatHex32(s.code)));
+        rep.Set("name", json::Value::String(FaultName(s.code)));
+        rep.Set("pid", json::Value::Int((int64_t)s.pid));
+        rep.Set("tid", json::Value::Int((int64_t)s.tid));
+        rep.Set("imageBase", json::Value::String(FormatHex64((uint64_t)(uintptr_t)g_layout.module_base)));
+        rep.Set("faultLocation", DescribeModuleAddress(s.ex_va));
+
+        if (s.has_av)
+        {
+            const char *op_str = (s.access_op == 0) ? "read" : (s.access_op == 1) ? "write" : (s.access_op == 8) ? "execute" : "unknown";
+            rep.Set("accessOp", json::Value::String(op_str));
+            rep.Set("accessAddress", json::Value::String(FormatHex64((uint64_t)s.access_addr)));
+        }
+
+        rep.Set("registers", CaptureRegisters(&s.ctx));
+
+        json::Value bt_arr = json::Value::Array();
+        for (USHORT i = 0; i < s.nframes; ++i)
+            bt_arr.Push(DescribeModuleAddress((uintptr_t)s.bt[i]));
+        rep.Set("nativeBacktrace", std::move(bt_arr));
+
+        json::Value ahk = json::Value::Object();
+        ahk.Set("fileIndex", json::Value::Int((int64_t)s.fi));
+        ahk.Set("file", json::Value::String(tracer::GetSourceFilePath(s.fi)));
+        ahk.Set("line", json::Value::Int((int64_t)s.ln));
+        ahk.Set("stackDepth", json::Value::Int((int64_t)s.dp));
+        rep.Set("ahkLocation", std::move(ahk));
+        rep.Set("recentTrace", tracer::GetLastEventsForCrash(64));
+
+        if (g_crash_cb)
+            g_crash_cb(rep, g_crash_ctx);
+        if (g_crash_done_ev)
+            SetEvent(g_crash_done_ev);
+        ResetEvent(g_crash_trigger_ev);
+    }
+    return 0;
+}
+
 LONG CALLBACK VehHandler(PEXCEPTION_POINTERS ep)
 {
     if (!ep || !ep->ExceptionRecord)
         return EXCEPTION_CONTINUE_SEARCH;
 
     DWORD code = ep->ExceptionRecord->ExceptionCode;
+
+    if (code == EXCEPTION_SINGLE_STEP && t_in_watchpoint_read)
+    {
+        if (ep->ContextRecord)
+            ep->ContextRecord->Dr6 &= ~0xFULL;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
 
     if (tracer::IsInsideSafeProbe())
         return EXCEPTION_CONTINUE_SEARCH;
@@ -237,52 +321,31 @@ LONG CALLBACK VehHandler(PEXCEPTION_POINTERS ep)
     if (InterlockedCompareExchange(&g_in_fatal, 1, 0) != 0)
         return EXCEPTION_CONTINUE_SEARCH;
 
-    json::Value rep = json::Value::Object();
-    rep.Set("type", json::Value::String("event"));
-    rep.Set("event", json::Value::String("crash"));
-    rep.Set("code", json::Value::String(FormatHex32(code)));
-    rep.Set("name", json::Value::String(FaultName(code)));
-    rep.Set("pid", json::Value::Int((int64_t)GetCurrentProcessId()));
-    rep.Set("tid", json::Value::Int((int64_t)GetCurrentThreadId()));
-    rep.Set("imageBase", json::Value::String(FormatHex64((uint64_t)(uintptr_t)g_layout.module_base)));
-
-    uintptr_t ex_va = (uintptr_t)ep->ExceptionRecord->ExceptionAddress;
-    rep.Set("faultLocation", DescribeModuleAddress(ex_va));
-
+    g_crash_snap = CrashSnapshot{};
+    g_crash_snap.code = code;
+    g_crash_snap.pid = GetCurrentProcessId();
+    g_crash_snap.tid = GetCurrentThreadId();
+    g_crash_snap.ex_va = (uintptr_t)ep->ExceptionRecord->ExceptionAddress;
     if (code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2)
     {
-        ULONG_PTR op = ep->ExceptionRecord->ExceptionInformation[0];
-        ULONG_PTR target = ep->ExceptionRecord->ExceptionInformation[1];
-        const char *op_str = (op == 0) ? "read" : (op == 1) ? "write" : (op == 8) ? "execute" : "unknown";
-        rep.Set("accessOp", json::Value::String(op_str));
-        rep.Set("accessAddress", json::Value::String(FormatHex64((uint64_t)target)));
+        g_crash_snap.has_av = true;
+        g_crash_snap.access_op = ep->ExceptionRecord->ExceptionInformation[0];
+        g_crash_snap.access_addr = ep->ExceptionRecord->ExceptionInformation[1];
     }
+    if (ep->ContextRecord)
+        g_crash_snap.ctx = *ep->ContextRecord;
+    if (code != EXCEPTION_STACK_OVERFLOW)
+        g_crash_snap.nframes = CaptureStackBackTrace(0, 24, g_crash_snap.bt, nullptr);
+    else
+        g_crash_snap.bt[g_crash_snap.nframes++] = (void *)g_crash_snap.ex_va;
+    tracer::GetCurrentLocation(g_crash_snap.fi, g_crash_snap.ln, g_crash_snap.dp);
 
-    rep.Set("registers", CaptureRegisters(ep->ContextRecord));
-
-    // Native stack walk with module base & RVA (for GhydraMCP correlation)
-    void *bt[24]{};
-    USHORT nframes = CaptureStackBackTrace(0, 24, bt, nullptr);
-    json::Value bt_arr = json::Value::Array();
-    for (USHORT i = 0; i < nframes; ++i)
-        bt_arr.Push(DescribeModuleAddress((uintptr_t)bt[i]));
-    rep.Set("nativeBacktrace", std::move(bt_arr));
-
-    // AHK source location & recent ring-buffer flight recorder events before fault
-    uint32_t fi = 0, ln = 0;
-    uint16_t dp = 0;
-    tracer::GetCurrentLocation(fi, ln, dp);
-    json::Value ahk = json::Value::Object();
-    ahk.Set("fileIndex", json::Value::Int((int64_t)fi));
-    ahk.Set("file", json::Value::String(tracer::GetSourceFilePath(fi)));
-    ahk.Set("line", json::Value::Int((int64_t)ln));
-    ahk.Set("stackDepth", json::Value::Int((int64_t)dp));
-    rep.Set("ahkLocation", std::move(ahk));
-    rep.Set("recentTrace", tracer::GetLastEventsForCrash(64));
-
-    // Emit crash event cleanly over IPC + diagnostic stderr before hard termination
-    if (g_crash_cb)
-        g_crash_cb(rep, g_crash_ctx);
+    if (g_crash_trigger_ev && g_crash_thread)
+    {
+        SetEvent(g_crash_trigger_ev);
+        if (g_crash_done_ev)
+            WaitForSingleObject(g_crash_done_ev, 3000);
+    }
 
     TerminateProcess(GetCurrentProcess(), code);
     return EXCEPTION_CONTINUE_SEARCH;
@@ -369,8 +432,20 @@ uintptr_t ResolveVarAddress(const discovery::TargetLayout &layout, const std::st
                 wchar_t buf[128]{};
                 if (tracer::SafeCopyWide(nm, buf, _countof(buf)) && _wcsicmp(buf, wname.c_str()) == 0)
                 {
+                    // Follow VAR_ALIAS chain (vtype == 0 -> mAliasFor at +0x00)
+                    BYTE *cur_var = v;
+                    for (int hop = 0; hop < 8; ++hop)
+                    {
+                        BYTE vt = 99;
+                        if (!tracer::SafeReadBytes(cur_var + attrib_off + 2, &vt, 1) || vt != 0)
+                            break;
+                        BYTE *next_var = nullptr;
+                        if (!tracer::SafeReadBytes(cur_var, &next_var, sizeof(next_var)) || !next_var || next_var == cur_var)
+                            break;
+                        cur_var = next_var;
+                    }
                     found = true;
-                    return (uintptr_t)v; // Watch Var::mContentsInt64 at +0x00!
+                    return (uintptr_t)cur_var; // Watch Var::mContentsInt64 at +0x00!
                 }
             }
         }
@@ -396,7 +471,7 @@ bool ApplyDebugRegistersToThread(DWORD tid)
             DWORD64 dr7 = 0x400; // bit 10 reserved=1
             for (int slot = 0; slot < 4; ++slot)
             {
-                if (!g_slots[slot].active)
+                if (!g_slots[slot].active || (g_slots[slot].thread_id != 0 && g_slots[slot].thread_id != tid))
                     continue;
                 if (slot == 0) ctx.Dr0 = g_slots[slot].address;
                 else if (slot == 1) ctx.Dr1 = g_slots[slot].address;
@@ -436,6 +511,13 @@ bool Initialize(const discovery::TargetLayout &layout, CrashCallback cb, void *c
     g_layout = layout;
     g_crash_cb = cb;
     g_crash_ctx = ctx;
+    g_crash_stop.store(false, std::memory_order_release);
+    if (!g_crash_trigger_ev)
+        g_crash_trigger_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!g_crash_done_ev)
+        g_crash_done_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!g_crash_thread && g_crash_trigger_ev)
+        g_crash_thread = CreateThread(nullptr, 0, CrashReporterThread, nullptr, 0, nullptr);
     if (!g_veh_handle)
         g_veh_handle = AddVectoredExceptionHandler(1, VehHandler);
     return g_veh_handle != nullptr;
@@ -458,6 +540,25 @@ void Shutdown()
     {
         RemoveVectoredExceptionHandler(g_veh_handle);
         g_veh_handle = nullptr;
+    }
+    g_crash_stop.store(true, std::memory_order_release);
+    if (g_crash_trigger_ev)
+        SetEvent(g_crash_trigger_ev);
+    if (g_crash_thread)
+    {
+        WaitForSingleObject(g_crash_thread, 1500);
+        CloseHandle(g_crash_thread);
+        g_crash_thread = nullptr;
+    }
+    if (g_crash_trigger_ev)
+    {
+        CloseHandle(g_crash_trigger_ev);
+        g_crash_trigger_ev = nullptr;
+    }
+    if (g_crash_done_ev)
+    {
+        CloseHandle(g_crash_done_ev);
+        g_crash_done_ev = nullptr;
     }
     g_crash_cb = nullptr;
     g_crash_ctx = nullptr;
@@ -494,6 +595,12 @@ json::Value SetWatchpoint(const discovery::TargetLayout &layout,
     if (sz == 8) sz = 4;
 #endif
     std::string mode = mode_in.empty() ? "write" : enc::ToLowerAscii(mode_in);
+    if (mode != "exec" && (addr & ((uintptr_t)sz - 1)) != 0)
+    {
+        out.Set("ok", json::Value::Bool(false));
+        out.Set("error", json::Value::String("watchpoint address must be aligned to size"));
+        return out;
+    }
     DWORD tid = PickTargetThreadId();
     if (!tid)
     {

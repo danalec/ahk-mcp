@@ -202,15 +202,18 @@ void RunTier2Scanner(BYTE *base, TargetLayout &out)
     {
         char nm[9]{};
         memcpy(nm, secs[i].Name, 8);
+        if (secs[i].VirtualAddress >= out.image_size)
+            continue;
+        size_t clamped_sz = (std::min<size_t>)(secs[i].Misc.VirtualSize, out.image_size - secs[i].VirtualAddress);
         if (strcmp(nm, ".text") == 0)
         {
             text_begin = base + secs[i].VirtualAddress;
-            text_size = secs[i].Misc.VirtualSize;
+            text_size = clamped_sz;
         }
         else if (strcmp(nm, ".rdata") == 0)
         {
             rdata_begin = base + secs[i].VirtualAddress;
-            rdata_size = secs[i].Misc.VirtualSize;
+            rdata_size = clamped_sz;
         }
     }
     if (!text_begin || !rdata_begin)
@@ -245,7 +248,8 @@ void RunTier2Scanner(BYTE *base, TargetLayout &out)
                     uintptr_t prev_name_ptr = *(const uintptr_t *)(cur - stride);
                     if (prev_name_ptr < (uintptr_t)base || prev_name_ptr >= (uintptr_t)base + out.image_size)
                         break;
-                    if (!IsSimpleAsciiIdent((const char *)prev_name_ptr))
+                    if (!IsReadableRange((const void *)prev_name_ptr, 40) ||
+                        !IsSimpleAsciiIdent((const char *)prev_name_ptr))
                         break;
                     cur -= stride;
                 }
@@ -259,7 +263,7 @@ void RunTier2Scanner(BYTE *base, TargetLayout &out)
                     if (n_ptr < (uintptr_t)base || n_ptr >= (uintptr_t)base + out.image_size)
                         break;
                     const char *cname = (const char *)n_ptr;
-                    if (!IsSimpleAsciiIdent(cname))
+                    if (!IsReadableRange(cname, 40) || !IsSimpleAsciiIdent(cname))
                         break;
                     cand[cname] = (void *)f_ptr;
                 }
@@ -324,7 +328,7 @@ void RunTier2Scanner(BYTE *base, TargetLayout &out)
             std::map<uintptr_t, int> call_counts;
             for (const BYTE *site : *best_locs)
             {
-                for (int k = 8; k < 44; ++k)
+                for (int k = 8; k < 44 && (site + k + 5) <= (text_begin + text_size); ++k)
                 {
                     if (site[k] == 0xE8)
                     {
@@ -394,7 +398,7 @@ void RunTier2Scanner(BYTE *base, TargetLayout &out)
         if (it != out.dbgp_commands.end() && IsReadableRange(it->second, 48))
         {
             const BYTE *p = (const BYTE *)it->second;
-            for (int j = 0; j < 48; ++j)
+            for (int j = 0; j + 6 <= 48; ++j)
             {
                 if (p[j] == 0xB9)
                 {
@@ -448,7 +452,7 @@ void RunTier2Scanner(BYTE *base, TargetLayout &out)
             std::map<uintptr_t, int> call_counts;
             for (const BYTE *site : *best_locs)
             {
-                for (int k = 7; k < 36; ++k)
+                for (int k = 7; k < 36 && (site + k + 5) <= (text_begin + text_size); ++k)
                 {
                     if (site[k] == 0xE8)
                     {
@@ -486,6 +490,26 @@ void RunTier2Scanner(BYTE *base, TargetLayout &out)
                 {
                     out.addr_m_curr_line = (void *)(*(const uintptr_t *)(p + k + 2));
                     break;
+                }
+            }
+        }
+    }
+    if (!out.addr_s_source_file)
+    {
+        auto it = out.dbgp_commands.find("stack_get");
+        if (it != out.dbgp_commands.end() && IsReadableRange(it->second, 512))
+        {
+            const BYTE *p = (const BYTE *)it->second;
+            for (int j = 0; j < 480; ++j)
+            {
+                if (p[j] == 0x8B && (p[j + 1] == 0x15 || p[j + 1] == 0x0D || p[j + 1] == 0x35))
+                {
+                    uintptr_t addr = *(const uintptr_t *)(p + j + 2);
+                    if (addr >= (uintptr_t)(text_begin + text_size) && addr < (uintptr_t)(base + out.image_size))
+                    {
+                        out.addr_s_source_file = (void *)addr;
+                        break;
+                    }
                 }
             }
         }

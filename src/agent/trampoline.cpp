@@ -88,13 +88,14 @@ bool HasModRM_OneByte(BYTE op)
 bool HasModRM_TwoByte(BYTE op2)
 {
     if (op2 >= 0x00 && op2 <= 0x03) return true;
-    if (op2 == 0x0D || op2 == 0x1F) return true;
+    if (op2 == 0x0D || (op2 >= 0x19 && op2 <= 0x1F)) return true;
     if (op2 >= 0x10 && op2 <= 0x18) return true;
     if (op2 >= 0x20 && op2 <= 0x23) return true;
     if (op2 >= 0x28 && op2 <= 0x2F) return true;
     if (op2 >= 0x40 && op2 <= 0x7F) return true;
     if (op2 >= 0x90 && op2 <= 0x9F) return true;
-    if (op2 == 0xA3 || op2 == 0xA4 || op2 == 0xA5 || op2 == 0xAB || op2 == 0xAC || op2 == 0xAD || op2 == 0xAF) return true;
+    if (op2 == 0xA3 || op2 == 0xA4 || op2 == 0xA5 || op2 == 0xAB ||
+        op2 == 0xAC || op2 == 0xAD || op2 == 0xAE || op2 == 0xAF) return true;
     if (op2 >= 0xB0 && op2 <= 0xBF) return true;
     if (op2 >= 0xC0 && op2 <= 0xC7) return true;
     if (op2 >= 0xD0 && op2 <= 0xFF) return true;
@@ -136,14 +137,32 @@ void *AllocNear(void *target, size_t size)
     return VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
 }
 
-std::vector<HANDLE> SuspendOtherThreads(void *patch_start, size_t patch_len)
+struct SuspendedList {
+    static constexpr size_t kCap = 256;
+    HANDLE handles[kCap]{};
+    size_t count = 0;
+    bool collision = false;
+};
+
+// Suspends all other threads using a stack-only handle list (zero heap allocs under SuspendThread).
+SuspendedList SuspendOtherThreads(void *patch_start, size_t patch_len, void *extra_start = nullptr, size_t extra_len = 0)
 {
-    std::vector<HANDLE> suspended;
+    SuspendedList res;
     DWORD pid = GetCurrentProcessId();
     DWORD tid = GetCurrentThreadId();
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE)
-        return suspended;
+        return res;
+
+    auto ip_in_ranges = [&](uintptr_t ip) {
+        uintptr_t ps = (uintptr_t)patch_start;
+        if (patch_start && ip >= ps && ip < ps + patch_len)
+            return true;
+        uintptr_t es = (uintptr_t)extra_start;
+        if (extra_start && ip >= es && ip < es + extra_len)
+            return true;
+        return false;
+    };
 
     THREADENTRY32 te{};
     te.dwSize = sizeof(te);
@@ -153,15 +172,18 @@ std::vector<HANDLE> SuspendOtherThreads(void *patch_start, size_t patch_len)
         {
             if (te.th32OwnerProcessID != pid || te.th32ThreadID == tid)
                 continue;
+            if (res.count >= SuspendedList::kCap)
+                break;
             HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT,
                                    FALSE, te.th32ThreadID);
             if (!th)
                 continue;
             if (SuspendThread(th) != (DWORD)-1)
             {
-                // Ensure IP is not inside the prologue being overwritten.
+                bool still_inside = false;
                 for (int tries = 0; tries < 10; ++tries)
                 {
+                    still_inside = false;
                     CONTEXT ctx{};
                     ctx.ContextFlags = CONTEXT_CONTROL;
                     if (GetThreadContext(th, &ctx))
@@ -171,15 +193,16 @@ std::vector<HANDLE> SuspendOtherThreads(void *patch_start, size_t patch_len)
 #else
                         uintptr_t ip = (uintptr_t)ctx.Eip;
 #endif
-                        uintptr_t ps = (uintptr_t)patch_start;
-                        if (ip >= ps && ip < ps + patch_len)
+                        if (ip_in_ranges(ip))
                         {
+                            still_inside = true;
                             ResumeThread(th);
                             Sleep(1);
                             if (SuspendThread(th) == (DWORD)-1)
                             {
                                 CloseHandle(th);
                                 th = nullptr;
+                                still_inside = false;
                                 break;
                             }
                             continue;
@@ -187,8 +210,10 @@ std::vector<HANDLE> SuspendOtherThreads(void *patch_start, size_t patch_len)
                     }
                     break;
                 }
+                if (still_inside)
+                    res.collision = true;
                 if (th)
-                    suspended.push_back(th);
+                    res.handles[res.count++] = th;
             }
             else
             {
@@ -197,17 +222,17 @@ std::vector<HANDLE> SuspendOtherThreads(void *patch_start, size_t patch_len)
         } while (Thread32Next(snap, &te));
     }
     CloseHandle(snap);
-    return suspended;
+    return res;
 }
 
-void ResumeAndClose(std::vector<HANDLE> &threads)
+void ResumeAndClose(SuspendedList &list)
 {
-    for (HANDLE th : threads)
+    for (size_t i = 0; i < list.count; ++i)
     {
-        ResumeThread(th);
-        CloseHandle(th);
+        ResumeThread(list.handles[i]);
+        CloseHandle(list.handles[i]);
     }
-    threads.clear();
+    list.count = 0;
 }
 
 } // namespace
@@ -250,6 +275,8 @@ int DecodeInsn(const BYTE *code, bool is64,
     }
 
     BYTE op = code[i++];
+    if (is64 && (op == 0xC4 || op == 0xC5 || op == 0x62))
+        return 0; // Unhandled VEX/EVEX prefix in 64-bit mode; fail DecodeInsn safely rather than misdecoding
     if (op == 0x0F)
     {
         BYTE op2 = code[i++];
@@ -303,11 +330,11 @@ int DecodeInsn(const BYTE *code, bool is64,
             op == 0xC6 || op == 0x6B)
             i += 1;
         else if (op == 0x81 || op == 0xC7 || op == 0x69)
-            i += (op66 ? 2 : 4);
+            i += ((op66 && !rex_w) ? 2 : 4);
         else if (op == 0xF6 && reg <= 1)
             i += 1;
         else if (op == 0xF7 && reg <= 1)
-            i += (op66 ? 2 : 4);
+            i += ((op66 && !rex_w) ? 2 : 4);
         return i;
     }
 
@@ -317,9 +344,9 @@ int DecodeInsn(const BYTE *code, bool is64,
     if (op == 0x6A || op == 0xA8 || op == 0xCD || op == 0xE4 || op == 0xE5 || op == 0xE6 || op == 0xE7)
         return i + 1;
     if ((op <= 0x3D && (op & 7) == 4) || (op <= 0x3D && (op & 7) == 5))
-        return i + ((op & 7) == 4 ? 1 : (op66 ? 2 : 4));
+        return i + ((op & 7) == 4 ? 1 : ((op66 && !rex_w) ? 2 : 4));
     if (op == 0x68 || op == 0xA9)
-        return i + (op66 ? 2 : 4);
+        return i + ((op66 && !rex_w) ? 2 : 4);
     if (op == 0xC2 || op == 0xCA)
         return i + 2;
     if (op == 0xC8)
@@ -476,6 +503,8 @@ bool Install(void *target, void *detour, void **orig_out, InlineHook &out_hook)
     int32_t r32 = (int32_t)(resume_addr - (dst + tramp_pos + 5));
     memcpy(dst + tramp_pos + 1, &r32, 4);
 #endif
+    DWORD tramp_old_prot = 0;
+    VirtualProtect(tramp, 256, PAGE_EXECUTE_READ, &tramp_old_prot);
     FlushInstructionCache(GetCurrentProcess(), tramp, 256);
 
     out_hook = InlineHook{};
@@ -485,7 +514,13 @@ bool Install(void *target, void *detour, void **orig_out, InlineHook &out_hook)
     out_hook.patch_len = copied;
     memcpy(out_hook.orig_bytes, target, copied);
 
-    std::vector<HANDLE> paused = SuspendOtherThreads(target, copied);
+    SuspendedList paused = SuspendOtherThreads(target, copied);
+    if (paused.collision)
+    {
+        ResumeAndClose(paused);
+        VirtualFree(tramp, 0, MEM_RELEASE);
+        return false;
+    }
     DWORD old_prot = 0;
     if (!VirtualProtect(target, copied, PAGE_EXECUTE_READWRITE, &old_prot))
     {
@@ -532,7 +567,7 @@ bool Remove(InlineHook &h)
     if (!h.active || !h.target || h.patch_len == 0)
         return false;
 
-    std::vector<HANDLE> paused = SuspendOtherThreads(h.target, h.patch_len);
+    SuspendedList paused = SuspendOtherThreads(h.target, h.patch_len, h.trampoline, 256);
     DWORD old_prot = 0;
     bool ok = false;
     if (VirtualProtect(h.target, h.patch_len, PAGE_EXECUTE_READWRITE, &old_prot))
@@ -542,7 +577,13 @@ bool Remove(InlineHook &h)
         FlushInstructionCache(GetCurrentProcess(), h.target, h.patch_len);
         ok = true;
     }
+    bool free_tramp = ok && !paused.collision && h.trampoline;
     ResumeAndClose(paused);
+    if (free_tramp)
+    {
+        VirtualFree(h.trampoline, 0, MEM_RELEASE);
+        h.trampoline = nullptr;
+    }
     h.active = false;
     return ok;
 }

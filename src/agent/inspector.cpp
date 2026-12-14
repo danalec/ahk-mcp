@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -30,16 +31,22 @@ HWND g_main_hwnd = nullptr;
 DWORD g_main_tid = 0;
 WNDPROC g_orig_wndproc = nullptr;
 
-// Synchronized single-shot dispatch guard for main-thread execution
+// Synchronized single-shot dispatch guard for main-thread execution.
+// Heap-owned via shared_ptr so timeouts never leave dangling stack references or closed handles.
 struct MainDispatchTask {
+    enum : int { kPending = 0, kRunning = 1, kDone = 2, kCancelled = 3 };
     tracer::SafepointFn fn = nullptr;
     void *ctx = nullptr;
-    std::atomic<bool> claimed{false};
+    std::atomic<int> state{kPending};
     HANDLE done_ev = nullptr;
+    ~MainDispatchTask() {
+        if (done_ev)
+            CloseHandle(done_ev);
+    }
 };
 
 std::mutex g_dispatch_mu;
-MainDispatchTask *g_active_task = nullptr;
+std::shared_ptr<MainDispatchTask> g_active_task;
 
 // Deferred ticket store (used when paused in DBGp so Hub can trigger "status")
 struct DeferredSlot {
@@ -51,30 +58,41 @@ std::mutex g_ticket_mu;
 int64_t g_next_ticket = 1;
 std::unordered_map<int64_t, DeferredSlot> g_tickets;
 
-void RunTaskIfUnclaimed(MainDispatchTask *t)
+void RunTaskIfPending(const std::shared_ptr<MainDispatchTask> &t)
 {
     if (!t)
         return;
-    bool expected = false;
-    if (!t->claimed.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+    int expected = MainDispatchTask::kPending;
+    if (!t->state.compare_exchange_strong(expected, MainDispatchTask::kRunning, std::memory_order_acq_rel))
         return;
     if (t->fn)
         t->fn(t->ctx);
+    t->state.store(MainDispatchTask::kDone, std::memory_order_release);
     if (t->done_ev)
         SetEvent(t->done_ev);
 }
 
 void MainSafepointTrampoline(void *ctx)
 {
-    RunTaskIfUnclaimed((MainDispatchTask *)ctx);
+    auto *sp_holder = (std::shared_ptr<MainDispatchTask> *)ctx;
+    if (!sp_holder)
+        return;
+    std::shared_ptr<MainDispatchTask> task = *sp_holder;
+    delete sp_holder;
+    RunTaskIfPending(task);
 }
 
 LRESULT CALLBACK HookedAhkWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     if (msg == WM_MCP_SAFEPOINT)
     {
-        MainDispatchTask *t = (MainDispatchTask *)lParam;
-        RunTaskIfUnclaimed(t);
+        auto *sp_holder = (std::shared_ptr<MainDispatchTask> *)lParam;
+        if (sp_holder)
+        {
+            std::shared_ptr<MainDispatchTask> task = *sp_holder;
+            delete sp_holder;
+            RunTaskIfPending(task);
+        }
         return 1;
     }
     WNDPROC orig = nullptr;
@@ -96,13 +114,13 @@ int __fastcall Detour_DbgpStatus(void *ecx, void *edx, void *a1, void *a2, void 
 {
     tracer::PollAndRunSafepoint();
 
-    MainDispatchTask *active = nullptr;
+    std::shared_ptr<MainDispatchTask> active;
     {
         std::lock_guard<std::mutex> lock(g_dispatch_mu);
         active = g_active_task;
     }
     if (active)
-        RunTaskIfUnclaimed(active);
+        RunTaskIfPending(active);
 
     if (g_orig_status)
     {
@@ -556,71 +574,119 @@ bool RunOnMainThread(tracer::SafepointFn fn, void *ctx, DWORD timeout_ms)
         return true;
     }
 
-    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    MainDispatchTask task;
-    task.fn = fn;
-    task.ctx = ctx;
-    task.done_ev = ev;
+    auto task = std::make_shared<MainDispatchTask>();
+    task->fn = fn;
+    task->ctx = ctx;
+    task->done_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 
     {
         std::lock_guard<std::mutex> lock(g_dispatch_mu);
-        g_active_task = &task;
+        g_active_task = task;
     }
 
-    bool ok = false;
+    bool done = false;
     // 1. If the window belongs to main thread and pumps messages, try SendMessageTimeoutW
     if (hwnd && IsWindow(hwnd))
     {
+        auto *wnd_holder = new std::shared_ptr<MainDispatchTask>(task);
         DWORD_PTR res = 0;
-        if (SendMessageTimeoutW(hwnd, WM_MCP_SAFEPOINT, 0, (LPARAM)&task,
-                                SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                                timeout_ms < 250 ? timeout_ms : 250, &res))
+        if (!SendMessageTimeoutW(hwnd, WM_MCP_SAFEPOINT, 0, (LPARAM)wnd_holder,
+                                 SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                                 timeout_ms < 250 ? timeout_ms : 250, &res))
         {
-            ok = task.claimed.load(std::memory_order_acquire);
+            // Note: queued message (if SMTO timed out) may still arrive later; HookedAhkWndProc
+            // takes ownership and deletes wnd_holder, seeing kCancelled and no-oping safely.
         }
+        done = (task->state.load(std::memory_order_acquire) == MainDispatchTask::kDone);
     }
 
     // 2. Otherwise dispatch via PreExecLine safepoint (when script is executing code)
-    if (!ok)
-        ok = tracer::RequestSafepoint(MainSafepointTrampoline, &task, timeout_ms);
+    if (!done)
+    {
+        auto *sp_holder = new std::shared_ptr<MainDispatchTask>(task);
+        if (!tracer::RequestSafepoint(MainSafepointTrampoline, sp_holder, timeout_ms))
+        {
+            int expected = MainDispatchTask::kPending;
+            if (task->state.compare_exchange_strong(expected, MainDispatchTask::kCancelled, std::memory_order_acq_rel))
+            {
+                // Safepoint cancelled before claiming; wait briefly or let MainSafepointTrampoline delete if fired later
+            }
+            else if (task->state.load(std::memory_order_acquire) == MainDispatchTask::kRunning && task->done_ev)
+            {
+                WaitForSingleObject(task->done_ev, 500);
+            }
+        }
+        done = (task->state.load(std::memory_order_acquire) == MainDispatchTask::kDone);
+    }
 
-    // Final check in case SendMessage/status claimed it cleanly right before return
-    if (!ok && ev && WaitForSingleObject(ev, 10) == WAIT_OBJECT_0)
-        ok = true;
+    // Cancel if still pending so any late WndProc/Status delivery cannot touch expired caller `ctx`
+    if (!done)
+    {
+        int expected = MainDispatchTask::kPending;
+        task->state.compare_exchange_strong(expected, MainDispatchTask::kCancelled, std::memory_order_acq_rel);
+        if (task->state.load(std::memory_order_acquire) == MainDispatchTask::kRunning && task->done_ev)
+            WaitForSingleObject(task->done_ev, 500);
+        done = (task->state.load(std::memory_order_acquire) == MainDispatchTask::kDone);
+    }
 
     {
         std::lock_guard<std::mutex> lock(g_dispatch_mu);
-        if (g_active_task == &task)
-            g_active_task = nullptr;
+        if (g_active_task == task)
+            g_active_task.reset();
     }
-    if (ev)
-        CloseHandle(ev);
-    return task.claimed.load(std::memory_order_acquire);
+    return done;
+}
+
+namespace {
+void DeferredTicketRunner(void *p)
+{
+    int64_t tid = (int64_t)(intptr_t)p;
+    tracer::SafepointFn f = nullptr;
+    void *c = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_ticket_mu);
+        auto it = g_tickets.find(tid);
+        if (it == g_tickets.end() || it->second.completed)
+            return;
+        f = it->second.fn;
+        c = it->second.ctx;
+    }
+    if (f)
+        f(c);
+    {
+        std::lock_guard<std::mutex> lk(g_ticket_mu);
+        auto it = g_tickets.find(tid);
+        if (it != g_tickets.end())
+            it->second.completed = true;
+    }
+}
+} // namespace
+
+int64_t AllocateSafepointTicket()
+{
+    std::lock_guard<std::mutex> lock(g_ticket_mu);
+    int64_t id = g_next_ticket++;
+    g_tickets[id] = DeferredSlot{nullptr, nullptr, false};
+    return id;
+}
+
+void EnqueueAllocatedSafepoint(int64_t id, tracer::SafepointFn fn, void *ctx)
+{
+    {
+        std::lock_guard<std::mutex> lock(g_ticket_mu);
+        auto it = g_tickets.find(id);
+        if (it == g_tickets.end())
+            return;
+        it->second.fn = fn;
+        it->second.ctx = ctx;
+    }
+    tracer::QueueAsyncSafepoint(DeferredTicketRunner, (void *)(intptr_t)id);
 }
 
 int64_t QueueDeferredSafepoint(tracer::SafepointFn fn, void *ctx)
 {
-    std::lock_guard<std::mutex> lock(g_ticket_mu);
-    int64_t id = g_next_ticket++;
-    g_tickets[id] = DeferredSlot{fn, ctx, false};
-    // Queue onto PreExecLine/status safepoint channel cleanly
-    tracer::SafepointFn runner = [](void *p) {
-        int64_t tid = (int64_t)(intptr_t)p;
-        tracer::SafepointFn f = nullptr;
-        void *c = nullptr;
-        {
-            std::lock_guard<std::mutex> lk(g_ticket_mu);
-            auto it = g_tickets.find(tid);
-            if (it == g_tickets.end() || it->second.completed)
-                return;
-            f = it->second.fn;
-            c = it->second.ctx;
-            it->second.completed = true;
-        }
-        if (f)
-            f(c);
-    };
-    tracer::QueueAsyncSafepoint(runner, (void *)(intptr_t)id);
+    int64_t id = AllocateSafepointTicket();
+    EnqueueAllocatedSafepoint(id, fn, ctx);
     return id;
 }
 

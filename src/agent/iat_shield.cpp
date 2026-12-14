@@ -6,6 +6,7 @@
 #include <tlhelp32.h>
 #include <algorithm>
 #include <atomic>
+#include <deque>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -125,8 +126,16 @@ void RecordTrackedWindow(HWND hwnd, bool suppressed_show, int show_cmd, const wc
         return;
 
     wchar_t title_buf[512]{};
-    if (!GetWindowTextW(hwnd, title_buf, _countof(title_buf)) && hint_title)
+    DWORD_PTR copied = 0;
+    if (SendMessageTimeoutW(hwnd, WM_GETTEXT, (WPARAM)_countof(title_buf), (LPARAM)title_buf,
+                            SMTO_ABORTIFHUNG, 200, &copied) && copied > 0)
+    {
+        // ok
+    }
+    else if (hint_title)
+    {
         wcsncpy_s(title_buf, hint_title, _TRUNCATE);
+    }
 
     std::lock_guard<std::mutex> lock(g_wnd_mu);
     PruneDeadWindowsLocked();
@@ -283,12 +292,24 @@ int WINAPI Hook_MessageBoxExA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT u
 }
 
 struct DlgProxyFrame {
+    HWND hwnd = nullptr;
     DLGPROC orig_proc = nullptr;
     LPARAM orig_lparam = 0;
     bool intercepted = false;
 };
 
-thread_local std::vector<DlgProxyFrame> tls_dlg_frames;
+thread_local std::deque<DlgProxyFrame> tls_dlg_frames;
+
+struct DlgFrameGuard {
+    bool active = true;
+    explicit DlgFrameGuard(DLGPROC proc, LPARAM lp) {
+        tls_dlg_frames.push_back(DlgProxyFrame{nullptr, proc, lp, false});
+    }
+    ~DlgFrameGuard() {
+        if (active && !tls_dlg_frames.empty())
+            tls_dlg_frames.pop_back();
+    }
+};
 
 std::wstring ReadControlText(HWND hwnd)
 {
@@ -365,11 +386,37 @@ INT_PTR CALLBACK ProxyDlgProc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (tls_dlg_frames.empty())
         return FALSE;
-    DlgProxyFrame &frame = tls_dlg_frames.back();
+
+    DlgProxyFrame *frame_ptr = nullptr;
+    for (auto it = tls_dlg_frames.rbegin(); it != tls_dlg_frames.rend(); ++it)
+    {
+        if (it->hwnd == hDlg)
+        {
+            frame_ptr = &(*it);
+            break;
+        }
+    }
+    if (!frame_ptr)
+    {
+        for (auto it = tls_dlg_frames.rbegin(); it != tls_dlg_frames.rend(); ++it)
+        {
+            if (it->hwnd == nullptr)
+            {
+                it->hwnd = hDlg;
+                frame_ptr = &(*it);
+                break;
+            }
+        }
+    }
+    if (!frame_ptr)
+        frame_ptr = &tls_dlg_frames.back();
+
+    DLGPROC orig_proc = frame_ptr->orig_proc;
+    LPARAM orig_lparam = frame_ptr->orig_lparam;
 
     if (msg == WM_INITDIALOG)
     {
-        INT_PTR orig_ret = frame.orig_proc ? frame.orig_proc(hDlg, msg, wp, frame.orig_lparam) : TRUE;
+        INT_PTR orig_ret = orig_proc ? orig_proc(hDlg, msg, wp, orig_lparam) : TRUE;
 
         DlgScan scan;
         EnumChildWindows(hDlg, EnumDlgChildProc, (LPARAM)&scan);
@@ -382,21 +429,29 @@ INT_PTR CALLBACK ProxyDlgProc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp)
         {
             int btn = scan.best_btn_id ? scan.best_btn_id : (scan.fallback_btn_id ? scan.fallback_btn_id : IDCANCEL);
             EmitDialog(title, scan.longest_text, is_interp, btn);
-            frame.intercepted = true;
+            // Re-lookup frame by HWND in case orig_proc spawned a nested modal dialog
+            for (auto it = tls_dlg_frames.rbegin(); it != tls_dlg_frames.rend(); ++it)
+            {
+                if (it->hwnd == hDlg)
+                {
+                    it->intercepted = true;
+                    break;
+                }
+            }
             EndDialog(hDlg, (INT_PTR)btn);
             return FALSE;
         }
         return orig_ret;
     }
 
-    if (msg == WM_WINDOWPOSCHANGING && frame.intercepted && lp)
+    if (msg == WM_WINDOWPOSCHANGING && frame_ptr->intercepted && lp)
     {
         WINDOWPOS *pos = (WINDOWPOS *)lp;
         pos->flags &= ~SWP_SHOWWINDOW;
     }
 
-    if (frame.orig_proc)
-        return frame.orig_proc(hDlg, msg, wp, lp);
+    if (orig_proc)
+        return orig_proc(hDlg, msg, wp, lp);
     return FALSE;
 }
 
@@ -405,10 +460,8 @@ INT_PTR WINAPI Hook_DialogBoxParamW(HINSTANCE hInst, LPCWSTR lpTemplate, HWND hP
 {
     if (!g_orig_DialogBoxParamW)
         return -1;
-    tls_dlg_frames.push_back(DlgProxyFrame{lpDialogFunc, dwInitParam, false});
-    INT_PTR res = g_orig_DialogBoxParamW(hInst, lpTemplate, hParent, ProxyDlgProc, dwInitParam);
-    tls_dlg_frames.pop_back();
-    return res;
+    DlgFrameGuard guard(lpDialogFunc, dwInitParam);
+    return g_orig_DialogBoxParamW(hInst, lpTemplate, hParent, ProxyDlgProc, dwInitParam);
 }
 
 INT_PTR WINAPI Hook_DialogBoxParamA(HINSTANCE hInst, LPCSTR lpTemplate, HWND hParent,
@@ -416,10 +469,8 @@ INT_PTR WINAPI Hook_DialogBoxParamA(HINSTANCE hInst, LPCSTR lpTemplate, HWND hPa
 {
     if (!g_orig_DialogBoxParamA)
         return -1;
-    tls_dlg_frames.push_back(DlgProxyFrame{lpDialogFunc, dwInitParam, false});
-    INT_PTR res = g_orig_DialogBoxParamA(hInst, lpTemplate, hParent, ProxyDlgProc, dwInitParam);
-    tls_dlg_frames.pop_back();
-    return res;
+    DlgFrameGuard guard(lpDialogFunc, dwInitParam);
+    return g_orig_DialogBoxParamA(hInst, lpTemplate, hParent, ProxyDlgProc, dwInitParam);
 }
 
 INT_PTR WINAPI Hook_DialogBoxIndirectParamW(HINSTANCE hInst, LPCDLGTEMPLATEW hTemplate, HWND hParent,
@@ -427,10 +478,8 @@ INT_PTR WINAPI Hook_DialogBoxIndirectParamW(HINSTANCE hInst, LPCDLGTEMPLATEW hTe
 {
     if (!g_orig_DialogBoxIndirectParamW)
         return -1;
-    tls_dlg_frames.push_back(DlgProxyFrame{lpDialogFunc, dwInitParam, false});
-    INT_PTR res = g_orig_DialogBoxIndirectParamW(hInst, hTemplate, hParent, ProxyDlgProc, dwInitParam);
-    tls_dlg_frames.pop_back();
-    return res;
+    DlgFrameGuard guard(lpDialogFunc, dwInitParam);
+    return g_orig_DialogBoxIndirectParamW(hInst, hTemplate, hParent, ProxyDlgProc, dwInitParam);
 }
 
 INT_PTR WINAPI Hook_DialogBoxIndirectParamA(HINSTANCE hInst, LPCDLGTEMPLATEA hTemplate, HWND hParent,
@@ -438,10 +487,8 @@ INT_PTR WINAPI Hook_DialogBoxIndirectParamA(HINSTANCE hInst, LPCDLGTEMPLATEA hTe
 {
     if (!g_orig_DialogBoxIndirectParamA)
         return -1;
-    tls_dlg_frames.push_back(DlgProxyFrame{lpDialogFunc, dwInitParam, false});
-    INT_PTR res = g_orig_DialogBoxIndirectParamA(hInst, hTemplate, hParent, ProxyDlgProc, dwInitParam);
-    tls_dlg_frames.pop_back();
-    return res;
+    DlgFrameGuard guard(lpDialogFunc, dwInitParam);
+    return g_orig_DialogBoxIndirectParamA(hInst, hTemplate, hParent, ProxyDlgProc, dwInitParam);
 }
 
 HRESULT WINAPI Hook_TaskDialogIndirect(const TASKDIALOGCONFIG *pTaskConfig, int *pnButton,
@@ -449,21 +496,54 @@ HRESULT WINAPI Hook_TaskDialogIndirect(const TASKDIALOGCONFIG *pTaskConfig, int 
 {
     if (pTaskConfig)
     {
-        std::wstring msg = pTaskConfig->pszContent ? pTaskConfig->pszContent : L"";
-        if (pTaskConfig->pszMainInstruction)
+        auto safe_td_str = [&](PCWSTR p) -> std::wstring {
+            if (!p)
+                return std::wstring();
+            if ((ULONG_PTR)p > 0xFFFFu)
+                return p;
+            if (pTaskConfig->hInstance)
+            {
+                wchar_t buf[512]{};
+                int n = LoadStringW(pTaskConfig->hInstance, (UINT)(ULONG_PTR)p, buf, _countof(buf));
+                if (n > 0)
+                    return std::wstring(buf, (size_t)n);
+            }
+            return std::wstring();
+        };
+
+        std::wstring msg = safe_td_str(pTaskConfig->pszContent);
+        std::wstring main_inst = safe_td_str(pTaskConfig->pszMainInstruction);
+        if (!main_inst.empty())
         {
             if (!msg.empty())
-                msg = std::wstring(pTaskConfig->pszMainInstruction) + L"\n" + msg;
+                msg = main_inst + L"\n" + msg;
             else
-                msg = pTaskConfig->pszMainInstruction;
+                msg = main_inst;
         }
-        std::wstring title = pTaskConfig->pszWindowTitle ? pTaskConfig->pszWindowTitle : L"";
+        std::wstring title = safe_td_str(pTaskConfig->pszWindowTitle);
         bool is_interp = LooksLikeInterpreterMessage(msg);
         if (is_interp || g_suppress_all.load(std::memory_order_relaxed))
         {
             int btn = IDOK;
-            if (pTaskConfig->dwCommonButtons & TDCBF_YES_BUTTON)
-                btn = IDYES;
+            if (pTaskConfig->dwCommonButtons != 0)
+            {
+                if (pTaskConfig->dwCommonButtons & TDCBF_YES_BUTTON)
+                    btn = IDYES;
+                else if (pTaskConfig->dwCommonButtons & TDCBF_OK_BUTTON)
+                    btn = IDOK;
+                else if (pTaskConfig->dwCommonButtons & TDCBF_CLOSE_BUTTON)
+                    btn = IDCLOSE;
+                else if (pTaskConfig->dwCommonButtons & TDCBF_CANCEL_BUTTON)
+                    btn = IDCANCEL;
+            }
+            else if (pTaskConfig->nDefaultButton != 0)
+            {
+                btn = pTaskConfig->nDefaultButton;
+            }
+            else if (pTaskConfig->cButtons > 0 && pTaskConfig->pButtons)
+            {
+                btn = pTaskConfig->pButtons[0].nButtonID;
+            }
             EmitDialog(title, msg, is_interp, btn);
             if (pnButton)
                 *pnButton = btn;
@@ -519,7 +599,11 @@ HWND WINAPI Hook_CreateWindowExW(DWORD dwExStyle, LPCWSTR lpClassName, LPCWSTR l
     if (ret)
     {
         if (lpWindowName)
-            CacheWindowText(ret, lpWindowName);
+        {
+            std::wstring existing;
+            if (!GetCachedWindowText(ret, existing))
+                CacheWindowText(ret, lpWindowName);
+        }
         if (top_level)
         {
             const wchar_t *hint_cls = ((ULONG_PTR)lpClassName > 0xFFFFu) ? lpClassName : nullptr;
@@ -549,7 +633,11 @@ HWND WINAPI Hook_CreateWindowExA(DWORD dwExStyle, LPCSTR lpClassName, LPCSTR lpW
     {
         std::wstring hint_title = AcpToWide(lpWindowName);
         if (lpWindowName)
-            CacheWindowText(ret, hint_title);
+        {
+            std::wstring existing;
+            if (!GetCachedWindowText(ret, existing))
+                CacheWindowText(ret, hint_title);
+        }
         if (top_level)
         {
             std::wstring hint_cls = ((ULONG_PTR)lpClassName > 0xFFFFu) ? AcpToWide(lpClassName) : std::wstring();
@@ -895,6 +983,30 @@ void Uninstall()
     g_cb_ctx = nullptr;
     g_exit_cb = nullptr;
     g_exit_ctx = nullptr;
+    g_orig_ExitProcess = nullptr;
+    g_orig_CrtExit = nullptr;
+    g_orig_CrtUnderscoreExit = nullptr;
+    g_orig_MessageBoxW = nullptr;
+    g_orig_MessageBoxA = nullptr;
+    g_orig_MessageBoxExW = nullptr;
+    g_orig_MessageBoxExA = nullptr;
+    g_orig_DialogBoxParamW = nullptr;
+    g_orig_DialogBoxParamA = nullptr;
+    g_orig_DialogBoxIndirectParamW = nullptr;
+    g_orig_DialogBoxIndirectParamA = nullptr;
+    g_orig_TaskDialogIndirect = nullptr;
+    g_orig_CreateWindowExW = nullptr;
+    g_orig_CreateWindowExA = nullptr;
+    g_orig_ShowWindow = nullptr;
+    g_orig_ShowWindowAsync = nullptr;
+    g_orig_SetWindowPos = nullptr;
+    g_orig_DestroyWindow = nullptr;
+    g_orig_SetWindowTextW = nullptr;
+    g_orig_SetWindowTextA = nullptr;
+    g_orig_GetOpenFileNameW = nullptr;
+    g_orig_GetSaveFileNameW = nullptr;
+    g_orig_GetOpenFileNameA = nullptr;
+    g_orig_GetSaveFileNameA = nullptr;
 }
 
 void SetSuppressAll(bool suppress_all)
@@ -959,19 +1071,54 @@ struct RenderOverrideGuard {
 
 bool RenderWindow(HWND hwnd, bool visible)
 {
-    std::vector<HWND> targets;
+    std::vector<std::pair<HWND, int>> targets;
     if (hwnd)
     {
         if (!IsWindow(hwnd))
             return false;
-        targets.push_back(hwnd);
+        int show_cmd = SW_SHOWNOACTIVATE;
+        {
+            std::lock_guard<std::mutex> lock(g_wnd_mu);
+            for (const auto &w : g_tracked_windows)
+            {
+                if (w.hwnd == hwnd && w.last_show_cmd > 0)
+                {
+                    show_cmd = w.last_show_cmd;
+                    break;
+                }
+            }
+        }
+        targets.emplace_back(hwnd, show_cmd);
     }
     else
     {
-        std::lock_guard<std::mutex> lock(g_wnd_mu);
-        PruneDeadWindowsLocked();
-        for (const auto &w : g_tracked_windows)
-            targets.push_back(w.hwnd);
+        {
+            std::lock_guard<std::mutex> lock(g_wnd_mu);
+            PruneDeadWindowsLocked();
+            for (const auto &w : g_tracked_windows)
+                targets.emplace_back(w.hwnd, w.last_show_cmd > 0 ? w.last_show_cmd : SW_SHOWNOACTIVATE);
+        }
+        if (targets.empty())
+        {
+            struct FallbackEnumCtx {
+                DWORD pid = 0;
+                std::vector<std::pair<HWND, int>> *out = nullptr;
+            } ectx{GetCurrentProcessId(), &targets};
+            EnumWindows([](HWND hw, LPARAM lp) -> BOOL {
+                auto *c = (FallbackEnumCtx *)lp;
+                DWORD wpid = 0;
+                GetWindowThreadProcessId(hw, &wpid);
+                if (wpid != c->pid)
+                    return TRUE;
+                if (GetWindowLongPtrW(hw, GWL_STYLE) & WS_CHILD)
+                    return TRUE;
+                wchar_t cls[128]{};
+                GetClassNameW(hw, cls, _countof(cls));
+                if (!IsIgnoredSystemWindowClass(cls))
+                    c->out->emplace_back(hw, SW_SHOWNOACTIVATE);
+                return TRUE;
+            }, (LPARAM)&ectx);
+        }
     }
     if (targets.empty())
         return false;
@@ -987,12 +1134,25 @@ bool RenderWindow(HWND hwnd, bool visible)
     ShowWindowFn sw_sync = g_orig_ShowWindow ? g_orig_ShowWindow : &ShowWindow;
 
     bool any = false;
-    for (HWND h : targets)
+    for (const auto &pair : targets)
     {
-        int cmd = visible ? SW_SHOWNOACTIVATE : SW_HIDE;
-        BOOL ok = sw_async ? sw_async(h, cmd) : sw_sync(h, cmd);
-        if (ok || IsWindow(h))
+        HWND h = pair.first;
+        if (!IsWindow(h))
+            continue;
+        int cmd = visible ? pair.second : SW_HIDE;
+        if (sw_async)
         {
+            if (sw_async(h, cmd))
+            {
+                SendMessageTimeoutW(h, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 50, nullptr);
+                any = true;
+                if (visible)
+                    ClearSuppressedFlag(h);
+            }
+        }
+        else
+        {
+            sw_sync(h, cmd);
             any = true;
             if (visible)
                 ClearSuppressedFlag(h);

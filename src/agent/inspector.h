@@ -58,6 +58,8 @@ struct SafepointTicketResult {
     json::Value payload;
 };
 
+int64_t AllocateSafepointTicket();
+void EnqueueAllocatedSafepoint(int64_t ticket, tracer::SafepointFn fn, void *ctx);
 int64_t QueueDeferredSafepoint(tracer::SafepointFn fn, void *ctx);
 bool TryCollectDeferredSafepoint(int64_t ticket, json::Value &out_val);
 

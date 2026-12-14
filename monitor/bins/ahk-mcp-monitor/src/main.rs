@@ -689,10 +689,11 @@ fn run_windows_gui(
     }
     win.set_topmost(state.pinned);
 
-    let (tx_probe, rx_probe) = mpsc::channel::<ProbeUpdate>();
+    let (tx_probe, rx_probe) = mpsc::channel::<(u64, ProbeUpdate)>();
     let (tx_smoke, rx_smoke) = mpsc::channel::<Vec<ParityResult>>();
     let (tx_watch, rx_watch) = mpsc::channel::<()>();
     let wake_hwnd = win.wake_handle();
+    let mut probe_gen: u64 = 0;
 
     let save_settings = |st: &AppState, w: &FloatingWindow| {
         let mut p = st.to_persisted();
@@ -702,11 +703,12 @@ fn run_windows_gui(
         settings_store::save(&p);
     };
 
-    let start_probe_all = |st: &mut AppState, include_lazy: bool| {
+    let start_probe_all = |st: &mut AppState, pgen: &mut u64, include_lazy: bool| {
+        *pgen = pgen.wrapping_add(1);
         refresh_hashes(st);
         st.mark_visible_probing(include_lazy);
         let specs = st.auto_probe_specs(include_lazy);
-        prober::spawn_probe_batch(specs, tx_probe.clone(), wake_hwnd, post_wake);
+        prober::spawn_probe_batch_gen(*pgen, specs, tx_probe.clone(), wake_hwnd, post_wake);
     };
 
     let start_smoke = |st: &mut AppState| {
@@ -721,7 +723,7 @@ fn run_windows_gui(
     };
 
     if !opts.no_probe {
-        start_probe_all(&mut state, opts.probe_lazy);
+        start_probe_all(&mut state, &mut probe_gen, opts.probe_lazy);
         if opts.smoke {
             start_smoke(&mut state);
         }
@@ -766,7 +768,7 @@ fn run_windows_gui(
                         && !state.probing_active
                         && last_probe.elapsed() >= Duration::from_secs(state.auto_interval_secs)
                     {
-                        start_probe_all(&mut state, false);
+                        start_probe_all(&mut state, &mut probe_gen, false);
                         last_probe = Instant::now();
                         need_tray_sync = true;
                         need_redraw = true;
@@ -780,10 +782,12 @@ fn run_windows_gui(
                     }
                 }
                 Event::Wake => {
-                    while let Ok(upd) = rx_probe.try_recv() {
-                        state.apply_update(upd);
-                        need_tray_sync = true;
-                        need_redraw = true;
+                    while let Ok((g, upd)) = rx_probe.try_recv() {
+                        if g == probe_gen {
+                            state.apply_update(upd);
+                            need_tray_sync = true;
+                            need_redraw = true;
+                        }
                     }
                     while let Ok(results) = rx_smoke.try_recv() {
                         let summary = if results.is_empty() {
@@ -802,8 +806,13 @@ fn run_windows_gui(
                         saw_watch = true;
                     }
                     if saw_watch {
-                        state.show_toast("DISK CHANGE -> REPROBE");
-                        start_probe_all(&mut state, false);
+                        let new_cfg = discover::load_workspace_config(
+                            opts.config.as_deref(),
+                            opts.oracles.as_deref(),
+                        );
+                        state.reload_config(new_cfg);
+                        state.show_toast("CONFIG RELOADED");
+                        start_probe_all(&mut state, &mut probe_gen, false);
                         last_probe = Instant::now();
                         need_tray_sync = true;
                         need_redraw = true;
@@ -841,14 +850,14 @@ fn run_windows_gui(
                             }
                             HitTarget::FilterBtn => {
                                 state.toggle_filter();
-                                start_probe_all(&mut state, false);
+                                start_probe_all(&mut state, &mut probe_gen, false);
                                 last_probe = Instant::now();
                                 save_settings(&state, &win);
                                 need_tray_sync = true;
                                 need_redraw = true;
                             }
                             HitTarget::ProbeAllBtn => {
-                                start_probe_all(&mut state, false);
+                                start_probe_all(&mut state, &mut probe_gen, false);
                                 last_probe = Instant::now();
                                 need_tray_sync = true;
                                 need_redraw = true;
@@ -915,7 +924,8 @@ fn run_windows_gui(
                                     state.selected_node = Some(node_idx);
                                     state.mark_single_probing(sidx);
                                     let spec = state.config.servers[sidx].clone();
-                                    prober::spawn_probe_batch(
+                                    prober::spawn_probe_batch_gen(
+                                        probe_gen,
                                         vec![spec],
                                         tx_probe.clone(),
                                         wake_hwnd,
@@ -948,7 +958,8 @@ fn run_windows_gui(
                                     ContextAction::Ping => {
                                         state.mark_single_probing(sidx);
                                         let spec = state.config.servers[sidx].clone();
-                                        prober::spawn_probe_batch(
+                                        prober::spawn_probe_batch_gen(
+                                            probe_gen,
                                             vec![spec],
                                             tx_probe.clone(),
                                             wake_hwnd,
@@ -1012,7 +1023,7 @@ fn run_windows_gui(
                                 need_redraw = true;
                             }
                             TrayCmd::ProbeAll => {
-                                start_probe_all(&mut state, false);
+                                start_probe_all(&mut state, &mut probe_gen, false);
                                 last_probe = Instant::now();
                                 need_tray_sync = true;
                                 need_redraw = true;
@@ -1040,7 +1051,7 @@ fn run_windows_gui(
                 Event::Key(key) => match key {
                     Key::Escape => should_quit = true,
                     Key::Refresh | Key::Char('r') | Key::Char('R') => {
-                        start_probe_all(&mut state, false);
+                        start_probe_all(&mut state, &mut probe_gen, false);
                         last_probe = Instant::now();
                         need_tray_sync = true;
                         need_redraw = true;
@@ -1052,7 +1063,7 @@ fn run_windows_gui(
                     }
                     Key::Char('f') | Key::Char('F') => {
                         state.toggle_filter();
-                        start_probe_all(&mut state, false);
+                        start_probe_all(&mut state, &mut probe_gen, false);
                         last_probe = Instant::now();
                         save_settings(&state, &win);
                         need_tray_sync = true;
@@ -1166,9 +1177,11 @@ fn run_windows_gui(
             break;
         }
         if need_tray_sync || need_redraw {
-            while let Ok(upd) = rx_probe.try_recv() {
-                state.apply_update(upd);
-                need_tray_sync = true;
+            while let Ok((g, upd)) = rx_probe.try_recv() {
+                if g == probe_gen {
+                    state.apply_update(upd);
+                    need_tray_sync = true;
+                }
             }
             if need_tray_sync {
                 let (rgb, tip) = tray_status_signature(&state);
@@ -1260,20 +1273,22 @@ fn run_x11_gui(
     };
     win.set_topmost(state.pinned);
 
-    let (tx_probe, rx_probe) = mpsc::channel::<ProbeUpdate>();
+    let (tx_probe, rx_probe) = mpsc::channel::<(u64, ProbeUpdate)>();
     let (tx_smoke, rx_smoke) = mpsc::channel::<Vec<ParityResult>>();
     let (tx_watch, rx_watch) = mpsc::channel::<()>();
     let wake_fd = win.wake_handle();
+    let mut probe_gen: u64 = 0;
 
     let save_settings = |st: &AppState| {
         settings_store::save(&st.to_persisted());
     };
 
-    let start_probe_all = |st: &mut AppState, include_lazy: bool| {
+    let start_probe_all = |st: &mut AppState, pgen: &mut u64, include_lazy: bool| {
+        *pgen = pgen.wrapping_add(1);
         refresh_hashes(st);
         st.mark_visible_probing(include_lazy);
         let specs = st.auto_probe_specs(include_lazy);
-        prober::spawn_probe_batch(specs, tx_probe.clone(), wake_fd, post_wake);
+        prober::spawn_probe_batch_gen(*pgen, specs, tx_probe.clone(), wake_fd, post_wake);
     };
 
     let start_smoke = |st: &mut AppState| {
@@ -1288,7 +1303,7 @@ fn run_x11_gui(
     };
 
     if !opts.no_probe {
-        start_probe_all(&mut state, opts.probe_lazy);
+        start_probe_all(&mut state, &mut probe_gen, opts.probe_lazy);
         if opts.smoke {
             start_smoke(&mut state);
         }
@@ -1327,7 +1342,7 @@ fn run_x11_gui(
                         && !state.probing_active
                         && last_probe.elapsed() >= Duration::from_secs(state.auto_interval_secs)
                     {
-                        start_probe_all(&mut state, false);
+                        start_probe_all(&mut state, &mut probe_gen, false);
                         last_probe = Instant::now();
                         need_redraw = true;
                     }
@@ -1340,9 +1355,11 @@ fn run_x11_gui(
                     }
                 }
                 Event::Wake => {
-                    while let Ok(upd) = rx_probe.try_recv() {
-                        state.apply_update(upd);
-                        need_redraw = true;
+                    while let Ok((g, upd)) = rx_probe.try_recv() {
+                        if g == probe_gen {
+                            state.apply_update(upd);
+                            need_redraw = true;
+                        }
                     }
                     while let Ok(results) = rx_smoke.try_recv() {
                         let ok_cnt = results.iter().filter(|r| r.ok).count();
@@ -1360,8 +1377,13 @@ fn run_x11_gui(
                         saw_watch = true;
                     }
                     if saw_watch {
-                        state.show_toast("DISK CHANGE -> REPROBE");
-                        start_probe_all(&mut state, false);
+                        let new_cfg = discover::load_workspace_config(
+                            opts.config.as_deref(),
+                            opts.oracles.as_deref(),
+                        );
+                        state.reload_config(new_cfg);
+                        state.show_toast("CONFIG RELOADED");
+                        start_probe_all(&mut state, &mut probe_gen, false);
                         last_probe = Instant::now();
                         need_redraw = true;
                     }
@@ -1396,13 +1418,13 @@ fn run_x11_gui(
                             }
                             HitTarget::FilterBtn => {
                                 state.toggle_filter();
-                                start_probe_all(&mut state, false);
+                                start_probe_all(&mut state, &mut probe_gen, false);
                                 last_probe = Instant::now();
                                 save_settings(&state);
                                 need_redraw = true;
                             }
                             HitTarget::ProbeAllBtn => {
-                                start_probe_all(&mut state, false);
+                                start_probe_all(&mut state, &mut probe_gen, false);
                                 last_probe = Instant::now();
                                 need_redraw = true;
                             }
@@ -1462,7 +1484,8 @@ fn run_x11_gui(
                                     state.selected_node = Some(node_idx);
                                     state.mark_single_probing(sidx);
                                     let spec = state.config.servers[sidx].clone();
-                                    prober::spawn_probe_batch(
+                                    prober::spawn_probe_batch_gen(
+                                        probe_gen,
                                         vec![spec],
                                         tx_probe.clone(),
                                         wake_fd,
@@ -1509,7 +1532,7 @@ fn run_x11_gui(
                 Event::Key(key) => match key {
                     Key::Escape => should_quit = true,
                     Key::Refresh | Key::Char('r') | Key::Char('R') => {
-                        start_probe_all(&mut state, false);
+                        start_probe_all(&mut state, &mut probe_gen, false);
                         last_probe = Instant::now();
                         need_redraw = true;
                     }
@@ -1519,7 +1542,7 @@ fn run_x11_gui(
                     }
                     Key::Char('f') | Key::Char('F') => {
                         state.toggle_filter();
-                        start_probe_all(&mut state, false);
+                        start_probe_all(&mut state, &mut probe_gen, false);
                         last_probe = Instant::now();
                         save_settings(&state);
                         need_redraw = true;
@@ -1630,8 +1653,10 @@ fn run_x11_gui(
             break;
         }
         if need_redraw {
-            while let Ok(upd) = rx_probe.try_recv() {
-                state.apply_update(upd);
+            while let Ok((g, upd)) = rx_probe.try_recv() {
+                if g == probe_gen {
+                    state.apply_update(upd);
+                }
             }
             let (ndw, ndh) = win.device_size();
             let nscale = win.scale();

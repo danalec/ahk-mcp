@@ -355,6 +355,23 @@ pub fn spawn_probe_batch(
     }
 }
 
+pub fn spawn_probe_batch_gen(
+    generation: u64,
+    specs: Vec<ServerSpec>,
+    tx: Sender<(u64, ProbeUpdate)>,
+    wake_handle: usize,
+    wake_fn: fn(usize),
+) {
+    for spec in specs {
+        let tx_c = tx.clone();
+        thread::spawn(move || {
+            let upd = probe_one(&spec);
+            let _ = tx_c.send((generation, upd));
+            wake_fn(wake_handle);
+        });
+    }
+}
+
 /// Probe a list of servers synchronously and return all updates.
 pub fn probe_all_blocking(specs: &[ServerSpec]) -> Vec<ProbeUpdate> {
     let (tx, rx) = mpsc::channel();
@@ -492,7 +509,10 @@ fn probe_stdio(
                 if let Ok(mut g) = tail_ref.lock() {
                     g.push_str(&buf);
                     if g.len() > 280 {
-                        let cut = g.len() - 280;
+                        let mut cut = g.len() - 280;
+                        while !g.is_char_boundary(cut) {
+                            cut += 1;
+                        }
                         g.drain(..cut);
                     }
                 }
@@ -907,6 +927,131 @@ fn http_post_json(
 }
 
 #[cfg(not(windows))]
+fn decode_chunked_body(raw: &str) -> String {
+    let mut out = String::new();
+    let mut rest = raw;
+    while !rest.is_empty() {
+        let line_end = rest.find('\n').unwrap_or(rest.len());
+        let hex = rest[..line_end].trim().split(';').next().unwrap_or("").trim();
+        let Ok(len) = usize::from_str_radix(hex, 16) else {
+            return raw.to_string();
+        };
+        if line_end >= rest.len() {
+            break;
+        }
+        rest = &rest[line_end + 1..];
+        if len == 0 {
+            break;
+        }
+        if len > rest.len() {
+            out.push_str(rest);
+            break;
+        }
+        out.push_str(&rest[..len]);
+        rest = &rest[len..];
+        if let Some(after) = rest.strip_prefix("\r\n") {
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('\n') {
+            rest = after;
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn split_http_head_body(raw: &str) -> (&str, &str) {
+    let mut cur = raw;
+    loop {
+        let Some((head, body)) = cur
+            .split_once("\r\n\r\n")
+            .or_else(|| cur.split_once("\n\n"))
+        else {
+            return (cur, "");
+        };
+        let trimmed = body.trim_start();
+        if trimmed.starts_with("HTTP/") {
+            cur = trimmed;
+            continue;
+        }
+        return (head, body);
+    }
+}
+
+#[cfg(not(windows))]
+fn parse_raw_http_response(raw: &str) -> (u16, Option<String>, String) {
+    let (head, raw_body) = split_http_head_body(raw);
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    let mut new_sid = None;
+    let mut chunked = false;
+    for hl in lines {
+        if let Some((k, v)) = hl.split_once(':') {
+            let kl = k.trim();
+            if kl.eq_ignore_ascii_case("mcp-session-id") {
+                new_sid = Some(v.trim().to_string());
+            } else if kl.eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+            {
+                chunked = true;
+            }
+        }
+    }
+    let body = if chunked {
+        decode_chunked_body(raw_body)
+    } else {
+        raw_body.to_string()
+    };
+    (status, new_sid, body)
+}
+
+#[cfg(not(windows))]
+fn http_post_via_curl(
+    url: &str,
+    headers: &[(String, String)],
+    session_id: Option<&str>,
+    body: &str,
+) -> Result<(u16, Option<String>, String), String> {
+    let mut cmd = Command::new("curl");
+    cmd.args(["-sS", "--max-time", "8", "-i", "-X", "POST"])
+        .args(["-H", "Content-Type: application/json"])
+        .args(["-H", "Accept: application/json, text/event-stream"]);
+    if let Some(sid) = session_id {
+        cmd.arg("-H").arg(format!("Mcp-Session-Id: {sid}"));
+    }
+    for (k, v) in headers {
+        cmd.arg("-H").arg(format!("{k}: {v}"));
+    }
+    cmd.args(["--data-binary", "@-", url])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("https requires curl on unix: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(body.as_bytes());
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("curl wait failed: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("curl exit {}", out.status)
+        } else {
+            err
+        });
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    Ok(parse_raw_http_response(&raw))
+}
+
+#[cfg(not(windows))]
 fn http_post_json(
     url: &str,
     headers: &[(String, String)],
@@ -915,7 +1060,7 @@ fn http_post_json(
 ) -> Result<(u16, Option<String>, String), String> {
     let (secure, host, port, path) = parse_url_parts(url)?;
     if secure {
-        return Err(String::from("https requires Windows WinHTTP build"));
+        return http_post_via_curl(url, headers, session_id, body);
     }
     let addr_str = format!("{host}:{port}");
     let addrs: Vec<SocketAddr> = addr_str
@@ -946,21 +1091,7 @@ fn http_post_json(
 
     let mut raw = String::new();
     let _ = stream.read_to_string(&mut raw);
-    let (head, resp_body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
-    let mut lines = head.lines();
-    let status = lines
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
-    let mut new_sid = None;
-    for hl in lines {
-        if let Some((k, v)) = hl.split_once(':')
-            && k.trim().eq_ignore_ascii_case("mcp-session-id") {
-                new_sid = Some(v.trim().to_string());
-            }
-    }
-    Ok((status, new_sid, resp_body.to_string()))
+    Ok(parse_raw_http_response(&raw))
 }
 
 #[cfg(windows)]
@@ -1289,5 +1420,33 @@ mod win_http {
                 String::from_utf8_lossy(&resp_bytes).into_owned(),
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_url_parts_and_ports() {
+        assert_eq!(
+            parse_url_parts("https://api.example.com/mcp").unwrap(),
+            (true, String::from("api.example.com"), 443, String::from("/mcp"))
+        );
+        assert_eq!(
+            parse_url_parts("http://127.0.0.1:8192/rpc").unwrap(),
+            (false, String::from("127.0.0.1"), 8192, String::from("/rpc"))
+        );
+        assert!(parse_url_parts("ftp://example.com").is_err());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn decodes_http_chunked_transfer_encoding() {
+        let raw = "HTTP/1.1 200 OK\r\nMcp-Session-Id: sid-9\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+        let (st, sid, body) = parse_raw_http_response(raw);
+        assert_eq!(st, 200);
+        assert_eq!(sid.as_deref(), Some("sid-9"));
+        assert_eq!(body, "hello world");
     }
 }

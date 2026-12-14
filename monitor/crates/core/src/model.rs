@@ -526,6 +526,35 @@ impl AppState {
         }
     }
 
+    pub fn reload_config(&mut self, new_cfg: LoadedConfig) {
+        let mut next_runtimes = Vec::with_capacity(new_cfg.servers.len());
+        for spec in &new_cfg.servers {
+            if let Some(prev_idx) = self
+                .config
+                .servers
+                .iter()
+                .position(|old| old.name == spec.name)
+            {
+                let mut rt = self.runtimes[prev_idx].clone();
+                if spec.disabled {
+                    rt.state = SemaphoreState::Disabled;
+                } else if matches!(rt.state, SemaphoreState::Disabled) {
+                    rt.state = SemaphoreState::Idle;
+                }
+                next_runtimes.push(rt);
+            } else {
+                next_runtimes.push(ServerRuntime::from_spec(spec));
+            }
+        }
+        self.config = new_cfg;
+        self.runtimes = next_runtimes;
+        self.selected_node = None;
+        self.hovered_node = None;
+        self.inspector_tools_mode = false;
+        self.inspector_tool_page = 0;
+        self.rebuild_layout();
+    }
+
     pub fn visible_server_indices(&self) -> Vec<usize> {
         let mut out = Vec::new();
         for (i, srv) in self.config.servers.iter().enumerate() {
@@ -1620,5 +1649,46 @@ mod tests {
         assert_eq!(state.hash_state, HashMatchState::Mismatch);
         assert_eq!(state.hash_mismatched, 1);
         assert!(state.hash_diff_line.contains("DIFF v1"));
+    }
+
+    #[test]
+    fn reloads_config_preserving_runtime_history() {
+        let cfg1 = parse_mcp_config_json(
+            r#"{"mcpServers":{"ahk-mcp":{"command":"ahk-mcp.exe"},"old":{"command":"old.exe"}}}"#,
+            "mcp1",
+        );
+        let loaded1 = LoadedConfig {
+            servers: cfg1,
+            config_label: String::from("mcp1"),
+            ..Default::default()
+        };
+        let mut state = AppState::new(loaded1, FilterMode::All);
+        state.apply_update(ProbeUpdate {
+            server_name: String::from("ahk-mcp"),
+            state: SemaphoreState::Ok,
+            rtt_ms: Some(42),
+            protocol_version: String::from("2025-03-26"),
+            server_name_info: String::from("ahk-mcp"),
+            server_version_info: String::from("1.0"),
+            tool_count: 8,
+            tool_preview: Vec::new(),
+            all_tools: alloc::vec![String::from("run")],
+            error: String::new(),
+            telemetry: None,
+        });
+
+        let cfg2 = parse_mcp_config_json(
+            r#"{"mcpServers":{"ahk-mcp":{"command":"ahk-mcp.exe"},"new":{"command":"new.exe"}}}"#,
+            "mcp2",
+        );
+        state.reload_config(LoadedConfig {
+            servers: cfg2,
+            config_label: String::from("mcp2"),
+            ..Default::default()
+        });
+        assert_eq!(state.runtimes.len(), 2);
+        assert_eq!(state.runtimes[0].rtt_history, alloc::vec![42]);
+        assert_eq!(state.runtimes[0].tool_count, 8);
+        assert_eq!(state.runtimes[1].state, SemaphoreState::Idle);
     }
 }

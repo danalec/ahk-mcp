@@ -586,7 +586,8 @@ void WebUiServer::HandleClient(const std::shared_ptr<HttpClient> &client)
 
     if (req.method == "get" && (req.path == "/" || req.path == "/index.html"))
     {
-        std::string html = web_ui_detail::BuildWebUiHtml(Token());
+        std::string mon_theme = ui_themes::ReadMonitorThemeSlug();
+        std::string html = web_ui_detail::BuildWebUiHtml(Token(), mon_theme);
         SendHttpResponse(s, 200, "OK", "text/html; charset=utf-8", html);
         return;
     }
@@ -603,6 +604,7 @@ void WebUiServer::HandleClient(const std::shared_ptr<HttpClient> &client)
         info.Set("dapPort", json::Value::Int(dap_run ? (int64_t)dap_->TcpPort() : 0));
         info.Set("pid", json::Value::Int((int64_t)GetCurrentProcessId()));
         info.Set("sessionsCount", json::Value::Int((int64_t)sessions_.ListSessions().size()));
+        info.Set("monitorTheme", json::Value::String(ui_themes::ReadMonitorThemeSlug()));
         SendJsonResponse(s, 200, "OK", info);
         return;
     }
@@ -677,6 +679,11 @@ void WebUiServer::HandleClient(const std::shared_ptr<HttpClient> &client)
             qcv.notify_one();
         });
 
+        std::wstring mon_path = ui_themes::GetMonitorStatePathW();
+        uint64_t last_mon_mtime = ui_themes::GetFileWriteTime64(mon_path);
+        std::string last_mon_theme = ui_themes::ReadMonitorThemeSlug();
+        ULONGLONG last_mon_poll_ms = GetTickCount64();
+
         int idle_ticks = 0;
         while (!stop_.load() && client->sock.load() != INVALID_SOCKET)
         {
@@ -690,6 +697,28 @@ void WebUiServer::HandleClient(const std::shared_ptr<HttpClient> &client)
             }
             if (stop_.load() || client->sock.load() == INVALID_SOCKET)
                 break;
+
+            ULONGLONG now_ms = GetTickCount64();
+            if (now_ms - last_mon_poll_ms >= 500)
+            {
+                last_mon_poll_ms = now_ms;
+                uint64_t mtime = ui_themes::GetFileWriteTime64(mon_path);
+                if (mtime != 0 && mtime != last_mon_mtime)
+                {
+                    last_mon_mtime = mtime;
+                    std::string cur_theme = ui_themes::ReadMonitorThemeSlug();
+                    if (!cur_theme.empty() && cur_theme != last_mon_theme)
+                    {
+                        last_mon_theme = cur_theme;
+                        json::Value td = json::Value::Object();
+                        td.Set("theme", json::Value::String(cur_theme));
+                        std::string frame = "event: theme\ndata: " + json::Dump(td) + "\n\n";
+                        if (!SendAllSocket(s, frame))
+                            break;
+                    }
+                }
+            }
+
             if (batch.empty())
             {
                 if (++idle_ticks >= 40)
@@ -807,6 +836,44 @@ void WebUiServer::HandleClient(const std::shared_ptr<HttpClient> &client)
                                        : empty_args;
         json::Value res = registry_.CallTool(tool, targs);
         SendJsonResponse(s, 200, "OK", res);
+        return;
+    }
+
+    if (req.method == "post" && req.path == "/api/theme")
+    {
+        if (req.token.empty() || req.token != Token())
+        {
+            json::Value err = json::Value::Object();
+            err.Set("ok", json::Value::Bool(false));
+            err.Set("error", json::Value::String("unauthorized: missing or invalid X-AHK-Token"));
+            SendJsonResponse(s, 401, "Unauthorized", err);
+            return;
+        }
+        json::Value body_doc;
+        if (!json::Parse(req.body, body_doc) || !body_doc.IsObject())
+        {
+            json::Value err = json::Value::Object();
+            err.Set("ok", json::Value::Bool(false));
+            err.Set("error", json::Value::String("invalid JSON request body"));
+            SendJsonResponse(s, 400, "Bad Request", err);
+            return;
+        }
+        std::string raw_theme = body_doc.find("theme") ? body_doc.find("theme")->AsString() : std::string();
+        std::string slug = ui_themes::NormalizeKnownTheme(raw_theme);
+        if (slug.empty())
+        {
+            json::Value err = json::Value::Object();
+            err.Set("ok", json::Value::Bool(false));
+            err.Set("error", json::Value::String("unknown theme id"));
+            SendJsonResponse(s, 400, "Bad Request", err);
+            return;
+        }
+        bool saved = ui_themes::WriteMonitorThemeSlug(slug);
+        json::Value ok = json::Value::Object();
+        ok.Set("ok", json::Value::Bool(true));
+        ok.Set("theme", json::Value::String(slug));
+        ok.Set("persisted", json::Value::Bool(saved));
+        SendJsonResponse(s, 200, "OK", ok);
         return;
     }
 

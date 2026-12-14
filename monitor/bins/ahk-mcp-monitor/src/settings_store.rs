@@ -42,6 +42,11 @@ pub fn load() -> PersistedSettings {
     }
 }
 
+pub fn modified_time() -> Option<std::time::SystemTime> {
+    let path = settings_path()?;
+    fs::metadata(path).ok()?.modified().ok()
+}
+
 pub fn save(settings: &PersistedSettings) {
     let Some(path) = settings_path() else {
         return;

@@ -152,9 +152,7 @@ std::string EscapeJsonForHtmlScript(const std::string &raw)
     return out;
 }
 
-const char kHtmlPart1[] = R"AHKHTML(<!DOCTYPE html>
-<html lang="en" data-theme="eva" data-hud="1">
-<head>
+const char kHtmlPart1[] = R"AHKHTML(<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AHK-MCP Time-Travel &amp; Trace Explorer</title>
@@ -764,14 +762,18 @@ bool ExportTraceHtml(const json::Value &bundle,
                      std::string &out_err)
 {
     std::string dumped = EscapeJsonForHtmlScript(json::Dump(bundle));
+    std::string mon_theme = ui_themes::ReadMonitorThemeSlug();
     out_html.clear();
     out_html.reserve(sizeof(kHtmlPart1) + sizeof(ui_themes::kThemesCss) + sizeof(kHtmlPart1b) + sizeof(kHtmlPart2) +
-                     sizeof(ui_themes::kThemesJs) + sizeof(kHtmlPart3) + sizeof(kHtmlPart4) + dumped.size() + 256);
+                     sizeof(ui_themes::kThemesJs) + sizeof(kHtmlPart3) + sizeof(kHtmlPart4) + dumped.size() + 384);
+    out_html.append(ui_themes::HtmlOpeningTag(mon_theme));
     out_html.append(kHtmlPart1);
     out_html.append(ui_themes::kThemesCss);
     out_html.append(kHtmlPart1b);
     out_html.append(kHtmlPart2);
-    out_html.append("<script>");
+    out_html.append("<script>window.__AHK_MONITOR_THEME__=");
+    out_html.append(json::Dump(json::Value::String(mon_theme)));
+    out_html.append(";</script>\n<script>");
     out_html.append(ui_themes::kThemesJs);
     out_html.append("</script>\n");
     out_html.append("<script>window.__AHK_TRACE__=");

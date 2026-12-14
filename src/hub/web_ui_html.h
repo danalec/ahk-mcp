@@ -9,9 +9,7 @@
 namespace hub {
 namespace web_ui_detail {
 
-inline const char kPart1[] = R"AHKUI(<!DOCTYPE html>
-<html lang="en" data-theme="eva" data-hud="1">
-<head>
+inline const char kPart1[] = R"AHKUI(<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AHK-MCP Live Inspector &amp; Co-Debugger</title>
@@ -42,11 +40,6 @@ button.acc{background:var(--acc);color:var(--acc-fg);border-color:var(--acc);fon
 .item{padding:4px 10px;border-bottom:1px solid var(--ln2);font-size:12px}
 .item:hover{background:var(--row-hov)}
 .badge{display:inline-block;padding:1px 5px;border-radius:var(--rad-sm);font-size:10.5px;font-weight:700;margin-right:5px}
-.b-ok{background:rgba(56,211,153,.16);color:var(--ok)}
-.b-warn{background:rgba(245,158,11,.18);color:var(--warn)}
-.b-err{background:rgba(239,68,68,.2);color:var(--err)}
-.b-inf{background:rgba(56,189,248,.16);color:var(--inf)}
-.b-vio{background:rgba(167,139,250,.18);color:var(--vio)}
 .code-line{display:grid;grid-template-columns:44px 1fr;gap:6px;padding:1px 8px;white-space:pre}
 .code-line.cur{background:var(--cur-bg);border-left:3px solid var(--alert)}
 .ln{color:var(--mut);text-align:right;user-select:none}
@@ -509,10 +502,29 @@ function connectSse(){
   es.addEventListener("output", ev => {
     try { const d = JSON.parse(ev.data); if (d.text) logRepl("[" + (d.category||"out") + "] " + d.text.trimEnd()); } catch(_){}
   });
+  es.addEventListener("theme", ev => {
+    try {
+      const d = JSON.parse(ev.data);
+      if (d.theme && window.__ahkApplyTheme){
+        const t = window.__ahkApplyTheme(d.theme, true);
+        const sel = document.getElementById("themeSel");
+        if (sel && sel.value !== t.id) sel.value = t.id;
+      }
+    } catch(_){}
+  });
 }
 
 (async function boot(){
-  if (window.__ahkInitTheme) window.__ahkInitTheme(document.getElementById("themeSel"));
+  if (window.__ahkInitTheme){
+    window.__ahkInitTheme(document.getElementById("themeSel"), function(t, byUser){
+      if (!byUser) return;
+      fetch("/api/theme", {
+        method:"POST",
+        headers:{"Content-Type":"application/json","X-AHK-Token":TOKEN},
+        body:JSON.stringify({theme:t.id})
+      }).catch(()=>{});
+    });
+  }
   try {
     const info = await apiGet("/api/info");
     document.getElementById("hubMeta").textContent =
@@ -528,16 +540,19 @@ function connectSse(){
 </html>
 )AHKUI";
 
-inline std::string BuildWebUiHtml(const std::string &token)
+inline std::string BuildWebUiHtml(const std::string &token, const std::string &monitor_theme = std::string())
 {
     std::string html;
     html.reserve(sizeof(kPart1) + sizeof(ui_themes::kThemesCss) + sizeof(kPart1b) + sizeof(kPart2) +
-                 sizeof(ui_themes::kThemesJs) + sizeof(kPart3) + sizeof(kPart4) + sizeof(kPart5) + 512);
+                 sizeof(ui_themes::kThemesJs) + sizeof(kPart3) + sizeof(kPart4) + sizeof(kPart5) + 640);
+    html.append(ui_themes::HtmlOpeningTag(monitor_theme));
     html.append(kPart1);
     html.append(ui_themes::kThemesCss);
     html.append(kPart1b);
     html.append("<script>window.__AHK_TOKEN__=");
     html.append(json::Dump(json::Value::String(token)));
+    html.append(";window.__AHK_MONITOR_THEME__=");
+    html.append(json::Dump(json::Value::String(ui_themes::NormalizeKnownTheme(monitor_theme))));
     html.append(";</script>\n");
     html.append(kPart2);
     html.append("<script>");

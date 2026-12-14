@@ -39,6 +39,11 @@ def main():
 
     tmp_appdata = tempfile.mkdtemp(prefix="ahk-webui-appdata-")
     disc_file = os.path.join(tmp_appdata, "ahk-mcp", "live-hub.json")
+    mon_dir = os.path.join(tmp_appdata, "ahk-mcp-monitor")
+    os.makedirs(mon_dir, exist_ok=True)
+    mon_state = os.path.join(mon_dir, "state.json")
+    with open(mon_state, "w", encoding="utf-8") as fh:
+        json.dump({"theme": "nord", "pinned": True}, fh)
 
     c = HubClient(env={"LOCALAPPDATA": tmp_appdata})
     sse_stop = threading.Event()
@@ -63,17 +68,19 @@ def main():
               disc.get("uiPort") == port and disc.get("dapPort") == dap_port and disc.get("uiUrl") == ui_url,
               repr(disc))
 
-        # 2. Serve offline SPA HTML + /api/info + Host/Token security enforcement
+        # 2. Serve offline SPA HTML + /api/info + Host/Token security enforcement + monitor theme sync
         st, _, html_raw = http_req("127.0.0.1", port, "GET", "/")
         html = html_raw.decode("utf-8", errors="replace")
-        check("GET / serves self-contained Live Inspector SPA HTML with injected token",
-              st == 200 and "AHK-MCP LIVE INSPECTOR" in html and token in html and "Render Window Now" in html,
+        check("GET / serves self-contained Live Inspector SPA HTML with injected token & monitor theme",
+              st == 200 and "AHK-MCP LIVE INSPECTOR" in html and token in html and "Render Window Now" in html
+              and 'data-theme="nord"' in html and 'window.__AHK_MONITOR_THEME__="nord"' in html,
               f"status={st} len={len(html)}")
 
         st_info, _, info_raw = http_req("127.0.0.1", port, "GET", "/api/info")
         info = json.loads(info_raw.decode("utf-8"))
-        check("GET /api/info returns matching port, pid & dapPort",
-              st_info == 200 and info.get("uiPort") == port and info.get("dapPort") == dap_port,
+        check("GET /api/info returns matching port, pid, dapPort & monitorTheme",
+              st_info == 200 and info.get("uiPort") == port and info.get("dapPort") == dap_port
+              and info.get("monitorTheme") == "nord",
               repr(info))
 
         st_noauth, _, _ = http_req(
@@ -201,11 +208,24 @@ def main():
               and st_es == 200 and "speedscope.app" in es_doc.get("$schema", ""),
               f"eh={st_eh} es={st_es}")
 
+        st_theme, _, th_raw = http_req(
+            "127.0.0.1", port, "POST", "/api/theme",
+            body=json.dumps({"theme": "synthwave"}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-AHK-Token": token},
+        )
+        th_doc = json.loads(th_raw.decode("utf-8"))
+        with open(mon_state, "r", encoding="utf-8") as fh:
+            mon_after = json.load(fh)
+        check("POST /api/theme updates monitor state.json while preserving existing settings",
+              st_theme == 200 and th_doc.get("ok") is True and th_doc.get("theme") == "synthwave"
+              and mon_after.get("theme") == "synthwave" and mon_after.get("pinned") is True,
+              repr((st_theme, th_doc, mon_after)))
+
         c.tool("debug_terminate", {"session_id": sid})
-        time.sleep(0.2)
+        time.sleep(0.65)
         sse_types = {t for t, _ in sse_events}
-        check("SSE /api/events streamed real-time session_created, dialog & terminated events",
-              {"session_created", "dialog"}.issubset(sse_types),
+        check("SSE /api/events streamed real-time session_created, dialog & theme sync events",
+              {"session_created", "dialog", "theme"}.issubset(sse_types),
               repr(sse_events))
     finally:
         sse_stop.set()

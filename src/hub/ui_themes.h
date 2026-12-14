@@ -3,8 +3,141 @@
 
 #pragma once
 
+#include "../common/encoding.h"
+#include "../common/json.h"
+
+#include <windows.h>
+#include <cstdint>
+#include <cstring>
+#include <string>
+
 namespace hub {
 namespace ui_themes {
+
+inline std::string SanitizeThemeSlug(const std::string &raw)
+{
+    std::string low = enc::ToLowerAscii(enc::TrimAscii(raw));
+    std::string out;
+    out.reserve(low.size());
+    for (char c : low)
+    {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
+            out.push_back(c);
+    }
+    return out;
+}
+
+inline std::string NormalizeKnownTheme(const std::string &raw)
+{
+    static const char *const kKnown[] = {
+        "eva", "obsidian", "amber", "nord", "oled", "crt", "synthwave",
+        "silver", "dracula", "gruvbox", "mocha", "solarized", "tr808", "barbie"
+    };
+    std::string slug = SanitizeThemeSlug(raw);
+    for (const char *k : kKnown)
+    {
+        if (slug == k)
+            return slug;
+    }
+    return std::string();
+}
+
+inline std::wstring GetMonitorStatePathW()
+{
+    std::wstring base = enc::EnvW(L"LOCALAPPDATA");
+    if (base.empty())
+        base = enc::EnvW(L"APPDATA");
+    if (base.empty())
+        return std::wstring();
+    while (!base.empty() && (base.back() == L'\\' || base.back() == L'/'))
+        base.pop_back();
+    return base + L"\\ahk-mcp-monitor\\state.json";
+}
+
+inline uint64_t GetFileWriteTime64(const std::wstring &path)
+{
+    if (path.empty())
+        return 0;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad))
+        return 0;
+    return ((uint64_t)fad.ftLastWriteTime.dwHighDateTime << 32) |
+           (uint64_t)fad.ftLastWriteTime.dwLowDateTime;
+}
+
+inline std::string ReadMonitorStateTextW(const std::wstring &path)
+{
+    if (path.empty())
+        return std::string();
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return std::string();
+    LARGE_INTEGER sz{};
+    std::string txt;
+    if (GetFileSizeEx(h, &sz) && sz.QuadPart > 0 && sz.QuadPart < 262144)
+    {
+        txt.resize((size_t)sz.QuadPart);
+        DWORD rd = 0;
+        if (ReadFile(h, &txt[0], (DWORD)txt.size(), &rd, nullptr))
+            txt.resize((size_t)rd);
+        else
+            txt.clear();
+    }
+    CloseHandle(h);
+    return txt;
+}
+
+inline std::string ReadMonitorThemeSlug()
+{
+    std::string txt = ReadMonitorStateTextW(GetMonitorStatePathW());
+    if (txt.empty())
+        return std::string();
+    json::Value doc;
+    if (!json::Parse(txt, doc) || !doc.IsObject())
+        return std::string();
+    const json::Value *tv = doc.find("theme");
+    if (!tv || !tv->IsString())
+        return std::string();
+    return NormalizeKnownTheme(tv->AsString());
+}
+
+inline bool WriteMonitorThemeSlug(const std::string &theme_slug)
+{
+    std::string clean = NormalizeKnownTheme(theme_slug);
+    std::wstring path = GetMonitorStatePathW();
+    if (clean.empty() || path.empty())
+        return false;
+
+    size_t slash = path.find_last_of(L"\\/");
+    if (slash != std::wstring::npos)
+        CreateDirectoryW(path.substr(0, slash).c_str(), nullptr);
+
+    json::Value doc;
+    std::string existing = ReadMonitorStateTextW(path);
+    if (existing.empty() || !json::Parse(existing, doc) || !doc.IsObject())
+        doc = json::Value::Object();
+    doc.Set("theme", json::Value::String(clean));
+
+    std::string out = json::Dump(doc);
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    DWORD written = 0;
+    BOOL ok = WriteFile(h, out.data(), (DWORD)out.size(), &written, nullptr);
+    CloseHandle(h);
+    return ok != FALSE && written == out.size();
+}
+
+inline std::string HtmlOpeningTag(const std::string &monitor_theme)
+{
+    std::string eff = NormalizeKnownTheme(monitor_theme);
+    if (eff.empty())
+        eff = "eva";
+    return std::string("<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"") + eff +
+           "\" data-hud=\"" + (eff == "eva" ? "1" : "0") + "\">\n";
+}
 
 inline const char kThemesCss[] = R"AHKTHEME(
 :root{
@@ -39,6 +172,14 @@ html[data-hud="1"] .card h3{
   text-transform:uppercase;letter-spacing:.8px;
   color:var(--fg2);border-bottom:1px solid var(--ln2);
 }
+html[data-hud="1"] .badge{
+  border:1px solid color-mix(in srgb,currentColor 42%,transparent);
+}
+.b-ok{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.b-warn{background:color-mix(in srgb,var(--warn) 20%,transparent);color:var(--warn)}
+.b-err{background:color-mix(in srgb,var(--err) 22%,transparent);color:var(--err)}
+.b-inf{background:color-mix(in srgb,var(--inf) 18%,transparent);color:var(--inf)}
+.b-vio{background:color-mix(in srgb,var(--vio) 18%,transparent);color:var(--vio)}
 )AHKTHEME";
 
 inline const char kThemesJs[] = R"AHKTHEME(
@@ -149,7 +290,7 @@ var VARS = [
   ["--bar-bg","barBg"],["--row-hov","rowHov"],["--cur-bg","curBg"],
   ["--rad","rad"],["--rad-sm","radSm"]
 ];
-window.__ahkApplyTheme = function(id){
+window.__ahkApplyTheme = function(id, saveLocal){
   var t = MAP[id] || MAP.eva;
   var root = document.documentElement;
   root.dataset.theme = t.id;
@@ -157,15 +298,18 @@ window.__ahkApplyTheme = function(id){
   VARS.forEach(function(pair){
     root.style.setProperty(pair[0], t[pair[1]] != null ? t[pair[1]] : DEFAULTS[pair[1]]);
   });
-  try{ localStorage.setItem("ahk-mcp-theme", t.id); }catch(_){}
+  if (saveLocal !== false){
+    try{ localStorage.setItem("ahk-mcp-theme", t.id); }catch(_){}
+  }
   return t;
 };
 window.__ahkInitTheme = function(sel, onChange){
   var qp = "";
   try{ qp = (new URLSearchParams(location.search).get("theme") || "").toLowerCase(); }catch(_){}
+  var mon = String(window.__AHK_MONITOR_THEME__ || "").toLowerCase();
   var saved = "";
   try{ saved = localStorage.getItem("ahk-mcp-theme") || ""; }catch(_){}
-  var initId = MAP[qp] ? qp : (MAP[saved] ? saved : "eva");
+  var initId = MAP[qp] ? qp : (MAP[mon] ? mon : (MAP[saved] ? saved : "eva"));
   if (sel){
     sel.innerHTML = "";
     window.__AHK_THEMES__.forEach(function(t){
@@ -175,12 +319,12 @@ window.__ahkInitTheme = function(sel, onChange){
     });
     sel.value = initId;
     sel.onchange = function(){
-      var t = window.__ahkApplyTheme(sel.value);
-      if (onChange) onChange(t);
+      var t = window.__ahkApplyTheme(sel.value, true);
+      if (onChange) onChange(t, true);
     };
   }
-  var cur = window.__ahkApplyTheme(initId);
-  if (onChange) onChange(cur);
+  var cur = window.__ahkApplyTheme(initId, true);
+  if (onChange) onChange(cur, false);
   return cur;
 };
 })();

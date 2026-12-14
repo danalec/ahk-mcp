@@ -847,12 +847,14 @@ fn run_windows_gui(
     let wake_hwnd = win.wake_handle();
     let mut probe_gen: u64 = 0;
 
+    let last_state_mtime = std::cell::Cell::new(settings_store::modified_time());
     let save_settings = |st: &AppState, w: &FloatingWindow| {
         let mut p = st.to_persisted();
         if let Some(entry) = w.current_placement() {
             upsert_placement(&mut p.placements, entry);
         }
         settings_store::save(&p);
+        last_state_mtime.set(settings_store::modified_time());
     };
 
     let start_probe_all = |st: &mut AppState, pgen: &mut u64, include_lazy: bool| {
@@ -912,10 +914,19 @@ fn run_windows_gui(
                 }
                 Event::Tick => {
                     tick = tick.wrapping_add(1);
-                    if tick.is_multiple_of(20)
-                        && state.set_live_hub(discover::discover_live_hub())
-                    {
-                        need_redraw = true;
+                    if tick.is_multiple_of(20) {
+                        if state.set_live_hub(discover::discover_live_hub()) {
+                            need_redraw = true;
+                        }
+                        let cur_mtime = settings_store::modified_time();
+                        if cur_mtime.is_some() && cur_mtime != last_state_mtime.get() {
+                            last_state_mtime.set(cur_mtime);
+                            let disk = settings_store::load();
+                            if disk.theme != state.theme {
+                                state.theme = disk.theme;
+                                need_redraw = true;
+                            }
+                        }
                     }
                     if state.tick_toast() {
                         need_redraw = true;
@@ -1614,8 +1625,10 @@ fn run_x11_gui(
     let wake_fd = win.wake_handle();
     let mut probe_gen: u64 = 0;
 
+    let last_state_mtime = std::cell::Cell::new(settings_store::modified_time());
     let save_settings = |st: &AppState| {
         settings_store::save(&st.to_persisted());
+        last_state_mtime.set(settings_store::modified_time());
     };
 
     let start_probe_all = |st: &mut AppState, pgen: &mut u64, include_lazy: bool| {
@@ -1669,10 +1682,19 @@ fn run_x11_gui(
                 Event::Closed => should_quit = true,
                 Event::Tick => {
                     tick = tick.wrapping_add(1);
-                    if tick.is_multiple_of(20)
-                        && state.set_live_hub(discover::discover_live_hub())
-                    {
-                        need_redraw = true;
+                    if tick.is_multiple_of(20) {
+                        if state.set_live_hub(discover::discover_live_hub()) {
+                            need_redraw = true;
+                        }
+                        let cur_mtime = settings_store::modified_time();
+                        if cur_mtime.is_some() && cur_mtime != last_state_mtime.get() {
+                            last_state_mtime.set(cur_mtime);
+                            let disk = settings_store::load();
+                            if disk.theme != state.theme {
+                                state.theme = disk.theme;
+                                need_redraw = true;
+                            }
+                        }
                     }
                     if state.tick_toast() {
                         need_redraw = true;

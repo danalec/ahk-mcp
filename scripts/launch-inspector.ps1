@@ -14,7 +14,7 @@
 param(
     [int]$Port = 7331,
     [int]$DapPort = 4711,
-    [string]$Theme = "eva",
+    [string]$Theme = "",
     [switch]$NoBrowser,
     [switch]$ForceNew,
     [switch]$Detached
@@ -31,6 +31,18 @@ $HubExe = $HubExeCandidates | Where-Object { Test-Path $_ } | Select-Object -Fir
 if (-not $HubExe) { $HubExe = $HubExeCandidates[0] }
 $LocalBase = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [System.IO.Path]::GetTempPath() }
 $LiveHubFile = Join-Path (Join-Path $LocalBase "ahk-mcp") "live-hub.json"
+
+if (-not $Theme) {
+    $monStateBase = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } elseif ($env:APPDATA) { $env:APPDATA } else { "" }
+    $monStateFile = if ($monStateBase) { Join-Path (Join-Path $monStateBase "ahk-mcp-monitor") "state.json" } else { "" }
+    if ($monStateFile -and (Test-Path -LiteralPath $monStateFile)) {
+        try {
+            $monDoc = Get-Content -Raw -LiteralPath $monStateFile | ConvertFrom-Json
+            if ($monDoc.theme) { $Theme = ([string]$monDoc.theme).Trim().ToLowerInvariant() }
+        } catch { }
+    }
+    if (-not $Theme) { $Theme = "eva" }
+}
 
 function Test-LoopbackPort([int]$TargetPort) {
     if ($TargetPort -le 0 -or $TargetPort -gt 65535) { return $false }

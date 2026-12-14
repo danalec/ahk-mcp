@@ -23,10 +23,8 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-use ahk_mcp_monitor_core::model::HashMatchState;
 use ahk_mcp_monitor_core::model::{
-    AppState, FilterMode, NodeKind, ParityResult, ParityState, ProbeUpdate,
+    AppState, FilterMode, HashMatchState, NodeKind, ParityResult, ParityState, ProbeUpdate,
 };
 use ahk_mcp_monitor_core::config::{LoadedConfig, TransportSpec, sanitize_display_target};
 use ahk_mcp_monitor_core::hit::{HitTarget, hit_test, is_interactive};
@@ -55,7 +53,7 @@ struct CliOpts {
     help: bool,
 }
 
-fn parse_args() -> CliOpts {
+fn parse_args() -> Result<CliOpts, String> {
     let args: Vec<String> = env::args().collect();
     let mut opts = CliOpts {
         config: None,
@@ -78,11 +76,17 @@ fn parse_args() -> CliOpts {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--config" if i + 1 < args.len() => {
+            "--config" => {
+                if i + 1 >= args.len() {
+                    return Err(String::from("--config requires a path"));
+                }
                 i += 1;
                 opts.config = Some(PathBuf::from(&args[i]));
             }
-            "--oracles" if i + 1 < args.len() => {
+            "--oracles" => {
+                if i + 1 >= args.len() {
+                    return Err(String::from("--oracles requires a path"));
+                }
                 i += 1;
                 opts.oracles = Some(PathBuf::from(&args[i]));
             }
@@ -92,30 +96,48 @@ fn parse_args() -> CliOpts {
             "--smoke" => opts.smoke = true,
             "--mini" => opts.mini = true,
             "--probe-lazy" => opts.probe_lazy = true,
-            "--theme" if i + 1 < args.len() => {
+            "--theme" => {
+                if i + 1 >= args.len() {
+                    return Err(String::from("--theme requires a theme name"));
+                }
                 i += 1;
-                opts.theme = ThemeId::from_name(&args[i]);
+                opts.theme = Some(
+                    ThemeId::from_name(&args[i])
+                        .ok_or_else(|| format!("unknown theme '{}' (see --list-themes)", args[i]))?,
+                );
             }
             "--list-themes" => opts.list_themes = true,
-            "--dump-bmp" if i + 1 < args.len() => {
+            "--dump-bmp" => {
+                if i + 1 >= args.len() {
+                    return Err(String::from("--dump-bmp requires a file path"));
+                }
                 i += 1;
                 opts.dump_bmp = Some(PathBuf::from(&args[i]));
             }
-            "--dump-mini-bmp" if i + 1 < args.len() => {
+            "--dump-mini-bmp" => {
+                if i + 1 >= args.len() {
+                    return Err(String::from("--dump-mini-bmp requires a file path"));
+                }
                 i += 1;
                 opts.dump_mini_bmp = Some(PathBuf::from(&args[i]));
             }
             "--no-probe" => opts.no_probe = true,
-            "--interval" if i + 1 < args.len() => {
+            "--interval" => {
+                if i + 1 >= args.len() {
+                    return Err(String::from("--interval requires a number of seconds"));
+                }
                 i += 1;
-                opts.interval_secs = Some(args[i].parse::<u64>().unwrap_or(0));
+                let secs = args[i]
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --interval value '{}'", args[i]))?;
+                opts.interval_secs = Some(secs);
             }
             "--help" | "-h" => opts.help = true,
-            _ => {}
+            other => return Err(format!("unknown argument '{other}' (use --help)")),
         }
         i += 1;
     }
-    opts
+    Ok(opts)
 }
 
 fn print_help() {
@@ -293,8 +315,20 @@ fn print_themes() {
     }
 }
 
+fn has_headless_failure(state: &AppState) -> bool {
+    state.count_err > 0
+        || state.hash_state == HashMatchState::Mismatch
+        || state.parity_state == ParityState::Diff
+}
+
 fn main() -> ExitCode {
-    let opts = parse_args();
+    let opts = match parse_args() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("ahk-mcp-monitor: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     if opts.help {
         print_help();
         return ExitCode::SUCCESS;
@@ -372,7 +406,7 @@ fn main() -> ExitCode {
         } else {
             print_check_table(&state);
         }
-        return if state.count_err > 0 {
+        return if has_headless_failure(&state) {
             ExitCode::FAILURE
         } else {
             ExitCode::SUCCESS
@@ -418,7 +452,7 @@ fn run_headless_fallback(mut state: AppState, opts: &CliOpts) -> ExitCode {
         }
     }
     print_check_table(&state);
-    if state.count_err > 0 {
+    if has_headless_failure(&state) {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
@@ -426,9 +460,14 @@ fn run_headless_fallback(mut state: AppState, opts: &CliOpts) -> ExitCode {
 }
 
 fn print_check_table(state: &AppState) {
+    let tp = state
+        .config
+        .tool_profile
+        .as_deref()
+        .unwrap_or("full");
     println!(
-        "AHK-MCP PATCHBAY MONITOR  |  config: {}",
-        state.config.config_label
+        "AHK-MCP PATCHBAY MONITOR  |  config: {}  |  toolProfile: {}",
+        state.config.config_label, tp
     );
     println!(
         "Summary: OK={}  WARN={}  ERR={}  OFF={}  |  SHA-256: [{}] {}/{}{}  |  Parity: [{}]  |  DBG: {}",
@@ -614,7 +653,17 @@ fn print_json_report(state: &AppState) {
         .collect();
 
     let mut root_fields = vec![
-        (String::from("ok"), JsonValue::Bool(state.count_err == 0)),
+        (String::from("ok"), JsonValue::Bool(!has_headless_failure(state))),
+        (
+            String::from("toolProfile"),
+            JsonValue::Str(
+                state
+                    .config
+                    .tool_profile
+                    .clone()
+                    .unwrap_or_else(|| String::from("full")),
+            ),
+        ),
         (String::from("okCount"), JsonValue::Int(state.count_ok as i64)),
         (
             String::from("warnCount"),
@@ -838,6 +887,7 @@ fn run_windows_gui(
                             opts.oracles.as_deref(),
                         );
                         state.reload_config(new_cfg);
+                        refresh_hashes(&mut state);
                         state.show_toast("CONFIG RELOADED");
                         start_probe_all(&mut state, &mut probe_gen, false);
                         last_probe = Instant::now();
@@ -1579,6 +1629,7 @@ fn run_x11_gui(
                             opts.oracles.as_deref(),
                         );
                         state.reload_config(new_cfg);
+                        refresh_hashes(&mut state);
                         state.show_toast("CONFIG RELOADED");
                         start_probe_all(&mut state, &mut probe_gen, false);
                         last_probe = Instant::now();

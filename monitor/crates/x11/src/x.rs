@@ -33,6 +33,8 @@ pub const LeaveWindowMask: c_long = 1 << 5;
 pub const PointerMotionMask: c_long = 1 << 6;
 pub const ExposureMask: c_long = 1 << 15;
 pub const StructureNotifyMask: c_long = 1 << 17;
+pub const SubstructureNotifyMask: c_long = 1 << 19;
+pub const SubstructureRedirectMask: c_long = 1 << 20;
 
 pub const KeyPress: c_int = 2;
 pub const ButtonPress: c_int = 4;
@@ -107,32 +109,65 @@ pub struct XSetWindowAttributes {
     pub cursor: Cursor,
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct XButtonOrMotionEvent {
+    type_: c_int,
+    serial: c_ulong,
+    send_event: Bool,
+    display: *mut Display,
+    window: Window,
+    root: Window,
+    subwindow: Window,
+    time: c_ulong,
+    x: c_int,
+    y: c_int,
+    x_root: c_int,
+    y_root: c_int,
+    state: c_uint,
+    button: c_uint,
+    same_screen: Bool,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct XClientMessageEvent {
+    type_: c_int,
+    serial: c_ulong,
+    send_event: Bool,
+    display: *mut Display,
+    window: Window,
+    message_type: Atom,
+    format: c_int,
+    data: [c_long; 5],
+}
+
 pub fn ev_type(e: &XEvent) -> c_int {
-    e.data[0] as c_int
+    unsafe { *(e as *const XEvent).cast::<c_int>() }
 }
 pub fn ev_x(e: &XEvent) -> i32 {
-    e.data[8] as i32
+    unsafe { (*(e as *const XEvent).cast::<XButtonOrMotionEvent>()).x }
 }
 pub fn ev_y(e: &XEvent) -> i32 {
-    (e.data[8] >> 32) as i32
+    unsafe { (*(e as *const XEvent).cast::<XButtonOrMotionEvent>()).y }
 }
 pub fn ev_x_root(e: &XEvent) -> i32 {
-    e.data[9] as i32
+    unsafe { (*(e as *const XEvent).cast::<XButtonOrMotionEvent>()).x_root }
 }
 pub fn ev_y_root(e: &XEvent) -> i32 {
-    (e.data[9] >> 32) as i32
+    unsafe { (*(e as *const XEvent).cast::<XButtonOrMotionEvent>()).y_root }
 }
 pub fn ev_state(e: &XEvent) -> u32 {
-    e.data[10] as u32
+    unsafe { (*(e as *const XEvent).cast::<XButtonOrMotionEvent>()).state }
 }
 pub fn ev_button(e: &XEvent) -> u32 {
-    (e.data[10] >> 32) as u32
+    unsafe { (*(e as *const XEvent).cast::<XButtonOrMotionEvent>()).button }
 }
 pub fn ev_client_data0(e: &XEvent) -> c_ulong {
-    e.data[7]
+    unsafe { (*(e as *const XEvent).cast::<XClientMessageEvent>()).data[0] as c_ulong }
 }
 pub fn ev_time(e: &XEvent) -> c_ulong {
-    e.data[7]
+    unsafe { (*(e as *const XEvent).cast::<XButtonOrMotionEvent>()).time }
 }
 
 const RTLD_LAZY: c_int = 1;
@@ -294,12 +329,13 @@ xfn!(34, XUngrabPointer(display: *mut Display, time: c_ulong) -> c_int);
 xfn!(35, XFreeCursor(display: *mut Display, cursor: Cursor) -> c_int);
 
 pub fn set_client_message(e: &mut XEvent, window: Window, msg_type: Atom, data: &[c_long; 5]) {
-    e.data[0] = ClientMessage as c_ulong;
-    e.data[4] = window;
-    e.data[5] = msg_type;
-    e.data[6] = 32;
-    for (dst, src) in e.data[7..12].iter_mut().zip(data.iter()) {
-        *dst = *src as c_ulong;
+    unsafe {
+        let cm = &mut *(e as *mut XEvent).cast::<XClientMessageEvent>();
+        cm.type_ = ClientMessage;
+        cm.window = window;
+        cm.message_type = msg_type;
+        cm.format = 32;
+        cm.data = *data;
     }
 }
 

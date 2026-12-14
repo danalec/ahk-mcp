@@ -750,16 +750,27 @@ fn cleanup_child(child: &mut Child) {
     let _ = child.wait();
 }
 
+fn connect_first_addr(addrs: &[SocketAddr], timeout: Duration) -> Result<TcpStream, String> {
+    if addrs.is_empty() {
+        return Err(String::from("no socket address"));
+    }
+    let mut last_err = String::from("connect failed");
+    for addr in addrs {
+        match TcpStream::connect_timeout(addr, timeout) {
+            Ok(s) => return Ok(s),
+            Err(e) => last_err = format!("{e}"),
+        }
+    }
+    Err(last_err)
+}
+
 fn probe_tcp(spec: &ServerSpec, host_port: &str) -> ProbeUpdate {
     let t0 = Instant::now();
     let addrs: Vec<SocketAddr> = match host_port.to_socket_addrs() {
         Ok(it) => it.collect(),
         Err(e) => return err_update(&spec.name, format!("resolve failed: {e}")),
     };
-    let Some(addr) = addrs.first().copied() else {
-        return err_update(&spec.name, String::from("no socket address"));
-    };
-    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(4_000)) {
+    let mut stream = match connect_first_addr(&addrs, Duration::from_millis(4_000)) {
         Ok(s) => s,
         Err(e) => return err_update(&spec.name, format!("tcp connect failed: {e}")),
     };
@@ -771,7 +782,11 @@ fn probe_tcp(spec: &ServerSpec, host_port: &str) -> ProbeUpdate {
         return err_update(&spec.name, format!("tcp write failed: {e}"));
     }
 
-    let mut reader = BufReader::new(stream.try_clone().unwrap_or_else(|_| panic!("clone")));
+    let cloned = match stream.try_clone() {
+        Ok(s) => s,
+        Err(e) => return err_update(&spec.name, format!("tcp clone failed: {e}")),
+    };
+    let mut reader = BufReader::new(cloned);
     let mut line = String::new();
     let mut init_res = None;
     for _ in 0..8 {
@@ -896,10 +911,12 @@ fn parse_url_parts(url: &str) -> Result<(bool, String, u16, String), String> {
     } else {
         return Err(String::from("unsupported URL scheme"));
     };
-    let (authority, path) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, "/"),
+    let (authority, path_string) = match rest.find(['/', '?']) {
+        Some(idx) if rest.as_bytes()[idx] == b'?' => (&rest[..idx], format!("/{}", &rest[idx..])),
+        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
+        None => (rest, String::from("/")),
     };
+    let path = path_string.as_str();
     let (host, port) = if let Some(col) = authority.rfind(':') {
         let p_str = &authority[col + 1..];
         if let Ok(p) = p_str.parse::<u16>() {
@@ -1067,8 +1084,7 @@ fn http_post_json(
         .to_socket_addrs()
         .map_err(|e| format!("resolve failed: {e}"))?
         .collect();
-    let addr = addrs.first().copied().ok_or("no socket address")?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(4_000))
+    let mut stream = connect_first_addr(&addrs, Duration::from_millis(4_000))
         .map_err(|e| format!("http connect failed: {e}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(5_000)));
 
@@ -1089,8 +1105,22 @@ fn http_post_json(
         .write_all(req.as_bytes())
         .map_err(|e| format!("http write failed: {e}"))?;
 
-    let mut raw = String::new();
-    let _ = stream.read_to_string(&mut raw);
+    const MAX_HTTP_BYTES: usize = 2 * 1024 * 1024;
+    let mut raw_bytes = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if raw_bytes.len() + n > MAX_HTTP_BYTES {
+                    return Err(String::from("HTTP response exceeded 2 MiB limit"));
+                }
+                raw_bytes.extend_from_slice(&chunk[..n]);
+            }
+            Err(_) => break,
+        }
+    }
+    let raw = String::from_utf8_lossy(&raw_bytes);
     Ok(parse_raw_http_response(&raw))
 }
 

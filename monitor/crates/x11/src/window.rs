@@ -254,7 +254,13 @@ impl FloatingWindow {
                 self.net_wm_state,
                 &[action, self.net_wm_above as c_long, 0, 1, 0],
             );
-            XSendEvent(self.dpy, root, 0, StructureNotifyMask, &mut ev);
+            XSendEvent(
+                self.dpy,
+                root,
+                0,
+                SubstructureRedirectMask | SubstructureNotifyMask,
+                &mut ev,
+            );
             XFlush(self.dpy);
         }
     }
@@ -494,7 +500,7 @@ impl FloatingWindow {
                                 XK_Tab => Key::Tab,
                                 XK_F5 => Key::Refresh,
                                 _ => {
-                                    let mut buf = [0i8; 8];
+                                    let mut buf = [0 as c_char; 8];
                                     let n = XLookupString(
                                         &mut ev,
                                         buf.as_mut_ptr(),
@@ -502,7 +508,7 @@ impl FloatingWindow {
                                         core::ptr::null_mut(),
                                         core::ptr::null_mut(),
                                     );
-                                    if n == 1 && buf[0] >= 0x20 {
+                                    if n == 1 && (buf[0] as u8) >= 0x20 {
                                         Key::Char((buf[0] as u8) as char)
                                     } else {
                                         Key::Other

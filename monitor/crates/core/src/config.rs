@@ -67,6 +67,79 @@ pub fn is_secret_key(key: &str) -> bool {
         || upper.contains("CRED")
 }
 
+fn is_secret_arg_flag(arg: &str) -> bool {
+    let low = arg.to_ascii_lowercase();
+    low.contains("token")
+        || low.contains("secret")
+        || low.contains("password")
+        || low.contains("passwd")
+        || low.contains("api-key")
+        || low.contains("apikey")
+}
+
+fn sanitize_url_for_display(url: &str) -> String {
+    let mut out = if let Some(scheme_end) = url.find("://") {
+        let rest = &url[scheme_end + 3..];
+        let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let auth = &rest[..auth_end];
+        if let Some(at_pos) = auth.rfind('@') {
+            format!("{}://[redacted]@{}", &url[..scheme_end], &rest[at_pos + 1..])
+        } else {
+            url.to_string()
+        }
+    } else {
+        url.to_string()
+    };
+    if let Some(q_pos) = out.find('?') {
+        let (base, query_and_frag) = out.split_at(q_pos);
+        let (query, frag) = match query_and_frag.find('#') {
+            Some(f) => (&query_and_frag[1..f], &query_and_frag[f..]),
+            None => (&query_and_frag[1..], ""),
+        };
+        let mut parts = Vec::new();
+        for pair in query.split('&') {
+            if let Some((k, _)) = pair.split_once('=') {
+                if is_secret_key(k) {
+                    parts.push(format!("{k}=[redacted]"));
+                } else {
+                    parts.push(pair.to_string());
+                }
+            } else {
+                parts.push(pair.to_string());
+            }
+        }
+        out = format!("{base}?{}{frag}", parts.join("&"));
+    }
+    out
+}
+
+fn split_command_line(cmdline: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote = false;
+    let mut chars = cmdline.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                in_quote = !in_quote;
+            }
+            '\\' if in_quote && chars.peek() == Some(&'"') => {
+                cur.push(chars.next().unwrap());
+            }
+            c if c.is_whitespace() && !in_quote => {
+                if !cur.is_empty() {
+                    out.push(core::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 /// Format a safe, secret-free single-line target summary for UI & CLI display.
 pub fn sanitize_display_target(spec: &ServerSpec) -> String {
     match &spec.transport {
@@ -76,26 +149,46 @@ pub fn sanitize_display_target(spec: &ServerSpec) -> String {
                 short_cmd.to_string()
             } else {
                 let mut shown = Vec::new();
-                for (i, a) in args.iter().enumerate() {
-                    if i >= 2 {
+                let mut redact_next = false;
+                for a in args {
+                    if redact_next {
+                        redact_next = false;
+                        if shown.len() < 3 {
+                            shown.push(String::from("[redacted]"));
+                        }
+                        continue;
+                    }
+                    if shown.len() >= 2 {
                         shown.push(String::from("..."));
                         break;
+                    }
+                    if let Some((flag, _val)) = a.split_once('=')
+                        && is_secret_arg_flag(flag)
+                    {
+                        shown.push(format!("{flag}=[redacted]"));
+                        continue;
+                    }
+                    if is_secret_arg_flag(a) {
+                        redact_next = true;
+                        shown.push(a.clone());
+                        continue;
                     }
                     if a.len() > 28 && (a.contains('\\') || a.contains('/')) {
                         shown.push(short_basename(a).to_string());
                     } else {
-                        shown.push(a.clone());
+                        shown.push(sanitize_url_for_display(a));
                     }
                 }
                 format!("{} {}", short_cmd, shown.join(" "))
             }
         }
         TransportSpec::Http { url, headers } => {
+            let clean_url = sanitize_url_for_display(url);
             let secret_hdrs = headers.iter().filter(|(k, _)| is_secret_key(k)).count();
             if secret_hdrs > 0 {
-                format!("{url} [auth redacted]")
+                format!("{clean_url} [auth redacted]")
             } else {
-                url.clone()
+                clean_url
             }
         }
         TransportSpec::Tcp {
@@ -243,7 +336,7 @@ fn parse_server_entry(name: &str, val: &JsonValue, source_label: &str) -> Option
         }
     } else {
         let cmdline = val.get("commandLine").and_then(JsonValue::as_str)?;
-        let parts: Vec<String> = cmdline.split_whitespace().map(String::from).collect();
+        let parts = split_command_line(cmdline);
         let command = parts.first().cloned().unwrap_or_default();
         let args = if parts.len() > 1 {
             parts[1..].to_vec()
@@ -340,7 +433,7 @@ mod tests {
               "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "github_pat_SUPER_SECRET_123" }
             },
             "docmost": {
-              "serverUrl": "http://192.168.0.10:8088/mcp",
+              "serverUrl": "http://192.0.2.10:8088/mcp",
               "headers": { "Authorization": "Bearer super_secret_token" }
             }
           }

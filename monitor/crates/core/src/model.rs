@@ -1121,7 +1121,9 @@ impl AppState {
             let mut mismatched = 0usize;
             for o in &tel.oracles {
                 let local = self.local_hashes.iter().find(|lh| lh.name == o.name);
-                let disk_bad = local.map(|lh| lh.missing || !lh.matched).unwrap_or(false);
+                let disk_bad = local
+                    .map(|lh| lh.missing || (!lh.expected_sha256.is_empty() && !lh.matched))
+                    .unwrap_or(false);
                 if o.checksum_matched && !disk_bad {
                     matched += 1;
                 } else if disk_bad || !o.expected_sha256.is_empty() {
@@ -1164,8 +1166,12 @@ impl AppState {
                     (Some(o), ox86) => {
                         let l64 = self.local_hashes.iter().find(|lh| lh.name == o.name);
                         let l86 = ox86.and_then(|x| self.local_hashes.iter().find(|lh| lh.name == x.name));
-                        let bad64 = l64.map(|lh| lh.missing || !lh.matched).unwrap_or(false);
-                        let bad86 = l86.map(|lh| lh.missing || !lh.matched).unwrap_or(false);
+                        let bad64 = l64
+                            .map(|lh| lh.missing || (!lh.expected_sha256.is_empty() && !lh.matched))
+                            .unwrap_or(false);
+                        let bad86 = l86
+                            .map(|lh| lh.missing || (!lh.expected_sha256.is_empty() && !lh.matched))
+                            .unwrap_or(false);
                         let ok64 = o.checksum_matched && !bad64;
                         let ok86 = ox86.map(|x| x.checksum_matched && !bad86).unwrap_or(true);
                         let both_matched = ok64 && ok86;
@@ -1196,7 +1202,9 @@ impl AppState {
                     }
                     (None, Some(o)) => {
                         let l86 = self.local_hashes.iter().find(|lh| lh.name == o.name);
-                        let bad = l86.map(|lh| lh.missing || !lh.matched).unwrap_or(false);
+                        let bad = l86
+                            .map(|lh| lh.missing || (!lh.expected_sha256.is_empty() && !lh.matched))
+                            .unwrap_or(false);
                         let st = if o.checksum_matched && !bad {
                             SemaphoreState::Ok
                         } else if bad {

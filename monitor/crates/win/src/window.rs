@@ -167,23 +167,27 @@ impl Layer {
         (bitmap, raw.cast::<u32>(), prev)
     }
 
-    fn resize(&mut self, width: i32, height: i32) {
+    fn resize(&mut self, width: i32, height: i32) -> bool {
+        if width <= 0 || height <= 0 {
+            return false;
+        }
         if width == self.width && height == self.height {
-            return;
+            return !self.bits.is_null();
         }
         unsafe {
             let (bitmap, bits, prev) = Self::alloc_dib(self.dc, width, height);
-            if bitmap.is_null() || prev.is_null() {
+            if bitmap.is_null() || prev.is_null() || bits.is_null() {
                 if !bitmap.is_null() {
                     DeleteObject(bitmap);
                 }
-                return;
+                return false;
             }
             let old = core::mem::replace(&mut self.bitmap, bitmap);
             DeleteObject(old);
             self.bits = bits;
             self.width = width;
             self.height = height;
+            true
         }
     }
 }
@@ -396,21 +400,24 @@ impl FloatingWindow {
 
     pub fn resize_model(&mut self, model_w: i32, model_h: i32, zoom_percent: u32) {
         unsafe {
-            let st = &mut *self.state.as_ptr();
-            let zp = zoom_percent.clamp(85, 150);
-            let eff = ((st.screen_scale * zp) + 50) / 100;
-            if st.model_w == model_w && st.model_h == model_h && st.effective_scale == eff {
-                return;
-            }
-            st.model_w = model_w;
-            st.model_h = model_h;
-            st.zoom_percent = zp;
-            st.effective_scale = eff;
-            let dev_w = device_pixels(model_w as u32, eff) as i32;
-            let dev_h = device_pixels(model_h as u32, eff) as i32;
-            if let Some(layer) = st.layer.as_mut() {
-                layer.resize(dev_w, dev_h);
-            }
+            let (dev_w, dev_h) = {
+                let st = &mut *self.state.as_ptr();
+                let zp = zoom_percent.clamp(85, 150);
+                let eff = ((st.screen_scale * zp) + 50) / 100;
+                if st.model_w == model_w && st.model_h == model_h && st.effective_scale == eff {
+                    return;
+                }
+                st.model_w = model_w;
+                st.model_h = model_h;
+                st.zoom_percent = zp;
+                st.effective_scale = eff;
+                let dev_w = device_pixels(model_w as u32, eff) as i32;
+                let dev_h = device_pixels(model_h as u32, eff) as i32;
+                if let Some(layer) = st.layer.as_mut() {
+                    let _ = layer.resize(dev_w, dev_h);
+                }
+                (dev_w, dev_h)
+            };
             let mut wr = RECT::default();
             GetWindowRect(self.hwnd, &mut wr);
             let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
@@ -588,15 +595,17 @@ impl FloatingWindow {
 
     pub fn begin_drag(&self) {
         unsafe {
-            let st = &mut *self.state.as_ptr();
             let mut cursor = POINT::default();
             let mut wr = RECT::default();
             if GetCursorPos(&mut cursor) != 0 && GetWindowRect(self.hwnd, &mut wr) != 0 {
-                st.dragging = true;
-                st.drag_offset = POINT {
-                    x: cursor.x - wr.left,
-                    y: cursor.y - wr.top,
-                };
+                {
+                    let st = &mut *self.state.as_ptr();
+                    st.dragging = true;
+                    st.drag_offset = POINT {
+                        x: cursor.x - wr.left,
+                        y: cursor.y - wr.top,
+                    };
+                }
                 SetCapture(self.hwnd);
             }
         }
@@ -610,8 +619,7 @@ impl FloatingWindow {
             };
             let w = surface.width as i32;
             let h = surface.height as i32;
-            layer.resize(w, h);
-            if layer.bits.is_null() {
+            if !layer.resize(w, h) || layer.width != w || layer.height != h || layer.bits.is_null() {
                 return;
             }
             let slice = core::slice::from_raw_parts_mut(layer.bits, (w * h) as usize);
@@ -935,15 +943,18 @@ unsafe extern "system" fn wnd_proc(
             WM_MOUSEMOVE => {
                 if st.dragging {
                     let mut cursor = POINT::default();
+                    let drag_offset = st.drag_offset;
+                    let model_w = st.model_w;
+                    let eff = st.effective_scale;
                     if GetCursorPos(&mut cursor) != 0 {
                         let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
                         let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
                         let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
                         let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-                        let dev_w = device_pixels(st.model_w as u32, st.effective_scale) as i32;
-                        let nx = (cursor.x - st.drag_offset.x)
+                        let dev_w = device_pixels(model_w as u32, eff) as i32;
+                        let nx = (cursor.x - drag_offset.x)
                             .clamp(vx - dev_w + 64, vx + vw - 64);
-                        let ny = (cursor.y - st.drag_offset.y).clamp(vy, vy + vh - 40);
+                        let ny = (cursor.y - drag_offset.y).clamp(vy, vy + vh - 40);
                         SetWindowPos(
                             hwnd,
                             core::ptr::null_mut(),
@@ -1006,8 +1017,8 @@ unsafe extern "system" fn wnd_proc(
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
                 if st.dragging {
                     st.dragging = false;
-                    ReleaseCapture();
                     st.events.push_back(Event::DragEnded);
+                    ReleaseCapture();
                 }
                 0
             }

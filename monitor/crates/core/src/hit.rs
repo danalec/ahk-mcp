@@ -177,7 +177,7 @@ pub fn tooltip_for(state: &AppState, target: HitTarget) -> Option<String> {
         HitTarget::CloseBtn => Some(String::from("Close monitor [Esc]")),
         HitTarget::CopyBtn => Some(String::from("Copy diagnostics to clipboard [Ctrl+C]")),
         HitTarget::OpenBtn => Some(String::from("Open binary / config folder [O]")),
-        HitTarget::ToolsToggleBtn => Some(String::from("Toggle full MCP tools list [L]")),
+        HitTarget::ToolsToggleBtn => Some(String::from("Toggle full MCP tools list [Tab]")),
         HitTarget::ToolsPrevBtn => Some(String::from("Previous tools page [Left]")),
         HitTarget::ToolsNextBtn => Some(String::from("Next tools page [Right]")),
         HitTarget::Scrollbar => Some(String::from("Click to jump scroll [Wheel/PgUp/PgDn]")),

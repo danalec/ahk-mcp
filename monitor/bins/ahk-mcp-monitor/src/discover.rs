@@ -36,8 +36,8 @@ pub fn load_workspace_config(
         .map(PathBuf::from)
         .or_else(find_default_oracles_json);
 
-    if let Some(p) = oracles_path
-        && let Ok(text) = fs::read_to_string(&p) {
+    if let Some(p) = oracles_path.as_ref()
+        && let Ok(text) = fs::read_to_string(p) {
             parse_oracles_json(&text, &mut cfg);
         }
 
@@ -49,7 +49,7 @@ pub fn load_workspace_config(
     if !has_ahk_mcp
         && let Some(exe) = find_local_ahk_mcp() {
             let mut args = Vec::new();
-            if let Some(op) = find_default_oracles_json() {
+            if let Some(op) = oracles_path.as_ref() {
                 args.push(String::from("--config"));
                 args.push(op.to_string_lossy().into_owned());
             }

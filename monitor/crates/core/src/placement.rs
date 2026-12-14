@@ -67,15 +67,17 @@ pub fn restore(work: WorkRect, width: i32, height: i32, anchor: Anchor) -> Bound
         i64::from(area_w - width),
         i64::from(anchor.x.min(ANCHOR_SCALE)),
         scale,
-    ) as i32;
+    )
+    .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     let down = ratio(
         i64::from(area_h - height),
         i64::from(anchor.y.min(ANCHOR_SCALE)),
         scale,
-    ) as i32;
+    )
+    .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     Bounds {
-        x: work.left + across,
-        y: work.top + down,
+        x: work.left.saturating_add(across),
+        y: work.top.saturating_add(down),
         width,
         height,
     }

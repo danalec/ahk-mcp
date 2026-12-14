@@ -674,7 +674,7 @@ private:
                    "  :trace [N]          - show last N traced lines/Win32 calls\n"
                    "  :profile            - show top profiler hotspots\n"
                    "  :export [path]      - export self-contained Time-Travel HTML\n"
-                   "  :sessions           - list all active MCP/human sessions\n"
+                   "  :sessions           - list all active debug sessions\n"
                    "  :use <session_id>   - switch Co-Debug target session\n";
         }
         if (verb == ":sessions")

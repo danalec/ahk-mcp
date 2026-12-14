@@ -1,7 +1,7 @@
 {
   "name": "ahk-mcp-debug",
   "displayName": "AutoHotkey (ahk-mcp) Debugger & Live Inspector",
-  "description": "Native DAP debugger, DR0-DR3 hardware watchpoints, Hook virtualization, Time-Travel export, and AI+Human Co-Debugging for AutoHotkey v1/v2/v2.1/AHK_H.",
+  "description": "Native DAP debugger, DR0-DR3 hardware watchpoints, Hook virtualization, Time-Travel export, and Multi-Client Co-Debugging (MCP + DAP + Web UI) for AutoHotkey v1/v2/v2.1/AHK_H.",
   "version": "2.0.0",
   "publisher": "ahk-mcp",
   "engines": {
@@ -28,7 +28,7 @@
       },
       {
         "command": "ahk-mcp.pickSession",
-        "title": "AHK-MCP: Pick Active AI/MCP Session (Co-Debug)"
+        "title": "AHK-MCP: Pick Active Co-Debug Session"
       },
       {
         "command": "ahk-mcp.openLiveUi",
@@ -81,7 +81,7 @@
           {
             "type": "ahk-mcp",
             "request": "attach",
-            "name": "AHK: Co-Debug Active AI Session",
+            "name": "AHK: Co-Debug Active Session",
             "sessionId": "${command:ahk-mcp.pickSession}",
             "coDebug": true
           }
@@ -102,12 +102,12 @@
             }
           },
           {
-            "label": "AHK-MCP: Co-Debug Active AI Session",
+            "label": "AHK-MCP: Co-Debug Active Session",
             "description": "Connect to a live MCP session via ahk-mcp --co-debug / --dap-tcp",
             "body": {
               "type": "ahk-mcp",
               "request": "attach",
-              "name": "AHK: Co-Debug Active AI Session",
+              "name": "AHK: Co-Debug Active Session",
               "sessionId": "${command:ahk-mcp.pickSession}",
               "coDebug": true
             }

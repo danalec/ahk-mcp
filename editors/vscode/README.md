@@ -8,7 +8,7 @@ Native Debug Adapter Protocol (`ahk-mcp --dap` / `--dap-tcp`) integration with z
 - **Hardware Watchpoints (`DR0–DR3`)**: Right-click any variable -> **Break on Value Change** (`setDataBreakpoints`).
 - **Live Debug Console & REPL**: Evaluate AHK expressions (`hits.Length`, `obj.Prop`) even while running without pausing, or run `:keys`, `:hotkeys`, `:hooks off`, `:inject ^+k`, `:dialogs`, `:gui show`, `:trace`, `:export`.
 - **Suppressed Dialogs**: Captured `MsgBox` / error dialogs appear cleanly in the Debug Console instead of stealing OS focus.
-- **Human + AI Co-Debugging**: Attach directly to an active MCP session (`AHK: Co-Debug Active AI Session`) via `%LOCALAPPDATA%\ahk-mcp\live-hub.json`.
+- **Multi-Client Co-Debugging (MCP + DAP + Web UI)**: Attach directly to an active MCP session (`AHK: Co-Debug Active Session`) via `%LOCALAPPDATA%\ahk-mcp\live-hub.json`.
 
 ## Quick Install
 
@@ -43,7 +43,7 @@ Or launch directly from the VS Code Extension Host (`F5` inside `editors/vscode`
     {
       "type": "ahk-mcp",
       "request": "attach",
-      "name": "AHK: Co-Debug Active AI Session",
+      "name": "AHK: Co-Debug Active Session",
       "sessionId": "${command:ahk-mcp.pickSession}",
       "coDebug": true
     }

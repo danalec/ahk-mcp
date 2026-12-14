@@ -1,6 +1,6 @@
-# Human Debugger, Live Inspector, Time-Travel & Co-Debugging
+# Interactive Debugger, Live Inspector, Time-Travel & Multi-Client Co-Debugging
 
-`ahk-mcp` pairs its in-process instrumentation engine (`eval_bridge`, `DR0–DR3` hardware watchpoints, `key_tracker`, `iat_shield`, `tracer`) with five human-facing debugging interfaces that can run standalone or **simultaneously alongside an AI agent on the exact same session**.
+`ahk-mcp` pairs its in-process instrumentation engine (`eval_bridge`, `DR0–DR3` hardware watchpoints, `key_tracker`, `iat_shield`, `tracer`) with five interactive debugging interfaces that can run standalone or **simultaneously across MCP, DAP, and Web UI clients on the exact same session**.
 
 ## Quick Launchers & CLI Modes
 
@@ -92,7 +92,7 @@ Install the zero-dependency extension from [`editors/vscode/`](../editors/vscode
     {
       "type": "ahk-mcp",
       "request": "attach",
-      "name": "AHK: Co-Debug Active AI Session",
+      "name": "AHK: Co-Debug Active Session",
       "sessionId": "${command:ahk-mcp.pickSession}",
       "coDebug": true
     }
@@ -181,9 +181,9 @@ Aggregate traces, Win32 API calls, `KeyHistory`, dialogs, crash telemetry, and s
 
 ---
 
-## 4. Human + AI Co-Debugging & Monitor Bridge
+## 4. Multi-Client Co-Debugging (MCP + DAP + Web UI) & Monitor Bridge
 
 When `--co-debug` or `debug_ui(action="start", dap_port=4711)` is active, `ahk-mcp.exe` writes `%LOCALAPPDATA%\ahk-mcp\live-hub.json` (cleaned automatically on exit):
 
-- **AI Agent (MCP stdio)** + **Editor (TCP DAP)** + **Live Inspector (HTTP/SSE)** all operate on the exact same `session_id` (`dbg-1`, ...). Disconnecting a Co-Debug DAP client or closing a browser tab leaves the MCP session alive.
+- **MCP Client (stdio)** + **Editor / IDE (TCP DAP)** + **Live Inspector (HTTP/SSE)** all operate on the exact same `session_id` (`dbg-1`, ...). Disconnecting a Co-Debug DAP client or closing a browser tab leaves the MCP session alive.
 - **`ahk-mcp-monitor.exe`** detects `live-hub.json` automatically, shows `[U] UI:<port> DAP:<port>` in the footer bar, lights up the header/Mini-Rack **`[UI]`** button, and clicking **`[UI]`** (or pressing **`U`**) opens the Live Inspector Web UI using the monitor's active theme (or launches `ahk-mcp.exe --co-debug --standalone --open` if none is running).

@@ -7,7 +7,8 @@
 
 param(
     [string]$Vcvars64 = '',
-    [string]$Vcvars32 = ''
+    [string]$Vcvars32 = '',
+    [switch]$WithMonitor
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,7 +45,8 @@ $obj64 = Join-Path $root 'bin\obj64'
 $obj86 = Join-Path $root 'bin\obj86'
 New-Item -ItemType Directory -Force -Path (Join-Path $root 'bin'), $obj64, $obj86 | Out-Null
 
-# Keep PATH short so vcvars*.bat never overflows cmd.exe's 8191-char limit.
+# Keep PATH short so vcvars*.bat never overflows cmd.exe's 8191-char limit, and restore in finally.
+$origPath = $env:PATH
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 
 $commonSrc = @(
@@ -87,13 +89,14 @@ $agentSrc = @(
     'src\agent\veh_guard.cpp'
 ) -join ' '
 
-$cflags = '/nologo /O2 /MT /EHsc /std:c++17 /W4 /WX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX'
+$cflags = '/nologo /O2 /MT /MP /EHsc /std:c++17 /W4 /WX /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX'
 
+$vcvarsLog64 = Join-Path $env:TEMP ("vcvars64-" + [guid]::NewGuid().ToString('N') + '.log')
 $bat64 = Join-Path $env:TEMP ("build-ahk64-" + [guid]::NewGuid().ToString('N') + '.cmd')
 @(
     '@echo off',
-    "call `"$Vcvars64`" >nul 2>&1",
-    'if errorlevel 1 exit /b 1',
+    "call `"$Vcvars64`" >`"$vcvarsLog64`" 2>&1",
+    "if errorlevel 1 (type `"$vcvarsLog64`" & exit /b 1)",
     "cd /d `"$root`"",
     "cl $cflags /Fo:bin\obj64\ /Fe:bin\ahk-mcp.exe $commonSrc $hubSrc /link user32.lib advapi32.lib version.lib bcrypt.lib ws2_32.lib winhttp.lib",
     'if errorlevel 1 exit /b 1',
@@ -103,11 +106,12 @@ $bat64 = Join-Path $env:TEMP ("build-ahk64-" + [guid]::NewGuid().ToString('N') +
     'if errorlevel 1 exit /b 1'
 ) | Set-Content $bat64 -Encoding ascii
 
+$vcvarsLog86 = Join-Path $env:TEMP ("vcvars86-" + [guid]::NewGuid().ToString('N') + '.log')
 $bat86 = Join-Path $env:TEMP ("build-ahk86-" + [guid]::NewGuid().ToString('N') + '.cmd')
 @(
     '@echo off',
-    "call `"$Vcvars32`" >nul 2>&1",
-    'if errorlevel 1 exit /b 1',
+    "call `"$Vcvars32`" >`"$vcvarsLog86`" 2>&1",
+    "if errorlevel 1 (type `"$vcvarsLog86`" & exit /b 1)",
     "cd /d `"$root`"",
     "cl $cflags /Fo:bin\obj86\ /Fe:bin\ahk-mcp-launch-x86.exe $commonSrc src\launcher\launcher.cpp /link user32.lib advapi32.lib version.lib bcrypt.lib",
     'if errorlevel 1 exit /b 1',
@@ -116,24 +120,33 @@ $bat86 = Join-Path $env:TEMP ("build-ahk86-" + [guid]::NewGuid().ToString('N') +
 ) | Set-Content $bat86 -Encoding ascii
 
 $binDir = Join-Path $root 'bin'
-Get-ChildItem $binDir -Filter 'ahk-mcp.exe.old-*' -File -ErrorAction SilentlyContinue | ForEach-Object {
-    Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
-}
 Remove-Item (Join-Path $binDir 'ahk-mcp-hub.exe') -Force -ErrorAction SilentlyContinue
-$targetExe = Join-Path $binDir 'ahk-mcp.exe'
-if (Test-Path $targetExe) {
-    $isLocked = $false
-    try {
-        $fs = [System.IO.File]::Open($targetExe, 'Open', 'ReadWrite', 'None')
-        $fs.Close()
-        $fs.Dispose()
-    } catch {
-        $isLocked = $true
+$outputTargets = @(
+    'ahk-mcp.exe',
+    'ahk-mcp-launch-x64.exe',
+    'ahk-mcp-launch-x86.exe',
+    'ahk-mcp-agent-x64.dll',
+    'ahk-mcp-agent-x86.dll'
+)
+foreach ($outName in $outputTargets) {
+    Get-ChildItem $binDir -Filter "$outName.old-*" -File -ErrorAction SilentlyContinue | ForEach-Object {
+        Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
     }
-    if ($isLocked) {
-        $staleName = 'ahk-mcp.exe.old-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
-        Move-Item -Force $targetExe (Join-Path $binDir $staleName)
-        Write-Host "Renamed locked ahk-mcp.exe to $staleName"
+    $targetBin = Join-Path $binDir $outName
+    if (Test-Path $targetBin) {
+        $isLocked = $false
+        try {
+            $fs = [System.IO.File]::Open($targetBin, 'Open', 'ReadWrite', 'None')
+            $fs.Close()
+            $fs.Dispose()
+        } catch {
+            $isLocked = $true
+        }
+        if ($isLocked) {
+            $staleName = "$outName.old-" + [guid]::NewGuid().ToString('N').Substring(0, 8)
+            Move-Item -Force $targetBin (Join-Path $binDir $staleName)
+            Write-Host "Renamed locked $outName to $staleName"
+        }
     }
 }
 
@@ -143,9 +156,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "x64 build failed with $LASTEXITCODE" }
     cmd /c $bat86
     if ($LASTEXITCODE -ne 0) { throw "x86 build failed with $LASTEXITCODE" }
+    if ($WithMonitor) {
+        $env:PATH = $origPath
+        $monBuild = Join-Path $root 'monitor\build.ps1'
+        if (-not (Test-Path $monBuild)) { throw "monitor\build.ps1 not found: $monBuild" }
+        & $monBuild
+    }
 } finally {
+    $env:PATH = $origPath
     Pop-Location
-    Remove-Item $bat64, $bat86 -ErrorAction SilentlyContinue
+    Remove-Item $bat64, $bat86, $vcvarsLog64, $vcvarsLog86 -ErrorAction SilentlyContinue
 }
 
 Get-ChildItem (Join-Path $root 'bin') -File | Where-Object { $_.Extension -in '.exe', '.dll' } | Select-Object Name, Length | Format-Table -AutoSize

@@ -21,7 +21,8 @@ std::string FileVersionOf(const std::wstring &path)
         return std::string();
     VS_FIXEDFILEINFO *info = nullptr;
     UINT len = 0;
-    if (!VerQueryValueW(buf.data(), L"\\", (LPVOID *)&info, &len) || !info)
+    if (!VerQueryValueW(buf.data(), L"\\", (LPVOID *)&info, &len) || !info ||
+        len < sizeof(VS_FIXEDFILEINFO))
         return std::string();
     char out[64];
     snprintf(out, sizeof(out), "%u.%u.%u.%u",
@@ -54,8 +55,15 @@ std::string Sha256OfFile(const std::wstring &path)
                 std::vector<UCHAR> buf(65536);
                 DWORD read = 0;
                 bool ok = true;
-                while (ReadFile(h, buf.data(), (DWORD)buf.size(), &read, nullptr) && read > 0)
+                for (;;)
                 {
+                    if (!ReadFile(h, buf.data(), (DWORD)buf.size(), &read, nullptr))
+                    {
+                        ok = false;
+                        break;
+                    }
+                    if (read == 0)
+                        break;
                     if (BCryptHashData(hash, buf.data(), read, 0) != 0)
                     {
                         ok = false;
@@ -93,7 +101,8 @@ bool InspectFile(const std::wstring &path, Info &out)
     IMAGE_DOS_HEADER dos{};
     DWORD read = 0;
     if (!ReadFile(h, &dos, sizeof(dos), &read, nullptr) || read != sizeof(dos) ||
-        dos.e_magic != IMAGE_DOS_SIGNATURE)
+        dos.e_magic != IMAGE_DOS_SIGNATURE ||
+        dos.e_lfanew < (LONG)sizeof(IMAGE_DOS_HEADER))
     {
         CloseHandle(h);
         return false;
@@ -121,7 +130,9 @@ bool InspectFile(const std::wstring &path, Info &out)
     if (fh.Machine == IMAGE_FILE_MACHINE_AMD64)
     {
         IMAGE_OPTIONAL_HEADER64 opt{};
-        if (!ReadFile(h, &opt, sizeof(opt), &read, nullptr) || read != sizeof(opt))
+        if (fh.SizeOfOptionalHeader < sizeof(opt) ||
+            !ReadFile(h, &opt, sizeof(opt), &read, nullptr) || read != sizeof(opt) ||
+            opt.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
         {
             CloseHandle(h);
             return false;
@@ -134,7 +145,9 @@ bool InspectFile(const std::wstring &path, Info &out)
     else if (fh.Machine == IMAGE_FILE_MACHINE_I386)
     {
         IMAGE_OPTIONAL_HEADER32 opt{};
-        if (!ReadFile(h, &opt, sizeof(opt), &read, nullptr) || read != sizeof(opt))
+        if (fh.SizeOfOptionalHeader < sizeof(opt) ||
+            !ReadFile(h, &opt, sizeof(opt), &read, nullptr) || read != sizeof(opt) ||
+            opt.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC)
         {
             CloseHandle(h);
             return false;
@@ -166,7 +179,8 @@ int ProcessBitness(HANDLE process)
         if (pIsWow64Process2(process, &proc_machine, &native_machine))
         {
             if (proc_machine == IMAGE_FILE_MACHINE_UNKNOWN)
-                return (native_machine == IMAGE_FILE_MACHINE_AMD64) ? 64 : 32;
+                return (native_machine == IMAGE_FILE_MACHINE_AMD64 ||
+                        native_machine == IMAGE_FILE_MACHINE_ARM64) ? 64 : 32;
             return (proc_machine == IMAGE_FILE_MACHINE_I386) ? 32 : 64;
         }
     }

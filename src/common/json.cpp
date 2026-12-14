@@ -108,19 +108,16 @@ bool read_string(Reader &r, std::string &out)
             unsigned cp = 0;
             if (!read_hex4(r, cp))
                 return false;
+            if (cp >= 0xDC00 && cp <= 0xDFFF)
+                return false; // lone low surrogate
             if (cp >= 0xD800 && cp <= 0xDBFF)
             {
-                const char *save = r.pos();
-                if (r.take('\\') && r.take('u'))
-                {
-                    unsigned lo = 0;
-                    if (read_hex4(r, lo) && lo >= 0xDC00 && lo <= 0xDFFF)
-                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                    else
-                        r.pos() = save;
-                }
-                else
-                    r.pos() = save;
+                if (!(r.take('\\') && r.take('u')))
+                    return false; // lone high surrogate
+                unsigned lo = 0;
+                if (!read_hex4(r, lo) || lo < 0xDC00 || lo > 0xDFFF)
+                    return false;
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
             }
             AppendUtf8(out, cp);
             break;
@@ -173,7 +170,7 @@ bool read_object(Reader &r, Value &out, int depth)
         Value member;
         if (!read_value(r, member, depth + 1))
             return false;
-        out.members.emplace_back(std::move(name), std::move(member));
+        out.Set(name, std::move(member));
         r.skip_space();
         if (r.take(','))
             continue;
@@ -226,7 +223,11 @@ bool read_number(Reader &r, Value &out)
     std::string tok(start, (size_t)(r.pos() - start));
     out = Value{};
     out.type = Value::Type::Number;
-    out.number = std::strtod(tok.c_str(), nullptr);
+    errno = 0;
+    double dv = std::strtod(tok.c_str(), nullptr);
+    if (errno == ERANGE || !std::isfinite(dv))
+        return false;
+    out.number = dv;
     if (!has_dot_or_exp)
     {
         errno = 0;
@@ -466,7 +467,7 @@ void dump_into(const Value &v, std::string &out)
         {
             if (i)
                 out += ',';
-            out += Quote(v.members[i].first);
+            quote_into(v.members[i].first, out);
             out += ':';
             dump_into(v.members[i].second, out);
         }
@@ -604,6 +605,8 @@ std::string Quote(const std::string &text)
 
 void AppendUtf8(std::string &out, unsigned cp)
 {
+    if (cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu))
+        cp = 0xFFFDu;
     if (cp < 0x80)
     {
         out += (char)cp;

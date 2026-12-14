@@ -75,7 +75,16 @@ void WriteError(const std::string &msg, DWORD win32_err = 0)
 
 HMODULE RemoteModule(DWORD pid, const std::wstring &path)
 {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid);
+    HANDLE snap = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 10; ++attempt)
+    {
+        snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid);
+        if (snap != INVALID_HANDLE_VALUE)
+            break;
+        if (GetLastError() != ERROR_BAD_LENGTH)
+            return nullptr;
+        Sleep(5);
+    }
     if (snap == INVALID_HANDLE_VALUE)
         return nullptr;
     std::wstring name = path;
@@ -115,17 +124,27 @@ void CopyWStr(wchar_t *dst, size_t dst_count, const std::wstring &src)
 }
 
 bool InjectAndStart(HANDLE process, DWORD pid, const std::wstring &payload_path,
-                    const ipc::InjectConfig &cfg, std::string &err_msg)
+                    const ipc::InjectConfig &cfg, std::string &err_msg,
+                    DWORD *out_win32_err = nullptr)
 {
+    if (out_win32_err)
+        *out_win32_err = 0;
+    auto capture_err = [&]() {
+        if (out_win32_err && *out_win32_err == 0)
+            *out_win32_err = GetLastError();
+    };
+
     HMODULE local = LoadLibraryW(payload_path.c_str());
     if (!local)
     {
+        capture_err();
         err_msg = "failed to load payload DLL locally";
         return false;
     }
     FARPROC local_start = GetProcAddress(local, "Start");
     if (!local_start)
     {
+        capture_err();
         FreeLibrary(local);
         err_msg = "payload DLL missing Start export";
         return false;
@@ -136,12 +155,14 @@ bool InjectAndStart(HANDLE process, DWORD pid, const std::wstring &payload_path,
                                        MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!remote_path)
     {
+        capture_err();
         FreeLibrary(local);
         err_msg = "VirtualAllocEx for payload path failed";
         return false;
     }
 
     bool ok = false;
+    bool safe_free_path = true;
     if (WriteProcessMemory(process, remote_path, payload_path.c_str(), path_bytes, nullptr))
     {
         HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
@@ -151,63 +172,91 @@ bool InjectAndStart(HANDLE process, DWORD pid, const std::wstring &payload_path,
                                            remote_path, 0, nullptr);
         if (loader)
         {
-            WaitForSingleObject(loader, 20000);
+            DWORD lw = WaitForSingleObject(loader, 20000);
             DWORD load_exit = 0;
-            GetExitCodeThread(loader, &load_exit);
+            if (lw == WAIT_OBJECT_0)
+                GetExitCodeThread(loader, &load_exit);
+            else
+            {
+                capture_err();
+                safe_free_path = false; // Do not free remote_path while LoadLibraryW thread is still running
+            }
             CloseHandle(loader);
 
-            HMODULE remote_mod = RemoteModule(pid, payload_path);
-            if (remote_mod)
+            if (lw != WAIT_OBJECT_0)
             {
-                void *remote_cfg = VirtualAllocEx(process, nullptr, sizeof(cfg),
-                                                  MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-                if (remote_cfg && WriteProcessMemory(process, remote_cfg, &cfg, sizeof(cfg), nullptr))
-                {
-                    BYTE *remote_start = (BYTE *)remote_mod + ((BYTE *)local_start - (BYTE *)local);
-                    HANDLE starter = CreateRemoteThread(process, nullptr, 0,
-                                                        (LPTHREAD_START_ROUTINE)(void *)remote_start,
-                                                        remote_cfg, 0, nullptr);
-                    if (starter)
-                    {
-                        WaitForSingleObject(starter, 20000);
-                        DWORD start_exit = 0;
-                        GetExitCodeThread(starter, &start_exit);
-                        CloseHandle(starter);
-                        if (start_exit == 1)
-                            ok = true;
-                        else
-                            err_msg = "payload Start() returned " + std::to_string((unsigned long)start_exit);
-                    }
-                    else
-                    {
-                        err_msg = "CreateRemoteThread(Start) failed";
-                    }
-                }
-                else
-                {
-                    err_msg = "VirtualAllocEx/WriteProcessMemory for InjectConfig failed";
-                }
-                // Note: Start() copies InjectConfig before returning; safe to free now.
-                if (remote_cfg)
-                    VirtualFreeEx(process, remote_cfg, 0, MEM_RELEASE);
+                err_msg = "LoadLibraryW remote thread timed out";
             }
             else
             {
-                err_msg = "payload DLL did not appear in target modules (LoadLibraryW returned " +
-                          std::to_string((unsigned long)load_exit) + ")";
+                HMODULE remote_mod = RemoteModule(pid, payload_path);
+                if (remote_mod)
+                {
+                    void *remote_cfg = VirtualAllocEx(process, nullptr, sizeof(cfg),
+                                                      MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+                    bool safe_free_cfg = true;
+                    if (remote_cfg && WriteProcessMemory(process, remote_cfg, &cfg, sizeof(cfg), nullptr))
+                    {
+                        BYTE *remote_start = (BYTE *)remote_mod + ((BYTE *)local_start - (BYTE *)local);
+                        HANDLE starter = CreateRemoteThread(process, nullptr, 0,
+                                                            (LPTHREAD_START_ROUTINE)(void *)remote_start,
+                                                            remote_cfg, 0, nullptr);
+                        if (starter)
+                        {
+                            DWORD sw = WaitForSingleObject(starter, 20000);
+                            if (sw == WAIT_OBJECT_0)
+                            {
+                                DWORD start_exit = 0;
+                                GetExitCodeThread(starter, &start_exit);
+                                if (start_exit == 1)
+                                    ok = true;
+                                else
+                                    err_msg = "payload Start() returned " + std::to_string((unsigned long)start_exit);
+                            }
+                            else
+                            {
+                                capture_err();
+                                safe_free_cfg = false; // Do not free remote_cfg while Start() thread is still reading it
+                                err_msg = "payload Start() timed out";
+                            }
+                            CloseHandle(starter);
+                        }
+                        else
+                        {
+                            capture_err();
+                            err_msg = "CreateRemoteThread(Start) failed";
+                        }
+                    }
+                    else
+                    {
+                        capture_err();
+                        err_msg = "VirtualAllocEx/WriteProcessMemory for InjectConfig failed";
+                    }
+                    if (remote_cfg && safe_free_cfg)
+                        VirtualFreeEx(process, remote_cfg, 0, MEM_RELEASE);
+                }
+                else
+                {
+                    capture_err();
+                    err_msg = "payload DLL did not appear in target modules (LoadLibraryW returned " +
+                              std::to_string((unsigned long)load_exit) + ")";
+                }
             }
         }
         else
         {
+            capture_err();
             err_msg = "CreateRemoteThread(LoadLibraryW) failed";
         }
     }
     else
     {
+        capture_err();
         err_msg = "WriteProcessMemory for payload path failed";
     }
 
-    VirtualFreeEx(process, remote_path, 0, MEM_RELEASE);
+    if (safe_free_path)
+        VirtualFreeEx(process, remote_path, 0, MEM_RELEASE);
     FreeLibrary(local);
     return ok;
 }
@@ -310,9 +359,9 @@ int wmain(int argc, wchar_t **argv)
             return 3;
         }
         std::string err;
-        if (!InjectAndStart(proc, pid, payload_path, cfg, err))
+        DWORD we = 0;
+        if (!InjectAndStart(proc, pid, payload_path, cfg, err, &we))
         {
-            DWORD we = GetLastError();
             CloseHandle(proc);
             WriteError(err, we);
             return 4;
@@ -369,9 +418,9 @@ int wmain(int argc, wchar_t **argv)
     }
 
     std::string err;
-    if (!InjectAndStart(pi.hProcess, pi.dwProcessId, payload_path, cfg, err))
+    DWORD we = 0;
+    if (!InjectAndStart(pi.hProcess, pi.dwProcessId, payload_path, cfg, err, &we))
     {
-        DWORD we = GetLastError();
         TerminateProcess(pi.hProcess, 1);
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);

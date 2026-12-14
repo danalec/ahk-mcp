@@ -123,8 +123,17 @@ void WriteLineStdout(const std::string &line)
         return;
     std::string out = line + "\n";
     std::lock_guard<std::mutex> lock(g_stdout_mu);
-    DWORD written = 0;
-    WriteFile(h, out.data(), (DWORD)out.size(), &written, nullptr);
+    const char *p = out.data();
+    size_t left = out.size();
+    while (left > 0)
+    {
+        DWORD chunk = left > 0x100000u ? 0x100000u : (DWORD)left;
+        DWORD written = 0;
+        if (!WriteFile(h, p, chunk, &written, nullptr) || written == 0)
+            break;
+        p += written;
+        left -= written;
+    }
     FlushFileBuffers(h);
 }
 
@@ -281,14 +290,12 @@ int wmain(int argc, wchar_t **argv)
     hub::GhydraClient ghydra;
     hub::RustAhkClient rust_ahk;
     rust_ahk.AutoDiscover(hub_dir);
-    if (!cfg_extras.rust_ahk_tcp.empty())
-        rust_ahk.ConfigureTcp(cfg_extras.rust_ahk_tcp, cfg_extras.rust_ahk_token);
-    else if (!cfg_extras.rust_ahk.empty())
+    if (!cfg_extras.rust_ahk.empty())
         rust_ahk.ConfigureStdio(enc::Utf8ToWide(cfg_extras.rust_ahk));
 
     hub::SecurityPolicy sec_policy;
-    std::string rust_tcp;
-    std::string rust_token;
+    std::string rust_tcp = cfg_extras.rust_ahk_tcp;
+    std::string rust_token = cfg_extras.rust_ahk_token;
     std::wstring token_file;
     if (!cfg_extras.security.IsNull() && cfg_extras.security.IsObject())
     {
@@ -335,7 +342,11 @@ int wmain(int argc, wchar_t **argv)
                 sec_policy.job.memory_spec = canon;
         }
         if (!(v = EnvW(L"AHK_MCP_MAX_PROCS")).empty())
-            sec_policy.job.active_process_limit = (uint32_t)_wtoi(v.c_str());
+        {
+            int mp = _wtoi(v.c_str());
+            if (mp >= 0)
+                sec_policy.job.active_process_limit = (uint32_t)mp;
+        }
         if (!(v = EnvW(L"AHK_MCP_LOCK_CONFIG")).empty())
             sec_policy.lock_config = ParseBoolStr(enc::WideToUtf8(v), sec_policy.lock_config);
         if (!(v = EnvW(L"AHK_MCP_LOW_INTEGRITY")).empty())
@@ -346,6 +357,10 @@ int wmain(int argc, wchar_t **argv)
             sec_policy.job.ui_restrictions = ParseBoolStr(enc::WideToUtf8(v), sec_policy.job.ui_restrictions);
         if (!(v = EnvW(L"AHK_MCP_RUST_AHK_SHA256")).empty())
             sec_policy.rust_ahk_sha256 = TrimAscii(enc::WideToUtf8(v));
+        if (!(v = EnvW(L"AHK_MCP_RUST_TCP")).empty())
+            rust_tcp = TrimAscii(enc::WideToUtf8(v));
+        if (!(v = EnvW(L"AHK_MCP_RUST_TOKEN")).empty())
+            rust_token = TrimAscii(enc::WideToUtf8(v));
         if (!(v = EnvW(L"AHK_MCP_TOKEN_FILE")).empty())
             token_file = v;
     }
@@ -399,7 +414,9 @@ int wmain(int argc, wchar_t **argv)
         }
         else if (a == L"--max-procs" && i + 1 < argc)
         {
-            sec_policy.job.active_process_limit = (uint32_t)_wtoi(argv[++i]);
+            int mp = _wtoi(argv[++i]);
+            if (mp >= 0)
+                sec_policy.job.active_process_limit = (uint32_t)mp;
         }
         else if (a == L"--rust-ahk-sha256" && i + 1 < argc)
         {
@@ -581,8 +598,12 @@ int wmain(int argc, wchar_t **argv)
         std::string method = (mv && mv->IsString()) ? mv->AsString() : std::string();
         if (!has_id)
         {
-            // Notifications MUST NOT produce any reply or execute tools. tools/list_changed is
-            // only emitted after the host has fetched tools/list at least once (client_ready).
+            if (req.find("id") != nullptr)
+            {
+                WriteLineStdout("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,"
+                                "\"message\":\"invalid request id\"}}");
+            }
+            // Notifications MUST NOT produce any reply or execute tools.
             continue;
         }
 
@@ -612,8 +633,9 @@ int wmain(int argc, wchar_t **argv)
             json::Value tl = registry.ToolsList();
             if (json::Value *arr = tl.find_mut("tools"))
                 upstreams.AppendTools(*arr);
-            result_json = json::Dump(tl);
+            WriteLineStdout("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":" + json::Dump(tl) + "}");
             client_ready = true;
+            continue;
         }
         else if (method == "tools/call")
         {

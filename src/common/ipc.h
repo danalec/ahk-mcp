@@ -35,7 +35,8 @@ struct InjectConfig {
 #pragma pack(pop)
 
 // Full-duplex overlapped pipe read/write (safe for concurrent reader + writer threads).
-bool WritePipeFrame(HANDLE pipe, const std::string &payload);
+bool WritePipeFrame(HANDLE pipe, const std::string &payload,
+                    DWORD timeout_ms = 10000, HANDLE cancel_event = nullptr);
 bool ReadPipeFrame(HANDLE pipe, std::string &out, HANDLE cancel_event = nullptr);
 
 // Creates a duplex overlapped pipe server instance.

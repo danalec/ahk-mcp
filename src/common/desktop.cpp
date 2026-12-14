@@ -57,9 +57,10 @@ bool ParsePositiveU64(const std::string &s, uint64_t &out)
     for (char c : s)
         if (c < '0' || c > '9')
             return false;
+    errno = 0;
     char *endp = nullptr;
     unsigned long long v = strtoull(s.c_str(), &endp, 10);
-    if (endp == s.c_str() || *endp != '\0')
+    if (errno == ERANGE || endp == s.c_str() || *endp != '\0')
         return false;
     out = (uint64_t)v;
     return true;
@@ -260,7 +261,11 @@ bool IsSensitiveEnvName(const std::wstring &name)
     if (u == L"AHK_MCP_TOKEN" || u == L"AHK_MCP_RUST_TOKEN" ||
         u == L"GITHUB_TOKEN" || u == L"GH_TOKEN" ||
         u == L"NPM_TOKEN" || u == L"CARGO_REGISTRY_TOKEN" ||
-        u == L"HF_TOKEN" || u == L"DATABASE_URL")
+        u == L"HF_TOKEN" || u == L"DATABASE_URL" ||
+        u == L"TOKEN" || u == L"SECRET" || u == L"API_KEY" ||
+        u == L"PASSWORD" || u == L"PASSWD" || u == L"CREDENTIAL" ||
+        u == L"PGPASSWORD" || u == L"MYSQL_PWD" ||
+        u == L"SECRET_KEY" || u == L"PRIVATE_KEY" || u == L"ACCESS_KEY")
         return true;
 
     static const wchar_t *kPrefixes[] = {
@@ -271,7 +276,7 @@ bool IsSensitiveEnvName(const std::wstring &name)
             return true;
 
     static const wchar_t *kSuffixes[] = {
-        L"_TOKEN", L"_SECRET", L"_API_KEY", L"_ACCESS_KEY", L"_PRIVATE_KEY", L"_PASSWORD", L"_PASSWD"
+        L"_TOKEN", L"_SECRET", L"_API_KEY", L"_ACCESS_KEY", L"_PRIVATE_KEY", L"_PASSWORD", L"_PASSWD", L"_KEY"
     };
     for (const wchar_t *s : kSuffixes)
         if (EndsWithW(u, s))
@@ -409,6 +414,7 @@ bool ScopedDesktop::Create(const wchar_t *prefix, bool allow_low_integrity)
         {
             if (allow_low_integrity)
             {
+                bool sacl_ok = false;
                 PSECURITY_DESCRIPTOR sd = nullptr;
                 if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
                         L"S:(ML;;;;;LW)", SDDL_REVISION_1, &sd, nullptr) && sd)
@@ -418,10 +424,16 @@ bool ScopedDesktop::Create(const wchar_t *prefix, bool allow_low_integrity)
                     PACL sacl = nullptr;
                     if (GetSecurityDescriptorSacl(sd, &sacl_present, &sacl, &sacl_defaulted) && sacl_present)
                     {
-                        SetSecurityInfo(h, SE_WINDOW_OBJECT, LABEL_SECURITY_INFORMATION,
-                                        nullptr, nullptr, nullptr, sacl);
+                        if (SetSecurityInfo(h, SE_WINDOW_OBJECT, LABEL_SECURITY_INFORMATION,
+                                            nullptr, nullptr, nullptr, sacl) == ERROR_SUCCESS)
+                            sacl_ok = true;
                     }
                     LocalFree(sd);
+                }
+                if (!sacl_ok)
+                {
+                    CloseDesktop(h);
+                    continue;
                 }
             }
             desk_ = h;
@@ -604,6 +616,13 @@ bool SpawnProcessWithHandles(
                 attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
                 inherit.data(), inherit.size() * sizeof(HANDLE), nullptr, nullptr) != FALSE;
         }
+    }
+
+    if (!inherit.empty() && !attrs_ready)
+    {
+        if (attrs_init)
+            DeleteProcThreadAttributeList(attrs);
+        return false;
     }
 
     STARTUPINFOEXW si{};

@@ -1,10 +1,10 @@
 # build-installer.ps1 -- Build both the per-machine MSI and dark-theme Burn setup.exe for ahk-mcp.
 #
-#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging\build-installer.ps1 -Version 2.0.0 -Force
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging\build-installer.ps1 -Version 2.0.1 -Force
 
 [cmdletbinding()]
 param(
-    [string]$Version = '2.0.0',
+    [string]$Version = '2.0.1',
     [string]$BinDir = '',
     [switch]$RebuildAssets,
     [switch]$SkipValidate,

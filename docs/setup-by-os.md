@@ -67,7 +67,7 @@ python -I test\run.py
 After building `bin\` (including `bin\ahk-mcp-monitor.exe`), you can package a per-machine WiX 7 `.msi` and a compact dark-theme Burn `-setup.exe` bootstrapper with custom artwork under `.dist\`:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging\build-installer.ps1 -Version 2.0.0 -Force
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging\build-installer.ps1 -Version 2.0.1 -Force
 ```
 
 See [`packaging/README.md`](../packaging/README.md) for asset regeneration, standalone MSI/Bundle switches, and silent install flags.

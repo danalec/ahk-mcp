@@ -23,15 +23,15 @@ Requires `.NET` WiX `7.0.1` (`build-msi.ps1` / `build-setup.ps1` auto-install an
 
 ```powershell
 # Build both .dist\ahk-mcp-<version>-x86_64.msi and .dist\ahk-mcp-<version>-x86_64-setup.exe:
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging\build-installer.ps1 -Version 2.0.0 -Force
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging\build-installer.ps1 -Version 2.0.1 -Force
 ```
 
 ## Silent Install Switches
 
 ```powershell
 # Burn setup bundle (.exe)
-.\.dist\ahk-mcp-2.0.0-x86_64-setup.exe /quiet AddToPathCheckbox=1 CreateShortcutCheckbox=1
+.\.dist\ahk-mcp-2.0.1-x86_64-setup.exe /quiet AddToPathCheckbox=1 CreateShortcutCheckbox=1
 
 # Standalone MSI
-msiexec /i .\.dist\ahk-mcp-2.0.0-x86_64.msi /qn ADDTOPATH=1 CREATESHORTCUT=1
+msiexec /i .\.dist\ahk-mcp-2.0.1-x86_64.msi /qn ADDTOPATH=1 CREATESHORTCUT=1
 ```

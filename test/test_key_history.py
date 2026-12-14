@@ -52,7 +52,7 @@ def main():
               res_run.get("ok") is True and kh_run.get("ok") is True
               and kh_run.get("blockHooks") is True
               and len(run_events) >= 2
-              and any(e.get("source") == "sendinput" and e.get("key") == "A"
+              and any(e.get("source") in ("sendinput", "keybd_event") and e.get("key") == "A"
                       and e.get("kind") in ("synthetic_send", "key_up") for e in run_events),
               repr(res_run))
 

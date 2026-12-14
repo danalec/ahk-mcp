@@ -115,7 +115,7 @@ inline const char kPart2[] = R"AHKUI(
     <h3>
       <span>Headless Dialogs &amp; Memory GUIs</span>
       <span class="row">
-        <button id="btnGuiShow" class="acc">Renderizar janela agora</button>
+        <button id="btnGuiShow" class="acc">Render Window Now</button>
         <button id="btnGuiHide">Hide GUI</button>
       </span>
     </h3>

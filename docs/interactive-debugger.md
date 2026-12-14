@@ -132,7 +132,7 @@ Security defaults:
 Panels in the zero-CDN offline SPA (`http://127.0.0.1:<port>/`):
 1. **Co-Debug Control Bar**: Live session selector, `+ Launch`, 1-click **Attach PID** (`debug_processes`), `Continue` / `Pause` / `Step Over` / `Step Into` / `Step Out` / `Detach` / `Terminate`, and SSE live status indicator.
 2. **Hotkey & Key Timeline**: Live stream of keyhooks, hotkeys, static/live conflicts, emergency **Disable Hooks / Enable Hooks / Reclaim Hooks**, and **Replay Key**.
-3. **Headless Dialogs & Memory GUIs**: Intercepted `MsgBox`/error popups and memory-only `Gui` windows with **"Renderizar janela agora"** (`gui_render show/hide`).
+3. **Headless Dialogs & Memory GUIs**: Intercepted `MsgBox`/error popups and memory-only `Gui` windows with **"Render Window Now"** (`gui_render show/hide`).
 4. **Live Watch, Call Stack & Profiler Heatmap**: Auto-evaluating expressions without pausing (`eval` safepoint), stack frames, locals/globals, and microsecond hotspots.
 5. **Time-Travel Scrubber**: Range slider across unified `exec`, `win32`, `key`, `dialog`, `snapshot`, and `crash` tracks with synchronized inline source highlighting, `-200ms` jump, snapshot capture, and `.html`/Speedscope export.
 6. **Live REPL & `#HotIf` / `WinTitle` Scratchpad**: Test `eval`, `WinExist(...)`, and isolated key injection (`auto` | `hotkey` | `ll_hook`) live.

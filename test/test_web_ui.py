@@ -67,7 +67,7 @@ def main():
         st, _, html_raw = http_req("127.0.0.1", port, "GET", "/")
         html = html_raw.decode("utf-8", errors="replace")
         check("GET / serves self-contained Live Inspector SPA HTML with injected token",
-              st == 200 and "AHK-MCP LIVE INSPECTOR" in html and token in html and "Renderizar janela agora" in html,
+              st == 200 and "AHK-MCP LIVE INSPECTOR" in html and token in html and "Render Window Now" in html,
               f"status={st} len={len(html)}")
 
         st_info, _, info_raw = http_req("127.0.0.1", port, "GET", "/api/info")

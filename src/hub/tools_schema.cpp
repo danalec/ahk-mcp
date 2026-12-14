@@ -468,6 +468,14 @@ json::Value ToolRegistry::AllToolsList() const
         props.Set("max_events", Prop("integer", "Maximum timeline events to include (default 4000)"));
         list.Push(MakeTool("trace_export", "Export an interactive self-contained HTML trace/time-travel viewer or Speedscope JSON profile.", std::move(props), {"session_id"}));
     }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("action", Prop("string", "Action: status (default) | start | stop"));
+        props.Set("ui_port", Prop("integer", "Loopback HTTP port for Live Inspector Web UI (default 7331, 0 = ephemeral)"));
+        props.Set("dap_port", Prop("integer", "Optional loopback TCP port to start DAP co-debug server (0 = ephemeral)"));
+        props.Set("open_browser", Prop("boolean", "Open the Live Inspector URL in the default browser after start (default false)"));
+        list.Push(MakeTool("debug_ui", "Inspect, start, or stop the embedded Live Inspector Web UI and TCP DAP co-debug endpoint.", std::move(props), {}));
+    }
 
     json::Value out = json::Value::Object();
     out.Set("tools", std::move(list));

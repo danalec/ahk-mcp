@@ -1,7 +1,10 @@
 // Interactive debugger, tracer, inspector, GUI render, and diff-trace handlers for ToolRegistry.
 
 #include "tools_internal.h"
+#include "dap_server.h"
 #include "trace_export.h"
+#include "web_ui.h"
+#include <shellapi.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -1984,6 +1987,80 @@ json::Value ToolRegistry::ToolTraceExport(const json::Value &args)
     out.Set("bytes", json::Value::Int((int64_t)payload.size()));
     out.Set("eventCount", json::Value::Int(bundle.find("eventCount") ? bundle.find("eventCount")->AsInt64(0) : 0));
     out.Set("profileEntries", json::Value::Int((int64_t)prof_entries));
+    return out;
+}
+
+json::Value ToolRegistry::ToolDebugUi(const json::Value &args)
+{
+    if (!web_ui_)
+        return ErrJson("Web UI server is not initialized in this mode");
+
+    std::string action = args.find("action") ? enc::ToLowerAscii(args.find("action")->AsString()) : "status";
+    if (action.empty()) action = "status";
+
+    if (action == "start")
+    {
+        if (!web_ui_->IsRunning())
+        {
+            uint16_t want_ui = 7331;
+            bool explicit_ui = (args.find("ui_port") != nullptr);
+            if (explicit_ui)
+            {
+                int64_t p = args.find("ui_port")->AsInt64(7331);
+                want_ui = (p >= 0 && p <= 65535) ? (uint16_t)p : 7331;
+            }
+            std::string err;
+            if (!web_ui_->Start("127.0.0.1", want_ui, err))
+            {
+                if (explicit_ui || !web_ui_->Start("127.0.0.1", 0, err))
+                    return ErrJson(err);
+            }
+        }
+        if (dap_server_ && args.find("dap_port"))
+        {
+            int64_t dp = args.find("dap_port")->AsInt64(-1);
+            if (dp >= 0 && dp <= 65535 && !dap_server_->IsTcpRunning())
+            {
+                std::string derr;
+                if (!dap_server_->StartTcpServer("127.0.0.1", (uint16_t)dp, derr) && dp != 0)
+                    dap_server_->StartTcpServer("127.0.0.1", 0, derr);
+            }
+        }
+        uint16_t dp_port = (dap_server_ && dap_server_->IsTcpRunning()) ? dap_server_->TcpPort() : 0;
+        WebUiServer::WriteLiveHubDiscoveryFile(web_ui_->Url(), web_ui_->Port(), web_ui_->Token(), dp_port);
+        if (args.find("open_browser") && args.find("open_browser")->AsBool(false) && !web_ui_->Url().empty())
+        {
+            std::wstring wurl = enc::Utf8ToWide(web_ui_->Url());
+            ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+    }
+    else if (action == "stop")
+    {
+        web_ui_->Stop();
+        if (dap_server_ && args.find("dap_port") && args.find("dap_port")->AsInt64(-1) == 0)
+            dap_server_->StopTcpServer();
+        uint16_t dp_port = (dap_server_ && dap_server_->IsTcpRunning()) ? dap_server_->TcpPort() : 0;
+        if (dp_port != 0)
+            WebUiServer::WriteLiveHubDiscoveryFile("", 0, "", dp_port);
+        else
+            WebUiServer::RemoveLiveHubDiscoveryFile();
+    }
+    else if (action != "status")
+    {
+        return ErrJson("unknown debug_ui action (expected status | start | stop): " + action);
+    }
+
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("uiRunning", json::Value::Bool(web_ui_->IsRunning()));
+    out.Set("uiUrl", json::Value::String(web_ui_->Url()));
+    out.Set("uiPort", json::Value::Int((int64_t)web_ui_->Port()));
+    if (web_ui_->IsRunning())
+        out.Set("uiToken", json::Value::String(web_ui_->Token()));
+    bool dap_run = dap_server_ && dap_server_->IsTcpRunning();
+    out.Set("dapRunning", json::Value::Bool(dap_run));
+    out.Set("dapPort", json::Value::Int(dap_run ? (int64_t)dap_server_->TcpPort() : 0));
+    out.Set("activeSessions", json::Value::Int((int64_t)sessions_.ListSessions().size()));
     return out;
 }
 

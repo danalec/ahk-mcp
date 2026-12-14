@@ -15,6 +15,9 @@
 
 namespace hub {
 
+class WebUiServer;
+class DapServer;
+
 enum class ToolProfile { Full, Compact };
 
 class ToolRegistry {
@@ -30,6 +33,11 @@ public:
         tool_index_ = tool_index;
         artifacts_ = artifacts;
         dag_ = dag;
+    }
+    void SetLiveHubServers(WebUiServer *web_ui, DapServer *dap_server)
+    {
+        web_ui_ = web_ui;
+        dap_server_ = dap_server;
     }
 
     json::Value AllToolsList() const;
@@ -71,6 +79,7 @@ private:
     json::Value ToolDebugProcesses(const json::Value &args);
     json::Value ToolTimelineRead(const json::Value &args);
     json::Value ToolTraceExport(const json::Value &args);
+    json::Value ToolDebugUi(const json::Value &args);
     json::Value ToolSymbolsList(const json::Value &args);
     json::Value ToolRuntimeInspect(const json::Value &args);
     json::Value ToolGuiRender(const json::Value &args);
@@ -110,6 +119,8 @@ private:
     ToolIndex *tool_index_ = nullptr;
     ArtifactStore *artifacts_ = nullptr;
     DagExecutor *dag_ = nullptr;
+    WebUiServer *web_ui_ = nullptr;
+    DapServer *dap_server_ = nullptr;
     SecurityPolicy security_;
 };
 

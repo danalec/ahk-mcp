@@ -17,6 +17,7 @@
 #include "tool_index.h"
 #include "tools.h"
 #include "upstream.h"
+#include "web_ui.h"
 
 #include <winsock2.h>
 #include <windows.h>
@@ -231,6 +232,9 @@ int wmain(int argc, wchar_t **argv)
     bool dap_stdio = false;
     bool has_dap_tcp = false;
     std::string dap_tcp_spec = "127.0.0.1:4711";
+    bool has_web_ui = false;
+    std::string web_ui_spec = "127.0.0.1:7331";
+    bool co_debug = false;
     std::wstring cli_artifacts_dir;
     for (int i = 1; i < argc; ++i)
     {
@@ -240,11 +244,23 @@ int wmain(int argc, wchar_t **argv)
             dap_stdio = true;
             continue;
         }
+        if (a == L"--co-debug")
+        {
+            co_debug = true;
+            continue;
+        }
         if (a == L"--dap-tcp")
         {
             has_dap_tcp = true;
             if (i + 1 < argc && argv[i + 1][0] != L'-')
                 dap_tcp_spec = enc::WideToUtf8(argv[++i]);
+            continue;
+        }
+        if (a == L"--ui")
+        {
+            has_web_ui = true;
+            if (i + 1 < argc && argv[i + 1][0] != L'-')
+                web_ui_spec = enc::WideToUtf8(argv[++i]);
             continue;
         }
         if (i + 1 >= argc)
@@ -420,9 +436,9 @@ int wmain(int argc, wchar_t **argv)
         }
         else if ((a == L"--profiles-dir" || a == L"--config" || a == L"--hash" || a == L"--upstream" ||
                   a == L"--tool-profile" || a == L"--max-inline-bytes" || a == L"--max-artifact-bytes" ||
-                  a == L"--artifacts-dir" || a == L"--dap-tcp") && i + 1 < argc)
+                  a == L"--artifacts-dir" || a == L"--dap-tcp" || a == L"--ui") && i + 1 < argc)
         {
-            if (a != L"--dap-tcp" || argv[i + 1][0] != L'-')
+            if ((a != L"--dap-tcp" && a != L"--ui") || argv[i + 1][0] != L'-')
                 ++i;
         }
         else if (a == L"--ghydra-url" && i + 1 < argc)
@@ -602,24 +618,53 @@ int wmain(int argc, wchar_t **argv)
             upstreams.AddWarning(w);
     }
     hub::DapServer dap_server(sessions, registry);
+    hub::WebUiServer web_ui(sessions, registry, &dap_server);
+    registry.SetLiveHubServers(&web_ui, &dap_server);
     if (dap_stdio)
     {
         return dap_server.RunStdio();
     }
-    if (has_dap_tcp)
+    if (has_dap_tcp || co_debug)
     {
         std::string host = "127.0.0.1";
         uint16_t port = 4711;
-        if (ParseHostPortArg(dap_tcp_spec, host, port))
+        if (!has_dap_tcp || ParseHostPortArg(dap_tcp_spec, host, port))
         {
             std::string derr;
             if (!dap_server.StartTcpServer(host, port, derr))
-                router.AddWarning("dap-tcp: " + derr);
+            {
+                if (!co_debug || !dap_server.StartTcpServer(host, 0, derr))
+                    router.AddWarning("dap-tcp: " + derr);
+            }
         }
         else
         {
             router.AddWarning("invalid --dap-tcp host:port: " + dap_tcp_spec);
         }
+    }
+    if (has_web_ui || co_debug)
+    {
+        std::string host = "127.0.0.1";
+        uint16_t port = 7331;
+        if (!has_web_ui || ParseHostPortArg(web_ui_spec, host, port))
+        {
+            std::string uerr;
+            if (!web_ui.Start(host, port, uerr))
+            {
+                if (!co_debug || !web_ui.Start(host, 0, uerr))
+                    router.AddWarning("web-ui: " + uerr);
+            }
+        }
+        else
+        {
+            router.AddWarning("invalid --ui host:port: " + web_ui_spec);
+        }
+    }
+    if (web_ui.IsRunning() || dap_server.IsTcpRunning())
+    {
+        hub::WebUiServer::WriteLiveHubDiscoveryFile(
+            web_ui.Url(), web_ui.Port(), web_ui.Token(),
+            dap_server.IsTcpRunning() ? dap_server.TcpPort() : 0);
     }
 
     upstreams.SetToolsChangedNotifier([&client_ready] {
@@ -784,6 +829,8 @@ int wmain(int argc, wchar_t **argv)
         WriteLineStdout("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":" + result_json + "}");
     }
 
+    hub::WebUiServer::RemoveLiveHubDiscoveryFile();
+    web_ui.Stop();
     dap_server.StopTcpServer();
     upstreams.StopAll();
     return 0;

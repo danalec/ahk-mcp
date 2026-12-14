@@ -4,7 +4,9 @@
 #include "../common/encoding.h"
 #include "../common/error_parse.h"
 #include "../common/ipc.h"
+#include "../common/pe_info.h"
 
+#include <tlhelp32.h>
 #include <cstdio>
 
 namespace hub {
@@ -93,13 +95,13 @@ bool ReadBytesFileMax(const std::wstring &path, size_t max_bytes, std::string &o
     return true;
 }
 
-void AppendChunkUtf8Safe(std::string &pending, const char *data, size_t len,
-                         std::string &out_buf, std::mutex &mu, bool eof = false)
+std::string AppendChunkUtf8Safe(std::string &pending, const char *data, size_t len,
+                                 std::string &out_buf, std::mutex &mu, bool eof = false)
 {
     if (len > 0)
         pending.append(data, len);
     if (pending.empty())
-        return;
+        return std::string();
     size_t cut = pending.size();
     if (!eof && cut > 0)
     {
@@ -119,12 +121,15 @@ void AppendChunkUtf8Safe(std::string &pending, const char *data, size_t len,
             cut = lead_pos;
     }
     if (cut == 0)
-        return;
+        return std::string();
     std::string ready = pending.substr(0, cut);
     pending.erase(0, cut);
     std::string utf8 = enc::OutputToUtf8(ready);
-    std::lock_guard<std::mutex> lock(mu);
-    out_buf += utf8;
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        out_buf += utf8;
+    }
+    return utf8;
 }
 
 void SafeCloseHandle(HANDLE &h)
@@ -140,6 +145,278 @@ void SafeJoin(std::thread &t)
 {
     if (t.joinable() && t.get_id() != std::this_thread::get_id())
         t.join();
+}
+
+void WireDbgpCallbacks(const std::shared_ptr<DebugSession> &sess, bool stream_only_when_attached, bool enable_stream_cb)
+{
+    std::weak_ptr<DebugSession> weak_sess = sess;
+    DbgpServer::StreamCallback scb;
+    if (enable_stream_cb)
+    {
+        scb = [weak_sess, stream_only_when_attached](const std::string &stype, const std::string &text) {
+            auto s = weak_sess.lock();
+            if (!s) return;
+            {
+                std::lock_guard<std::mutex> lock(s->mu);
+                if (stream_only_when_attached && !s->attached)
+                    return;
+                if (stype == "stderr")
+                    s->stderr_buf += text;
+                else
+                    s->stdout_buf += text;
+            }
+            if (!text.empty())
+            {
+                json::Value d = json::Value::Object();
+                d.Set("category", json::Value::String(stype == "stderr" ? "stderr" : "stdout"));
+                d.Set("text", json::Value::String(text));
+                s->Emit("output", std::move(d));
+            }
+        };
+    }
+    sess->dbgp->SetCallbacks(
+        std::move(scb),
+        [weak_sess](const std::string &st, const std::string &rsn) {
+            auto s = weak_sess.lock();
+            if (!s) return;
+            std::string emit_type;
+            std::string emit_reason;
+            {
+                std::lock_guard<std::mutex> lock(s->mu);
+                if (s->state == "exited" || s->state == "crashed" || s->state == "detached")
+                    return;
+                if (st == "break")
+                {
+                    s->state = "paused";
+                    emit_type = "stopped";
+                }
+                else if (st == "running")
+                {
+                    s->state = "running";
+                    emit_type = "continued";
+                }
+                else if (st == "stopping" || st == "stopped")
+                {
+                    s->state = "exited";
+                }
+                if (!rsn.empty())
+                    s->stop_reason = rsn;
+                emit_reason = s->stop_reason;
+            }
+            if (!emit_type.empty())
+            {
+                json::Value d = json::Value::Object();
+                if (!emit_reason.empty())
+                    d.Set("reason", json::Value::String(emit_reason));
+                s->Emit(emit_type, std::move(d));
+            }
+        });
+}
+
+void StartPipeReader(const std::shared_ptr<DebugSession> &sess)
+{
+    if (sess->pipe_srv == INVALID_HANDLE_VALUE || !ipc::AcceptPipeClient(sess->pipe_srv, 5000))
+    {
+        sess->pipe_reader_done_.store(true);
+        return;
+    }
+    std::weak_ptr<DebugSession> weak_sess = sess;
+    sess->pipe_reader = std::thread([weak_sess]() {
+        auto s = weak_sess.lock();
+        if (!s) return;
+        for (;;)
+        {
+            std::string frame;
+            if (!ipc::ReadPipeFrame(s->pipe_srv, frame, s->pipe_cancel))
+                break;
+            json::Value msg;
+            if (!json::Parse(frame, msg) || !msg.IsObject())
+                continue;
+            std::string type = msg.find("type") ? msg.find("type")->AsString() : std::string();
+            if (type == "hello")
+            {
+                std::lock_guard<std::mutex> lock(s->mu);
+                if (const json::Value *caps = msg.find("capabilities"))
+                    s->capabilities = *caps;
+                s->rpc_cv.notify_all();
+            }
+            else if (type == "reply")
+            {
+                const json::Value *idv = msg.find("id");
+                if (idv && idv->IsNumber())
+                {
+                    std::lock_guard<std::mutex> lock(s->mu);
+                    s->rpc_replies[idv->AsInt64()] = std::move(msg);
+                    s->rpc_cv.notify_all();
+                }
+            }
+            else if (type == "event")
+            {
+                std::string ev = msg.find("event") ? msg.find("event")->AsString() : std::string();
+                if (ev == "dialog")
+                {
+                    if (const json::Value *dlg = msg.find("dialog"))
+                    {
+                        json::Value dlg_copy = *dlg;
+                        {
+                            std::lock_guard<std::mutex> lock(s->mu);
+                            s->dialogs.push_back(*dlg);
+                        }
+                        json::Value d = json::Value::Object();
+                        d.Set("dialog", std::move(dlg_copy));
+                        s->Emit("dialog", std::move(d));
+                    }
+                }
+                else if (ev == "crash")
+                {
+                    json::Value rep_copy = msg;
+                    {
+                        std::lock_guard<std::mutex> lock(s->mu);
+                        s->crash_report = msg;
+                        s->state = "crashed";
+                        s->died = true;
+                        s->rpc_cv.notify_all();
+                    }
+                    s->Emit("crash", std::move(rep_copy));
+                }
+                else if (ev == "logpoint")
+                {
+                    s->Emit("logpoint", std::move(msg));
+                }
+                else if (ev == "watchpoint")
+                {
+                    bool want_pause = msg.find("pause") && msg.find("pause")->AsBool(false);
+                    {
+                        std::lock_guard<std::mutex> lock(s->mu);
+                        if (want_pause)
+                            s->stop_reason = "data breakpoint";
+                    }
+                    s->Emit("watchpoint", std::move(msg));
+                    if (want_pause && s->dbgp && s->dbgp->IsConnected())
+                        s->dbgp->Pause(2000);
+                }
+                else if (ev == "final_trace")
+                {
+                    std::lock_guard<std::mutex> lock(s->mu);
+                    if (const json::Value *tr = msg.find("trace"))
+                        s->final_trace = *tr;
+                    if (const json::Value *pr = msg.find("profile"))
+                        s->final_profile = *pr;
+                    s->rpc_cv.notify_all();
+                }
+                else if (ev == "final_key_history")
+                {
+                    std::lock_guard<std::mutex> lock(s->mu);
+                    if (const json::Value *kh = msg.find("keyHistory"))
+                        s->final_key_history = *kh;
+                    s->rpc_cv.notify_all();
+                }
+            }
+        }
+        s->pipe_reader_done_.store(true);
+        s->rpc_cv.notify_all();
+    });
+}
+
+void StartOutputThreads(const std::shared_ptr<DebugSession> &sess)
+{
+    std::weak_ptr<DebugSession> weak_sess = sess;
+    sess->out_thread = std::thread([weak_sess]() {
+        auto s = weak_sess.lock();
+        if (!s) return;
+        std::string pending;
+        char buf[4096];
+        for (;;)
+        {
+            DWORD got = 0;
+            if (!ReadFile(s->out_read, buf, sizeof(buf), &got, nullptr) || got == 0)
+                break;
+            std::string utf8 = AppendChunkUtf8Safe(pending, buf, (size_t)got, s->stdout_buf, s->mu, false);
+            if (!utf8.empty())
+            {
+                json::Value d = json::Value::Object();
+                d.Set("category", json::Value::String("stdout"));
+                d.Set("text", json::Value::String(std::move(utf8)));
+                s->Emit("output", std::move(d));
+            }
+        }
+        std::string tail = AppendChunkUtf8Safe(pending, nullptr, 0, s->stdout_buf, s->mu, true);
+        if (!tail.empty())
+        {
+            json::Value d = json::Value::Object();
+            d.Set("category", json::Value::String("stdout"));
+            d.Set("text", json::Value::String(std::move(tail)));
+            s->Emit("output", std::move(d));
+        }
+    });
+    sess->err_thread = std::thread([weak_sess]() {
+        auto s = weak_sess.lock();
+        if (!s) return;
+        std::string pending;
+        char buf[4096];
+        for (;;)
+        {
+            DWORD got = 0;
+            if (!ReadFile(s->err_read, buf, sizeof(buf), &got, nullptr) || got == 0)
+                break;
+            std::string utf8 = AppendChunkUtf8Safe(pending, buf, (size_t)got, s->stderr_buf, s->mu, false);
+            if (!utf8.empty())
+            {
+                json::Value d = json::Value::Object();
+                d.Set("category", json::Value::String("stderr"));
+                d.Set("text", json::Value::String(std::move(utf8)));
+                s->Emit("output", std::move(d));
+            }
+        }
+        std::string tail = AppendChunkUtf8Safe(pending, nullptr, 0, s->stderr_buf, s->mu, true);
+        if (!tail.empty())
+        {
+            json::Value d = json::Value::Object();
+            d.Set("category", json::Value::String("stderr"));
+            d.Set("text", json::Value::String(std::move(tail)));
+            s->Emit("output", std::move(d));
+        }
+    });
+}
+
+void StartExitWaitThread(const std::shared_ptr<DebugSession> &sess)
+{
+    std::weak_ptr<DebugSession> weak_sess = sess;
+    sess->wait_thread = std::thread([weak_sess]() {
+        auto s = weak_sess.lock();
+        if (!s || !s->target_proc) return;
+        HANDLE waits[2] = {s->target_proc, s->stop_wait_ev};
+        DWORD w = WaitForMultipleObjects(s->stop_wait_ev ? 2 : 1, waits, FALSE, INFINITE);
+        if (w != WAIT_OBJECT_0)
+            return;
+        DWORD code = 0;
+        GetExitCodeProcess(s->target_proc, &code);
+        bool died_flag = false;
+        std::string fcode;
+        {
+            std::lock_guard<std::mutex> lock(s->mu);
+            s->exit_code = code;
+            s->died = errparse::DiedOfAFault(code);
+            died_flag = s->died;
+            if (s->died)
+            {
+                s->fault_code = errparse::CodeOf(code);
+                fcode = s->fault_code;
+            }
+            if (s->state != "crashed" && s->state != "detached")
+                s->state = s->died ? "crashed" : "exited";
+            s->rpc_cv.notify_all();
+        }
+        if (!s->terminated_emitted_.exchange(true))
+        {
+            json::Value d = json::Value::Object();
+            d.Set("exitCode", json::Value::Int((int64_t)(int)code));
+            d.Set("died", json::Value::Bool(died_flag));
+            if (!fcode.empty())
+                d.Set("faultCode", json::Value::String(fcode));
+            s->Emit("exited", std::move(d));
+        }
+    });
 }
 
 } // namespace
@@ -261,6 +538,20 @@ void DebugSession::Close(bool kill_target)
     }
 }
 
+void DebugSession::Emit(const std::string &type, json::Value data) const
+{
+    if (on_event)
+        on_event(type, std::move(data));
+}
+
+void DebugSession::RecordTimelineSnapshot(json::Value snap)
+{
+    std::lock_guard<std::mutex> lock(mu);
+    if (timeline_snapshots.size() >= 128)
+        timeline_snapshots.erase(timeline_snapshots.begin());
+    timeline_snapshots.push_back(std::move(snap));
+}
+
 json::Value DebugSession::SnapshotSummary() const
 {
     std::lock_guard<std::mutex> lock(mu);
@@ -308,6 +599,131 @@ SessionManager::~SessionManager()
     }
     for (auto &s : all)
         s->Close(!s->attached);
+}
+
+uint64_t SessionManager::AddEventListener(EventListener fn)
+{
+    std::lock_guard<std::mutex> lock(events_mu_);
+    uint64_t id = next_listener_id_++;
+    listeners_[id] = std::move(fn);
+    return id;
+}
+
+void SessionManager::RemoveEventListener(uint64_t id)
+{
+    std::lock_guard<std::mutex> lock(events_mu_);
+    listeners_.erase(id);
+}
+
+void SessionManager::EmitEvent(const std::string &session_id, const std::string &type, json::Value data)
+{
+    SessionEvent ev;
+    std::vector<EventListener> cbs;
+    {
+        std::lock_guard<std::mutex> lock(events_mu_);
+        ev.seq = next_event_seq_++;
+        ev.ts_ms = GetTickCount64();
+        ev.session_id = session_id;
+        ev.type = type;
+        ev.data = std::move(data);
+        if (recent_events_.size() >= 512)
+            recent_events_.pop_front();
+        recent_events_.push_back(ev);
+        cbs.reserve(listeners_.size());
+        for (const auto &kv : listeners_)
+            cbs.push_back(kv.second);
+    }
+    for (const auto &fn : cbs)
+    {
+        if (fn)
+            fn(ev);
+    }
+}
+
+std::vector<SessionEvent> SessionManager::RecentEvents(uint64_t since_seq, size_t max_count) const
+{
+    std::lock_guard<std::mutex> lock(events_mu_);
+    std::vector<SessionEvent> out;
+    for (const auto &ev : recent_events_)
+    {
+        if (ev.seq > since_seq)
+        {
+            out.push_back(ev);
+            if (out.size() >= max_count)
+                break;
+        }
+    }
+    return out;
+}
+
+std::vector<AhkProcessInfo> SessionManager::ListAhkProcesses()
+{
+    std::map<DWORD, std::string> win_titles;
+    struct EnumCtx {
+        std::map<DWORD, std::string> *titles;
+    } ectx{&win_titles};
+    EnumWindows(
+        [](HWND hwnd, LPARAM lp) -> BOOL {
+            auto *ctx = (EnumCtx *)lp;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hwnd, &pid);
+            if (pid == 0)
+                return TRUE;
+            wchar_t wtitle[256]{};
+            int n = GetWindowTextW(hwnd, wtitle, (int)_countof(wtitle));
+            if (n <= 0)
+                return TRUE;
+            std::string title = enc::WideToUtf8(std::wstring(wtitle, (size_t)n));
+            if (title.empty())
+                return TRUE;
+            auto it = ctx->titles->find(pid);
+            if (it == ctx->titles->end() || IsWindowVisible(hwnd))
+                (*ctx->titles)[pid] = title;
+            return TRUE;
+        },
+        (LPARAM)&ectx);
+
+    std::vector<AhkProcessInfo> out;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+        return out;
+
+    PROCESSENTRY32W pe32{};
+    pe32.dwSize = sizeof(pe32);
+    if (Process32FirstW(snap, &pe32))
+    {
+        do
+        {
+            std::string name = enc::WideToUtf8(pe32.szExeFile);
+            std::string low = enc::ToLowerAscii(name);
+            bool looks_ahk = (low.rfind("autohotkey", 0) == 0 || low.rfind("ahk", 0) == 0);
+            if (!looks_ahk || low.rfind("ahk-mcp", 0) == 0)
+                continue;
+
+            AhkProcessInfo info;
+            info.pid = pe32.th32ProcessID;
+            info.name = name;
+            auto wit = win_titles.find(info.pid);
+            if (wit != win_titles.end())
+                info.window_title = wit->second;
+
+            HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, info.pid);
+            if (hp)
+            {
+                info.bits = pe::ProcessBitness(hp);
+                wchar_t path_buf[MAX_PATH * 4]{};
+                DWORD plen = (DWORD)_countof(path_buf);
+                if (QueryFullProcessImageNameW(hp, 0, path_buf, &plen))
+                    info.exe_path = enc::WideToUtf8(std::wstring(path_buf, (size_t)plen));
+                CloseHandle(hp);
+            }
+            if (info.bits == 0)
+                info.bits = 64;
+            out.push_back(std::move(info));
+        } while (Process32NextW(snap, &pe32));
+    }
+    CloseHandle(snap);
+    return out;
 }
 
 OneShotResult SessionManager::RunOneShot(const Oracle &oracle, const OneShotRequest &req)
@@ -784,6 +1200,9 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
     sess->suppress_dialogs = req.suppress_dialogs;
     sess->render_gui = req.render_gui;
     sess->block_hooks = req.block_hooks;
+    sess->on_event = [this, sid = sess->id](const std::string &type, json::Value data) {
+        EmitEvent(sid, type, std::move(data));
+    };
 
     if (!req.file.empty())
     {
@@ -830,35 +1249,7 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
         return false;
     }
 
-    std::weak_ptr<DebugSession> weak_sess = sess;
-    sess->dbgp->SetCallbacks(
-        [weak_sess](const std::string &stype, const std::string &text) {
-            if (auto s = weak_sess.lock())
-            {
-                std::lock_guard<std::mutex> lock(s->mu);
-                // Launched sessions already capture raw stdout/stderr via OS pipes;
-                // only append DBGp <stream> packets in live-attach mode.
-                if (!s->attached)
-                    return;
-                if (stype == "stderr")
-                    s->stderr_buf += text;
-                else
-                    s->stdout_buf += text;
-            }
-        },
-        [weak_sess](const std::string &st, const std::string &rsn) {
-            if (auto s = weak_sess.lock())
-            {
-                std::lock_guard<std::mutex> lock(s->mu);
-                if (s->state == "exited" || s->state == "crashed" || s->state == "detached")
-                    return;
-                if (st == "break") s->state = "paused";
-                else if (st == "running") s->state = "running";
-                else if (st == "stopping" || st == "stopped") s->state = "exited";
-                if (!rsn.empty())
-                    s->stop_reason = rsn;
-            }
-        });
+    WireDbgpCallbacks(sess, true, true);
 
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
@@ -1001,112 +1392,8 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
     sess->target_proc = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
                                     FALSE, sess->pid);
 
-    if (sess->pipe_srv != INVALID_HANDLE_VALUE && ipc::AcceptPipeClient(sess->pipe_srv, 5000))
-    {
-        sess->pipe_reader = std::thread([weak_sess]() {
-            auto s = weak_sess.lock();
-            if (!s) return;
-            for (;;)
-            {
-                std::string frame;
-                if (!ipc::ReadPipeFrame(s->pipe_srv, frame, s->pipe_cancel))
-                    break;
-                json::Value msg;
-                if (!json::Parse(frame, msg) || !msg.IsObject())
-                    continue;
-                std::string type = msg.find("type") ? msg.find("type")->AsString() : std::string();
-                if (type == "hello")
-                {
-                    std::lock_guard<std::mutex> lock(s->mu);
-                    if (const json::Value *caps = msg.find("capabilities"))
-                        s->capabilities = *caps;
-                    s->rpc_cv.notify_all();
-                }
-                else if (type == "reply")
-                {
-                    const json::Value *idv = msg.find("id");
-                    if (idv && idv->IsNumber())
-                    {
-                        std::lock_guard<std::mutex> lock(s->mu);
-                        s->rpc_replies[idv->AsInt64()] = std::move(msg);
-                        s->rpc_cv.notify_all();
-                    }
-                }
-                else if (type == "event")
-                {
-                    std::string ev = msg.find("event") ? msg.find("event")->AsString() : std::string();
-                    if (ev == "dialog")
-                    {
-                        if (const json::Value *dlg = msg.find("dialog"))
-                        {
-                            std::lock_guard<std::mutex> lock(s->mu);
-                            s->dialogs.push_back(*dlg);
-                        }
-                    }
-                    else if (ev == "crash")
-                    {
-                        std::lock_guard<std::mutex> lock(s->mu);
-                        s->crash_report = msg;
-                        s->state = "crashed";
-                        s->died = true;
-                        s->rpc_cv.notify_all();
-                    }
-                    else if (ev == "final_trace")
-                    {
-                        std::lock_guard<std::mutex> lock(s->mu);
-                        if (const json::Value *tr = msg.find("trace"))
-                            s->final_trace = *tr;
-                        if (const json::Value *pr = msg.find("profile"))
-                            s->final_profile = *pr;
-                        s->rpc_cv.notify_all();
-                    }
-                    else if (ev == "final_key_history")
-                    {
-                        std::lock_guard<std::mutex> lock(s->mu);
-                        if (const json::Value *kh = msg.find("keyHistory"))
-                            s->final_key_history = *kh;
-                        s->rpc_cv.notify_all();
-                    }
-                }
-            }
-            s->pipe_reader_done_.store(true);
-            s->rpc_cv.notify_all();
-        });
-    }
-    else
-    {
-        sess->pipe_reader_done_.store(true);
-    }
-
-    // Continuous stdout/stderr pipe readers
-    sess->out_thread = std::thread([weak_sess]() {
-        auto s = weak_sess.lock();
-        if (!s) return;
-        std::string pending;
-        char buf[4096];
-        for (;;)
-        {
-            DWORD got = 0;
-            if (!ReadFile(s->out_read, buf, sizeof(buf), &got, nullptr) || got == 0)
-                break;
-            AppendChunkUtf8Safe(pending, buf, (size_t)got, s->stdout_buf, s->mu, false);
-        }
-        AppendChunkUtf8Safe(pending, nullptr, 0, s->stdout_buf, s->mu, true);
-    });
-    sess->err_thread = std::thread([weak_sess]() {
-        auto s = weak_sess.lock();
-        if (!s) return;
-        std::string pending;
-        char buf[4096];
-        for (;;)
-        {
-            DWORD got = 0;
-            if (!ReadFile(s->err_read, buf, sizeof(buf), &got, nullptr) || got == 0)
-                break;
-            AppendChunkUtf8Safe(pending, buf, (size_t)got, s->stderr_buf, s->mu, false);
-        }
-        AppendChunkUtf8Safe(pending, nullptr, 0, s->stderr_buf, s->mu, true);
-    });
+    StartPipeReader(sess);
+    StartOutputThreads(sess);
 
     if (!sess->dbgp->Accept(10000, [&]() {
             return sess->target_proc && WaitForSingleObject(sess->target_proc, 0) == WAIT_OBJECT_0;
@@ -1131,24 +1418,7 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
     }
 
     // Monitor process termination (cancels cleanly on detach via stop_wait_ev)
-    sess->wait_thread = std::thread([weak_sess]() {
-        auto s = weak_sess.lock();
-        if (!s || !s->target_proc) return;
-        HANDLE waits[2] = {s->target_proc, s->stop_wait_ev};
-        DWORD w = WaitForMultipleObjects(s->stop_wait_ev ? 2 : 1, waits, FALSE, INFINITE);
-        if (w != WAIT_OBJECT_0)
-            return;
-        DWORD code = 0;
-        GetExitCodeProcess(s->target_proc, &code);
-        std::lock_guard<std::mutex> lock(s->mu);
-        s->exit_code = code;
-        s->died = errparse::DiedOfAFault(code);
-        if (s->died)
-            s->fault_code = errparse::CodeOf(code);
-        if (s->state != "crashed" && s->state != "detached")
-            s->state = s->died ? "crashed" : "exited";
-        s->rpc_cv.notify_all();
-    });
+    StartExitWaitThread(sess);
 
     if (!req.stop_on_entry)
     {
@@ -1171,11 +1441,23 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
             std::string st, rsn, err;
             sess->dbgp->Continue("step_into", 5000, paused, st, rsn, err);
         }
+        {
+            std::lock_guard<std::mutex> lock(sess->mu);
+            sess->state = "paused";
+            sess->stop_reason = "entry";
+        }
     }
 
     {
         std::lock_guard<std::mutex> lock(sessions_mu_);
         sessions_[sess->id] = sess;
+    }
+    sess->Emit("session_created", sess->SnapshotSummary());
+    if (req.stop_on_entry)
+    {
+        json::Value d = json::Value::Object();
+        d.Set("reason", json::Value::String("entry"));
+        sess->Emit("stopped", std::move(d));
     }
     out_session = std::move(sess);
     return true;
@@ -1218,6 +1500,9 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
     sess->suppress_dialogs = req.suppress_dialogs;
     sess->render_gui = req.render_gui;
     sess->block_hooks = req.block_hooks;
+    sess->on_event = [this, sid = sess->id](const std::string &type, json::Value data) {
+        EmitEvent(sid, type, std::move(data));
+    };
 
     if (!req.file.empty())
     {
@@ -1263,22 +1548,7 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
         return false;
     }
 
-    std::weak_ptr<DebugSession> weak_sess = sess;
-    sess->dbgp->SetCallbacks(
-        nullptr,
-        [weak_sess](const std::string &st, const std::string &rsn) {
-            if (auto s = weak_sess.lock())
-            {
-                std::lock_guard<std::mutex> lock(s->mu);
-                if (s->state == "exited" || s->state == "crashed" || s->state == "detached")
-                    return;
-                if (st == "break") s->state = "paused";
-                else if (st == "running") s->state = "running";
-                else if (st == "stopping" || st == "stopped") s->state = "exited";
-                if (!rsn.empty())
-                    s->stop_reason = rsn;
-            }
-        });
+    WireDbgpCallbacks(sess, false, false);
 
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
@@ -1367,34 +1637,7 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
         sess->capabilities = std::move(caps);
     }
 
-    sess->out_thread = std::thread([weak_sess]() {
-        auto s = weak_sess.lock();
-        if (!s) return;
-        std::string pending;
-        char buf[4096];
-        for (;;)
-        {
-            DWORD got = 0;
-            if (!ReadFile(s->out_read, buf, sizeof(buf), &got, nullptr) || got == 0)
-                break;
-            AppendChunkUtf8Safe(pending, buf, (size_t)got, s->stdout_buf, s->mu, false);
-        }
-        AppendChunkUtf8Safe(pending, nullptr, 0, s->stdout_buf, s->mu, true);
-    });
-    sess->err_thread = std::thread([weak_sess]() {
-        auto s = weak_sess.lock();
-        if (!s) return;
-        std::string pending;
-        char buf[4096];
-        for (;;)
-        {
-            DWORD got = 0;
-            if (!ReadFile(s->err_read, buf, sizeof(buf), &got, nullptr) || got == 0)
-                break;
-            AppendChunkUtf8Safe(pending, buf, (size_t)got, s->stderr_buf, s->mu, false);
-        }
-        AppendChunkUtf8Safe(pending, nullptr, 0, s->stderr_buf, s->mu, true);
-    });
+    StartOutputThreads(sess);
 
     if (!sess->dbgp->Accept(10000, [&]() {
             return sess->target_proc && WaitForSingleObject(sess->target_proc, 0) == WAIT_OBJECT_0;
@@ -1418,24 +1661,7 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
         sess->stop_reason = "entry";
     }
 
-    sess->wait_thread = std::thread([weak_sess]() {
-        auto s = weak_sess.lock();
-        if (!s || !s->target_proc) return;
-        HANDLE waits[2] = {s->target_proc, s->stop_wait_ev};
-        DWORD w = WaitForMultipleObjects(s->stop_wait_ev ? 2 : 1, waits, FALSE, INFINITE);
-        if (w != WAIT_OBJECT_0)
-            return;
-        DWORD code = 0;
-        GetExitCodeProcess(s->target_proc, &code);
-        std::lock_guard<std::mutex> lock(s->mu);
-        s->exit_code = code;
-        s->died = errparse::DiedOfAFault(code);
-        if (s->died)
-            s->fault_code = errparse::CodeOf(code);
-        if (s->state != "crashed" && s->state != "detached")
-            s->state = s->died ? "crashed" : "exited";
-        s->rpc_cv.notify_all();
-    });
+    StartExitWaitThread(sess);
 
     if (!req.stop_on_entry)
     {
@@ -1450,6 +1676,13 @@ bool SessionManager::LaunchRustDebug(const std::wstring &rust_exe, const std::st
     {
         std::lock_guard<std::mutex> lock(sessions_mu_);
         sessions_[sess->id] = sess;
+    }
+    sess->Emit("session_created", sess->SnapshotSummary());
+    if (req.stop_on_entry)
+    {
+        json::Value d = json::Value::Object();
+        d.Set("reason", json::Value::String("entry"));
+        sess->Emit("stopped", std::move(d));
     }
     out_session = std::move(sess);
     return true;
@@ -1486,6 +1719,12 @@ bool SessionManager::TerminateSession(const std::string &id, json::Value &out_su
         sessions_.erase(it);
     }
     s->Close(true);
+    if (!s->terminated_emitted_.exchange(true))
+    {
+        json::Value d = json::Value::Object();
+        d.Set("reason", json::Value::String("terminated"));
+        s->Emit("terminated", std::move(d));
+    }
     out_summary = s->SnapshotSummary();
     {
         std::lock_guard<std::mutex> lock(s->mu);
@@ -1538,6 +1777,9 @@ bool SessionManager::AttachDebug(const DebugAttachRequest &req,
     sess->suppress_dialogs = req.suppress_dialogs;
     sess->render_gui = req.render_gui;
     sess->block_hooks = req.block_hooks;
+    sess->on_event = [this, sid = sess->id](const std::string &type, json::Value data) {
+        EmitEvent(sid, type, std::move(data));
+    };
     sess->pid = req.pid;
     sess->target_proc = proc;
     sess->stop_wait_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -1556,31 +1798,7 @@ bool SessionManager::AttachDebug(const DebugAttachRequest &req,
         return false;
     }
 
-    std::weak_ptr<DebugSession> weak_sess = sess;
-    sess->dbgp->SetCallbacks(
-        [weak_sess](const std::string &stype, const std::string &text) {
-            if (auto s = weak_sess.lock())
-            {
-                std::lock_guard<std::mutex> lock(s->mu);
-                if (stype == "stderr")
-                    s->stderr_buf += text;
-                else
-                    s->stdout_buf += text;
-            }
-        },
-        [weak_sess](const std::string &st, const std::string &rsn) {
-            if (auto s = weak_sess.lock())
-            {
-                std::lock_guard<std::mutex> lock(s->mu);
-                if (s->state == "exited" || s->state == "crashed" || s->state == "detached")
-                    return;
-                if (st == "break") s->state = "paused";
-                else if (st == "running") s->state = "running";
-                else if (st == "stopping" || st == "stopped") s->state = "exited";
-                if (!rsn.empty())
-                    s->stop_reason = rsn;
-            }
-        });
+    WireDbgpCallbacks(sess, false, true);
 
     wchar_t pipe_buf[128];
     swprintf_s(pipe_buf, L"\\\\.\\pipe\\ahk-mcp-%lu-%ld-%lu",
@@ -1659,79 +1877,7 @@ bool SessionManager::AttachDebug(const DebugAttachRequest &req,
         return false;
     }
 
-    if (sess->pipe_srv != INVALID_HANDLE_VALUE && ipc::AcceptPipeClient(sess->pipe_srv, 5000))
-    {
-        sess->pipe_reader = std::thread([weak_sess]() {
-            auto s = weak_sess.lock();
-            if (!s) return;
-            for (;;)
-            {
-                std::string frame;
-                if (!ipc::ReadPipeFrame(s->pipe_srv, frame, s->pipe_cancel))
-                    break;
-                json::Value msg;
-                if (!json::Parse(frame, msg) || !msg.IsObject())
-                    continue;
-                std::string type = msg.find("type") ? msg.find("type")->AsString() : std::string();
-                if (type == "hello")
-                {
-                    std::lock_guard<std::mutex> lock(s->mu);
-                    if (const json::Value *caps = msg.find("capabilities"))
-                        s->capabilities = *caps;
-                    s->rpc_cv.notify_all();
-                }
-                else if (type == "reply")
-                {
-                    const json::Value *idv = msg.find("id");
-                    if (idv && idv->IsNumber())
-                    {
-                        std::lock_guard<std::mutex> lock(s->mu);
-                        s->rpc_replies[idv->AsInt64()] = std::move(msg);
-                        s->rpc_cv.notify_all();
-                    }
-                }
-                else if (type == "event")
-                {
-                    std::string ev = msg.find("event") ? msg.find("event")->AsString() : std::string();
-                    if (ev == "dialog")
-                    {
-                        if (const json::Value *dlg = msg.find("dialog"))
-                        {
-                            std::lock_guard<std::mutex> lock(s->mu);
-                            s->dialogs.push_back(*dlg);
-                        }
-                    }
-                    else if (ev == "crash")
-                    {
-                        std::lock_guard<std::mutex> lock(s->mu);
-                        s->crash_report = msg;
-                        s->state = "crashed";
-                        s->died = true;
-                        s->rpc_cv.notify_all();
-                    }
-                    else if (ev == "final_trace")
-                    {
-                        std::lock_guard<std::mutex> lock(s->mu);
-                        if (const json::Value *tr = msg.find("trace")) s->final_trace = *tr;
-                        if (const json::Value *pr = msg.find("profile")) s->final_profile = *pr;
-                        s->rpc_cv.notify_all();
-                    }
-                    else if (ev == "final_key_history")
-                    {
-                        std::lock_guard<std::mutex> lock(s->mu);
-                        if (const json::Value *kh = msg.find("keyHistory")) s->final_key_history = *kh;
-                        s->rpc_cv.notify_all();
-                    }
-                }
-            }
-            s->pipe_reader_done_.store(true);
-            s->rpc_cv.notify_all();
-        });
-    }
-    else
-    {
-        sess->pipe_reader_done_.store(true);
-    }
+    StartPipeReader(sess);
 
     // Wait briefly for payload hello
     {
@@ -1741,23 +1887,7 @@ bool SessionManager::AttachDebug(const DebugAttachRequest &req,
         });
     }
 
-    sess->wait_thread = std::thread([weak_sess]() {
-        auto s = weak_sess.lock();
-        if (!s || !s->target_proc) return;
-        HANDLE waits[2] = {s->target_proc, s->stop_wait_ev};
-        DWORD w = WaitForMultipleObjects(s->stop_wait_ev ? 2 : 1, waits, FALSE, INFINITE);
-        if (w != WAIT_OBJECT_0)
-            return;
-        DWORD code = 0;
-        GetExitCodeProcess(s->target_proc, &code);
-        std::lock_guard<std::mutex> lock(s->mu);
-        s->exit_code = code;
-        s->died = errparse::DiedOfAFault(code);
-        if (s->died) s->fault_code = errparse::CodeOf(code);
-        if (s->state != "crashed" && s->state != "detached")
-            s->state = s->died ? "crashed" : "exited";
-        s->rpc_cv.notify_all();
-    });
+    StartExitWaitThread(sess);
 
     // Trigger live DBGp connection via AHK_ATTACH_DEBUGGER inside payload
     json::Value lcmd = json::Value::Object();
@@ -1800,6 +1930,13 @@ bool SessionManager::AttachDebug(const DebugAttachRequest &req,
         std::lock_guard<std::mutex> lock(sessions_mu_);
         sessions_[sess->id] = sess;
     }
+    sess->Emit("session_created", sess->SnapshotSummary());
+    if (dbgp_connected && req.pause_on_attach)
+    {
+        json::Value d = json::Value::Object();
+        d.Set("reason", json::Value::String("attach"));
+        sess->Emit("stopped", std::move(d));
+    }
     out_session = std::move(sess);
     return true;
 }
@@ -1833,6 +1970,13 @@ bool SessionManager::DetachSession(const std::string &id, json::Value &out_summa
         s->state = "detached";
     }
     s->Close(false);
+    if (!s->terminated_emitted_.exchange(true))
+    {
+        json::Value d = json::Value::Object();
+        d.Set("reason", json::Value::String("detached"));
+        d.Set("targetAlive", json::Value::Bool(still_alive));
+        s->Emit("detached", std::move(d));
+    }
     out_summary = s->SnapshotSummary();
     out_summary.Set("targetAlive", json::Value::Bool(still_alive));
     return true;

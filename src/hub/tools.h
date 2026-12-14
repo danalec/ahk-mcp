@@ -68,6 +68,9 @@ private:
 
     json::Value ToolDebugAttach(const json::Value &args);
     json::Value ToolDebugDetach(const json::Value &args);
+    json::Value ToolDebugProcesses(const json::Value &args);
+    json::Value ToolTimelineRead(const json::Value &args);
+    json::Value ToolTraceExport(const json::Value &args);
     json::Value ToolSymbolsList(const json::Value &args);
     json::Value ToolRuntimeInspect(const json::Value &args);
     json::Value ToolGuiRender(const json::Value &args);

@@ -63,6 +63,7 @@ $hubSrc = @(
     'src\hub\router.cpp',
     'src\hub\dbgp_server.cpp',
     'src\hub\session.cpp',
+    'src\hub\trace_export.cpp',
     'src\hub\ghydra_client.cpp',
     'src\hub\rust_ahk_client.cpp',
     'src\hub\upstream.cpp',

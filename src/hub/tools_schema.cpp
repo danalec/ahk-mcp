@@ -445,6 +445,29 @@ json::Value ToolRegistry::AllToolsList() const
         list.Push(MakeTool("pipeline_run", "Execute a declarative DAG of built-in and upstream tools in parallel with typed ${steps.*} interpolation and field projection.", std::move(props), {}));
     }
 
+    {
+        json::Value props = json::Value::Object();
+        list.Push(MakeTool("debug_processes", "List running AutoHotkey processes on this host with PID, bitness, executable path, and window title for 1-click attach.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("session_id", Prop("string", "Debug session ID"));
+        props.Set("last_ms", Prop("integer", "Optional trailing time window in milliseconds (e.g. 200 for the last 200ms before error/pause)"));
+        props.Set("max_events", Prop("integer", "Maximum unified timeline events to return (default 2000)"));
+        props.Set("include_sources", Prop("boolean", "Include source file lines referenced by the trace (default true)"));
+        props.Set("capture_snapshot", Prop("boolean", "Record a fresh state snapshot (frame/locals/dialogs) into the session timeline before reading (default false)"));
+        list.Push(MakeTool("timeline_read", "Aggregate execution trace, Win32 APIs, KeyHistory, suppressed dialogs, crash data, and snapshots into a chronological time-travel timeline.", std::move(props), {"session_id"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("session_id", Prop("string", "Debug session ID"));
+        props.Set("format", Prop("string", "Export format: html (default self-contained interactive scrubber + flamegraph) | speedscope (Speedscope JSON)"));
+        props.Set("output_path", Prop("string", "Optional destination file path (defaults to %TEMP%\\ahk-mcp-trace-<sid>.*)"));
+        props.Set("last_ms", Prop("integer", "Optional trailing time window in milliseconds"));
+        props.Set("max_events", Prop("integer", "Maximum timeline events to include (default 4000)"));
+        list.Push(MakeTool("trace_export", "Export an interactive self-contained HTML trace/time-travel viewer or Speedscope JSON profile.", std::move(props), {"session_id"}));
+    }
+
     json::Value out = json::Value::Object();
     out.Set("tools", std::move(list));
     return out;

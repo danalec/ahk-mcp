@@ -1,6 +1,8 @@
 // Interactive debugger, tracer, inspector, GUI render, and diff-trace handlers for ToolRegistry.
 
 #include "tools_internal.h"
+#include "trace_export.h"
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 
@@ -1855,6 +1857,133 @@ json::Value ToolRegistry::ToolModulesList(const json::Value &args)
     if (!s->PayloadRpc(cmd, reply, 5000))
         return ErrJson("payload did not answer modules_list");
     return reply;
+}
+
+json::Value ToolRegistry::ToolDebugProcesses(const json::Value &)
+{
+    auto procs = SessionManager::ListAhkProcesses();
+    json::Value arr = json::Value::Array();
+    for (const auto &p : procs)
+    {
+        json::Value o = json::Value::Object();
+        o.Set("pid", json::Value::Int((int64_t)p.pid));
+        o.Set("bits", json::Value::Int(p.bits));
+        o.Set("name", json::Value::String(p.name));
+        o.Set("path", json::Value::String(p.exe_path));
+        if (!p.window_title.empty())
+            o.Set("windowTitle", json::Value::String(p.window_title));
+        arr.Push(std::move(o));
+    }
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("count", json::Value::Int((int64_t)arr.items.size()));
+    out.Set("processes", std::move(arr));
+    return out;
+}
+
+json::Value ToolRegistry::ToolTimelineRead(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    bool capture = args.find("capture_snapshot") ? args.find("capture_snapshot")->AsBool(false) : false;
+    if (capture)
+    {
+        json::Value snap = json::Value::Object();
+        {
+            std::lock_guard<std::mutex> lock(s->mu);
+            snap.Set("state", json::Value::String(s->state));
+            if (!s->stop_reason.empty()) snap.Set("reason", json::Value::String(s->stop_reason));
+            snap.Set("dialogsCount", json::Value::Int((int64_t)s->dialogs.size()));
+            snap.Set("file", json::Value::String(enc::WideToUtf8(s->script_path)));
+        }
+        bool paused_dbgp = false;
+        {
+            std::lock_guard<std::mutex> lock(s->mu);
+            paused_dbgp = (s->state == "paused") && s->dbgp && s->dbgp->IsConnected();
+        }
+        if (paused_dbgp)
+        {
+            std::vector<DbgpStackFrame> frames;
+            std::string ferr;
+            if (s->dbgp->GetStack(frames, ferr) && !frames.empty())
+            {
+                snap.Set("file", json::Value::String(frames[0].filename));
+                snap.Set("line", json::Value::Int(frames[0].lineno));
+                snap.Set("where", json::Value::String(frames[0].where));
+            }
+            std::vector<DbgpProperty> props;
+            std::string verr;
+            if (s->dbgp->GetContext(0, 1, props, verr))
+            {
+                json::Value locs = json::Value::Array();
+                for (size_t i = 0; i < props.size() && i < 64; ++i)
+                    locs.Push(PropertyToJson(props[i]));
+                snap.Set("locals", std::move(locs));
+            }
+        }
+        s->RecordTimelineSnapshot(std::move(snap));
+    }
+
+    int64_t last_ms = args.find("last_ms") ? std::max<int64_t>(0, args.find("last_ms")->AsInt64(0)) : 0;
+    size_t max_ev = 2000;
+    if (const json::Value *mv = args.find("max_events"))
+        max_ev = (size_t)std::clamp<int64_t>(mv->AsInt64(2000), 1, 20000);
+    bool inc_src = args.find("include_sources") ? args.find("include_sources")->AsBool(true) : true;
+    return BuildUnifiedTimeline(s, last_ms, max_ev, inc_src);
+}
+
+json::Value ToolRegistry::ToolTraceExport(const json::Value &args)
+{
+    std::string sid = args.find("session_id") ? args.find("session_id")->AsString() : std::string();
+    auto s = sessions_.GetSession(sid);
+    if (!s) return ErrJson("unknown debug session: " + sid);
+
+    std::string fmt = args.find("format") ? enc::ToLowerAscii(args.find("format")->AsString()) : "html";
+    if (fmt.empty()) fmt = "html";
+    if (fmt != "html" && fmt != "speedscope")
+        return ErrJson("unsupported export format (expected 'html' or 'speedscope'): " + fmt);
+
+    std::string out_path = args.find("output_path") ? args.find("output_path")->AsString() : std::string();
+    if (out_path.empty())
+    {
+        wchar_t tdir[MAX_PATH]{};
+        if (!GetTempPathW(MAX_PATH, tdir))
+            wcscpy_s(tdir, L".");
+        std::wstring wp(tdir);
+        if (!wp.empty() && wp.back() != L'\\') wp += L'\\';
+        std::string fname = "ahk-mcp-trace-" + sid + "-" + std::to_string((unsigned long long)GetTickCount64()) +
+                            (fmt == "speedscope" ? ".speedscope.json" : ".html");
+        out_path = enc::WideToUtf8(wp) + fname;
+    }
+
+    int64_t last_ms = args.find("last_ms") ? std::max<int64_t>(0, args.find("last_ms")->AsInt64(0)) : 0;
+    size_t max_ev = 4000;
+    if (const json::Value *mv = args.find("max_events"))
+        max_ev = (size_t)std::clamp<int64_t>(mv->AsInt64(4000), 1, 50000);
+
+    json::Value bundle = BuildUnifiedTimeline(s, last_ms, max_ev, fmt == "html");
+    std::string payload, err;
+    bool ok = (fmt == "speedscope")
+                  ? ExportTraceSpeedscope(bundle, out_path, payload, err)
+                  : ExportTraceHtml(bundle, out_path, payload, err);
+    if (!ok)
+        return ErrJson(err.empty() ? "trace export failed" : err);
+
+    size_t prof_entries = 0;
+    if (const json::Value *prof = bundle.find("profile"))
+        if (const json::Value *hs = prof->find("hotspots"))
+            prof_entries = hs->items.size();
+
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("format", json::Value::String(fmt));
+    out.Set("path", json::Value::String(out_path));
+    out.Set("bytes", json::Value::Int((int64_t)payload.size()));
+    out.Set("eventCount", json::Value::Int(bundle.find("eventCount") ? bundle.find("eventCount")->AsInt64(0) : 0));
+    out.Set("profileEntries", json::Value::Int((int64_t)prof_entries));
+    return out;
 }
 
 } // namespace hub

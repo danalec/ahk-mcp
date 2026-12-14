@@ -292,6 +292,9 @@ json::Value ToolRegistry::CallTool(const std::string &name, const json::Value &a
     if (name == "profile_get") return ToolProfileGet(args);
     if (name == "debug_attach") return ToolDebugAttach(args);
     if (name == "debug_detach") return ToolDebugDetach(args);
+    if (name == "debug_processes") return ToolDebugProcesses(args);
+    if (name == "timeline_read") return ToolTimelineRead(args);
+    if (name == "trace_export") return ToolTraceExport(args);
     if (name == "symbols_list") return ToolSymbolsList(args);
     if (name == "runtime_inspect") return ToolRuntimeInspect(args);
     if (name == "gui_render") return ToolGuiRender(args);

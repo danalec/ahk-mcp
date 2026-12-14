@@ -11,6 +11,8 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -87,6 +89,22 @@ struct DebugAttachRequest {
     uint32_t trace_capacity = 0;
 };
 
+struct SessionEvent {
+    uint64_t seq = 0;
+    uint64_t ts_ms = 0;
+    std::string session_id;
+    std::string type; // session_created | stopped | continued | output | dialog | logpoint | watchpoint | crash | exited | terminated | detached
+    json::Value data;
+};
+
+struct AhkProcessInfo {
+    DWORD pid = 0;
+    int bits = 0;
+    std::string name;
+    std::string exe_path;
+    std::string window_title;
+};
+
 struct DebugSession {
     std::string id;
     Oracle oracle;
@@ -133,18 +151,25 @@ struct DebugSession {
     json::Value final_trace;
     json::Value final_profile;
     json::Value final_key_history;
+    std::vector<json::Value> timeline_snapshots;
     int64_t next_rpc_id = 1;
     std::map<int64_t, json::Value> rpc_replies;
+    std::atomic<bool> terminated_emitted_{false};
+    std::function<void(const std::string &type, json::Value data)> on_event;
 
     ~DebugSession();
 
     bool PayloadRpc(const json::Value &cmd, json::Value &out_reply, DWORD timeout_ms = 5000);
     void Close(bool kill_target = true);
+    void Emit(const std::string &type, json::Value data) const;
+    void RecordTimelineSnapshot(json::Value snap);
     json::Value SnapshotSummary() const;
 };
 
 class SessionManager {
 public:
+    using EventListener = std::function<void(const SessionEvent &)>;
+
     SessionManager(std::wstring hub_dir, std::wstring profiles_dir);
     ~SessionManager();
 
@@ -165,6 +190,13 @@ public:
     void SetSecurityPolicy(const SecurityPolicy &policy) { security_ = policy; }
     const SecurityPolicy &GetSecurityPolicy() const { return security_; }
 
+    uint64_t AddEventListener(EventListener fn);
+    void RemoveEventListener(uint64_t id);
+    void EmitEvent(const std::string &session_id, const std::string &type, json::Value data);
+    std::vector<SessionEvent> RecentEvents(uint64_t since_seq = 0, size_t max_count = 200) const;
+
+    static std::vector<AhkProcessInfo> ListAhkProcesses();
+
     const std::wstring &hub_dir() const { return hub_dir_; }
     const std::wstring &profiles_dir() const { return profiles_dir_; }
 
@@ -174,6 +206,11 @@ private:
     SecurityPolicy security_;
     volatile LONG seq_ = 0;
     volatile LONG dbg_seq_ = 0;
+    mutable std::mutex events_mu_;
+    uint64_t next_event_seq_ = 1;
+    uint64_t next_listener_id_ = 1;
+    std::map<uint64_t, EventListener> listeners_;
+    std::deque<SessionEvent> recent_events_;
     std::mutex sessions_mu_;
     std::map<std::string, std::shared_ptr<DebugSession>> sessions_;
 };

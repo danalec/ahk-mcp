@@ -227,6 +227,10 @@ pub const DIB_RGB_COLORS: u32 = 0;
 pub const SRCCOPY: u32 = 0x00CC_0020;
 
 pub const IDC_ARROW: *const u16 = 32512usize as *const u16;
+pub const IDC_SIZENWSE: *const u16 = 32642usize as *const u16;
+pub const IDC_SIZENESW: *const u16 = 32643usize as *const u16;
+pub const IDC_SIZEWE: *const u16 = 32644usize as *const u16;
+pub const IDC_SIZENS: *const u16 = 32645usize as *const u16;
 pub const IDC_HAND: *const u16 = 32649usize as *const u16;
 pub const HTCLIENT: isize = 1;
 

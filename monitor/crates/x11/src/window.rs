@@ -9,6 +9,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_int, c_long, c_void};
 
+use ahk_mcp_monitor_core::hit::{CursorKind, HitTarget, ResizeEdge, compute_resize, cursor_for};
+use ahk_mcp_monitor_core::model::{MAX_ZOOM_PERCENT, MIN_ZOOM_PERCENT};
 use ahk_mcp_monitor_core::raster::{Surface, device_pixels, model_pixels};
 
 use crate::x::*;
@@ -49,6 +51,8 @@ pub enum Event {
     Wheel(i32),
     AltWheel(i32),
     Key(Key),
+    Resized(u32),
+    ResizeEnded,
     Closed,
 }
 
@@ -76,6 +80,16 @@ pub fn post_wake(wake_fd: usize) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct X11ResizeDrag {
+    edge: ResizeEdge,
+    start_root: (i32, i32),
+    start_rect: (i32, i32, i32, i32),
+    start_zoom: u32,
+    sw: i32,
+    sh: i32,
+}
+
 pub struct FloatingWindow {
     dpy: *mut Display,
     win: Window,
@@ -87,13 +101,20 @@ pub struct FloatingWindow {
     net_wm_above: Atom,
     arrow_cursor: Cursor,
     hand_cursor: Cursor,
-    hand_active: bool,
+    nwse_cursor: Cursor,
+    nesw_cursor: Cursor,
+    we_cursor: Cursor,
+    ns_cursor: Cursor,
+    cursor_kind: CursorKind,
     model_w: i32,
     model_h: i32,
     zoom_percent: u32,
     dragging: bool,
+    resizing: Option<X11ResizeDrag>,
     drag_start_root: (i32, i32),
     win_pos: (i32, i32),
+    sw: i32,
+    sh: i32,
     last_click_ms: core::ffi::c_ulong,
     last_click_pos: (i32, i32),
     events: VecDeque<Event>,
@@ -115,7 +136,7 @@ impl FloatingWindow {
             let sw = XDisplayWidth(dpy, screen);
             let sh = XDisplayHeight(dpy, screen);
 
-            let zp = zoom_percent.clamp(85, 150);
+            let zp = zoom_percent.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
             let dw = device_pixels(model_w as u32, zp) as i32;
             let dh = device_pixels(model_h as u32, zp) as i32;
             let wx = ((sw - dw) / 2).max(0);
@@ -170,6 +191,10 @@ impl FloatingWindow {
             let gc = XCreateGC(dpy, win, 0, core::ptr::null_mut());
             let arrow_cursor = XCreateFontCursor(dpy, XC_left_ptr);
             let hand_cursor = XCreateFontCursor(dpy, XC_hand2);
+            let nwse_cursor = XCreateFontCursor(dpy, XC_bottom_right_corner);
+            let nesw_cursor = XCreateFontCursor(dpy, XC_bottom_left_corner);
+            let we_cursor = XCreateFontCursor(dpy, XC_sb_h_double_arrow);
+            let ns_cursor = XCreateFontCursor(dpy, XC_sb_v_double_arrow);
             XDefineCursor(dpy, win, arrow_cursor);
 
             let mut fds = [0 as c_int; 2];
@@ -188,13 +213,20 @@ impl FloatingWindow {
                 net_wm_above,
                 arrow_cursor,
                 hand_cursor,
-                hand_active: false,
+                nwse_cursor,
+                nesw_cursor,
+                we_cursor,
+                ns_cursor,
+                cursor_kind: CursorKind::Arrow,
                 model_w,
                 model_h,
                 zoom_percent: zp,
                 dragging: false,
+                resizing: None,
                 drag_start_root: (0, 0),
                 win_pos: (wx, wy),
+                sw,
+                sh,
                 last_click_ms: 0,
                 last_click_pos: (0, 0),
                 events: VecDeque::with_capacity(64),
@@ -256,25 +288,25 @@ impl FloatingWindow {
         }
     }
 
-    pub fn set_cursor_hand(&mut self, hand: bool) {
-        if self.hand_active != hand {
-            self.hand_active = hand;
+    pub fn set_cursor(&mut self, kind: CursorKind) {
+        if self.cursor_kind != kind {
+            self.cursor_kind = kind;
+            let cursor = match kind {
+                CursorKind::Arrow => self.arrow_cursor,
+                CursorKind::Hand => self.hand_cursor,
+                CursorKind::SizeNwSe => self.nwse_cursor,
+                CursorKind::SizeNeSw => self.nesw_cursor,
+                CursorKind::SizeWe => self.we_cursor,
+                CursorKind::SizeNs => self.ns_cursor,
+            };
             unsafe {
-                XDefineCursor(
-                    self.dpy,
-                    self.win,
-                    if hand {
-                        self.hand_cursor
-                    } else {
-                        self.arrow_cursor
-                    },
-                );
+                XDefineCursor(self.dpy, self.win, cursor);
             }
         }
     }
 
     pub fn resize_model(&mut self, model_w: i32, model_h: i32, zoom_percent: u32) {
-        let zp = zoom_percent.clamp(85, 150);
+        let zp = zoom_percent.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
         if self.model_w == model_w && self.model_h == model_h && self.zoom_percent == zp {
             return;
         }
@@ -289,7 +321,40 @@ impl FloatingWindow {
     }
 
     pub fn begin_drag(&mut self) {
+        self.resizing = None;
         self.dragging = true;
+        unsafe {
+            XGrabPointer(
+                self.dpy,
+                self.win,
+                0,
+                (PointerMotionMask | ButtonReleaseMask) as u32,
+                1,
+                1,
+                0,
+                0,
+                0,
+            );
+        }
+    }
+
+    pub fn begin_resize(&mut self, edge: ResizeEdge) {
+        let (dw, dh) = self.device_size();
+        self.dragging = false;
+        self.set_cursor(cursor_for(Some(HitTarget::Resize(edge))));
+        self.resizing = Some(X11ResizeDrag {
+            edge,
+            start_root: self.drag_start_root,
+            start_rect: (
+                self.win_pos.0,
+                self.win_pos.1,
+                self.win_pos.0 + dw as i32,
+                self.win_pos.1 + dh as i32,
+            ),
+            start_zoom: self.zoom_percent,
+            sw: self.sw,
+            sh: self.sh,
+        });
         unsafe {
             XGrabPointer(
                 self.dpy,
@@ -412,7 +477,39 @@ impl FloatingWindow {
                     MotionNotify => {
                         let rx = ev_x_root(&ev);
                         let ry = ev_y_root(&ev);
-                        if self.dragging {
+                        if let Some(rz) = self.resizing {
+                            let dx = rx - rz.start_root.0;
+                            let dy = ry - rz.start_root.1;
+                            let (new_zoom, nx, ny, dw, dh) = compute_resize(
+                                rz.edge,
+                                rz.start_rect,
+                                rz.start_zoom,
+                                dx,
+                                dy,
+                                self.model_w,
+                                self.model_h,
+                                100,
+                                rz.sw,
+                                rz.sh,
+                            );
+                            if new_zoom != self.zoom_percent || self.win_pos != (nx, ny) {
+                                self.zoom_percent = new_zoom;
+                                self.win_pos = (nx, ny);
+                                XMoveResizeWindow(
+                                    self.dpy,
+                                    self.win,
+                                    nx,
+                                    ny,
+                                    dw.max(1) as u32,
+                                    dh.max(1) as u32,
+                                );
+                                XFlush(self.dpy);
+                                if matches!(self.events.back(), Some(Event::Resized(_))) {
+                                    self.events.pop_back();
+                                }
+                                self.events.push_back(Event::Resized(new_zoom));
+                            }
+                        } else if self.dragging {
                             let dx = rx - self.drag_start_root.0;
                             let dy = ry - self.drag_start_root.1;
                             self.drag_start_root = (rx, ry);
@@ -468,7 +565,10 @@ impl FloatingWindow {
                         }
                     }
                     ButtonRelease => {
-                        if ev_button(&ev) == 1 && self.dragging {
+                        if ev_button(&ev) == 1 && self.resizing.take().is_some() {
+                            XUngrabPointer(self.dpy, 0);
+                            self.events.push_back(Event::ResizeEnded);
+                        } else if ev_button(&ev) == 1 && self.dragging {
                             self.dragging = false;
                             XUngrabPointer(self.dpy, 0);
                         }
@@ -547,6 +647,18 @@ impl Drop for FloatingWindow {
             }
             if self.hand_cursor != 0 {
                 XFreeCursor(self.dpy, self.hand_cursor);
+            }
+            if self.nwse_cursor != 0 {
+                XFreeCursor(self.dpy, self.nwse_cursor);
+            }
+            if self.nesw_cursor != 0 {
+                XFreeCursor(self.dpy, self.nesw_cursor);
+            }
+            if self.we_cursor != 0 {
+                XFreeCursor(self.dpy, self.we_cursor);
+            }
+            if self.ns_cursor != 0 {
+                XFreeCursor(self.dpy, self.ns_cursor);
             }
             if !self.gc.is_null() {
                 XFreeGC(self.dpy, self.gc);

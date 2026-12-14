@@ -24,7 +24,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ahk_mcp_monitor_core::config::{LoadedConfig, TransportSpec, sanitize_display_target};
-use ahk_mcp_monitor_core::hit::{HitTarget, hit_test, is_interactive};
+use ahk_mcp_monitor_core::hit::{CursorKind, HitTarget, cursor_for, hit_test};
 use ahk_mcp_monitor_core::json::{JsonValue, to_json_string};
 use ahk_mcp_monitor_core::model::{
     AppState, FilterMode, HashMatchState, NodeKind, ParityResult, ParityState, ProbeUpdate,
@@ -1005,7 +1005,7 @@ fn run_windows_gui(mut state: AppState, opts: &CliOpts, oracles_path: Option<&Pa
                         Some(HitTarget::Node(idx)) | Some(HitTarget::NodeProbe(idx)) => Some(idx),
                         _ => None,
                     };
-                    win.set_cursor_hand(is_interactive(hit));
+                    win.set_cursor(cursor_for(hit));
                     if hit != state.hovered_hit
                         || hov_node != state.hovered_node
                         || state.hover_pos != Some((mx_model, my_model))
@@ -1017,7 +1017,7 @@ fn run_windows_gui(mut state: AppState, opts: &CliOpts, oracles_path: Option<&Pa
                     }
                 }
                 Event::MouseLeave => {
-                    win.set_cursor_hand(false);
+                    win.set_cursor(CursorKind::Arrow);
                     if state.hovered_hit.is_some()
                         || state.hovered_node.is_some()
                         || state.hover_pos.is_some()
@@ -1029,6 +1029,13 @@ fn run_windows_gui(mut state: AppState, opts: &CliOpts, oracles_path: Option<&Pa
                     }
                 }
                 Event::MouseDoubleClick(mx, my) => match hit_test(&state, mx, my) {
+                    Some(HitTarget::Resize(_)) => {
+                        state.step_zoom(0);
+                        let (cw, ch) = state.canvas_model_size();
+                        win.resize_model(cw, ch, state.zoom_percent);
+                        save_settings(&state, &win);
+                        need_redraw = true;
+                    }
                     Some(HitTarget::DragBar) => {
                         state.toggle_compact();
                         let (cw, ch) = state.canvas_model_size();
@@ -1065,6 +1072,7 @@ fn run_windows_gui(mut state: AppState, opts: &CliOpts, oracles_path: Option<&Pa
                     if let Some(target) = hit_test(&state, mx, my) {
                         match target {
                             HitTarget::DragBar => win.begin_drag(),
+                            HitTarget::Resize(edge) => win.begin_resize(edge),
                             HitTarget::CloseBtn => should_quit = true,
                             HitTarget::UiBtn => {
                                 open_or_launch_live_ui(&mut state, open_path);
@@ -1238,6 +1246,19 @@ fn run_windows_gui(mut state: AppState, opts: &CliOpts, oracles_path: Option<&Pa
                         upsert_placement(&mut state.placements, entry);
                         save_settings(&state, &win);
                     }
+                }
+                Event::Resized(zp) => {
+                    if state.set_zoom_percent(zp) {
+                        state.show_toast(format!("SIZE: {zp}%"));
+                    }
+                    need_redraw = true;
+                }
+                Event::ResizeEnded => {
+                    if let Some(entry) = win.current_placement() {
+                        upsert_placement(&mut state.placements, entry);
+                        save_settings(&state, &win);
+                    }
+                    need_redraw = true;
                 }
                 Event::HotkeyToggle | Event::TrayToggle => {
                     win.set_visible(!win.is_visible());
@@ -1762,7 +1783,7 @@ fn run_x11_gui(mut state: AppState, opts: &CliOpts, oracles_path: Option<&Path>)
                         Some(HitTarget::Node(idx)) | Some(HitTarget::NodeProbe(idx)) => Some(idx),
                         _ => None,
                     };
-                    win.set_cursor_hand(is_interactive(hit));
+                    win.set_cursor(cursor_for(hit));
                     if hit != state.hovered_hit
                         || hov_node != state.hovered_node
                         || state.hover_pos != Some((mx, my))
@@ -1774,7 +1795,7 @@ fn run_x11_gui(mut state: AppState, opts: &CliOpts, oracles_path: Option<&Path>)
                     }
                 }
                 Event::MouseLeave => {
-                    win.set_cursor_hand(false);
+                    win.set_cursor(CursorKind::Arrow);
                     if state.hovered_hit.is_some()
                         || state.hovered_node.is_some()
                         || state.hover_pos.is_some()
@@ -1786,6 +1807,13 @@ fn run_x11_gui(mut state: AppState, opts: &CliOpts, oracles_path: Option<&Path>)
                     }
                 }
                 Event::MouseDoubleClick(mx, my) => match hit_test(&state, mx, my) {
+                    Some(HitTarget::Resize(_)) => {
+                        state.step_zoom(0);
+                        let (cw, ch) = state.canvas_model_size();
+                        win.resize_model(cw, ch, state.zoom_percent);
+                        save_settings(&state);
+                        need_redraw = true;
+                    }
                     Some(HitTarget::DragBar) => {
                         state.toggle_compact();
                         let (cw, ch) = state.canvas_model_size();
@@ -1820,6 +1848,7 @@ fn run_x11_gui(mut state: AppState, opts: &CliOpts, oracles_path: Option<&Path>)
                     if let Some(target) = hit_test(&state, mx, my) {
                         match target {
                             HitTarget::DragBar => win.begin_drag(),
+                            HitTarget::Resize(edge) => win.begin_resize(edge),
                             HitTarget::CloseBtn => should_quit = true,
                             HitTarget::UiBtn => {
                                 open_or_launch_live_ui(&mut state, unix_open_path);
@@ -1940,6 +1969,16 @@ fn run_x11_gui(mut state: AppState, opts: &CliOpts, oracles_path: Option<&Path>)
                     }
                     _ => {}
                 },
+                Event::Resized(zp) => {
+                    if state.set_zoom_percent(zp) {
+                        state.show_toast(format!("SIZE: {zp}%"));
+                    }
+                    need_redraw = true;
+                }
+                Event::ResizeEnded => {
+                    save_settings(&state);
+                    need_redraw = true;
+                }
                 Event::Wheel(notches) => {
                     if !state.compact_mode {
                         state.scroll_by(notches * 36);

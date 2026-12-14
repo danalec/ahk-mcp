@@ -68,8 +68,14 @@ pub const XK_Page_Down: KeySym = 0xFF56;
 pub const XK_End: KeySym = 0xFF57;
 pub const XK_F5: KeySym = 0xFFC2;
 
-pub const XC_left_ptr: c_uint = 68;
+pub const XC_bottom_left_corner: c_uint = 12;
+pub const XC_bottom_right_corner: c_uint = 14;
 pub const XC_hand2: c_uint = 60;
+pub const XC_left_ptr: c_uint = 68;
+pub const XC_sb_h_double_arrow: c_uint = 108;
+pub const XC_sb_v_double_arrow: c_uint = 116;
+pub const XC_top_left_corner: c_uint = 134;
+pub const XC_top_right_corner: c_uint = 136;
 
 #[cfg(target_os = "linux")]
 pub const O_NONBLOCK: c_int = 0o4000;
@@ -226,6 +232,7 @@ const SYMBOLS: &[&[u8]] = &[
     b"XGrabPointer\0",        // 33
     b"XUngrabPointer\0",      // 34
     b"XFreeCursor\0",         // 35
+    b"XMoveResizeWindow\0",   // 36
 ];
 
 const XL: usize = SYMBOLS.len();
@@ -467,6 +474,17 @@ xfn!(
 xfn!(
     35,
     XFreeCursor(display: *mut Display, cursor: Cursor) -> c_int
+);
+xfn!(
+    36,
+    XMoveResizeWindow(
+        display: *mut Display,
+        w: Window,
+        x: c_int,
+        y: c_int,
+        width: c_uint,
+        height: c_uint,
+    ) -> c_int
 );
 
 pub fn set_client_message(e: &mut XEvent, window: Window, msg_type: Atom, data: &[c_long; 5]) {

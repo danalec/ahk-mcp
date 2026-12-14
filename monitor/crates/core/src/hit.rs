@@ -5,8 +5,11 @@
 use alloc::format;
 use alloc::string::String;
 
-use crate::model::{AppState, NodeKind, PATCHBAY_VIEWPORT, Rect};
-use crate::theme::SHADOW_PAD;
+use crate::model::{
+    AppState, MAX_ZOOM_PERCENT, MIN_ZOOM_PERCENT, NodeKind, PATCHBAY_VIEWPORT, Rect,
+};
+use crate::raster::device_pixels;
+use crate::theme::{MINI_HEIGHT, MINI_WIDTH, MODEL_HEIGHT, MODEL_WIDTH, SHADOW_PAD};
 
 // Full-mode header controls (chassis-local coordinates: 0..960, 0..580).
 pub const DRAG_BAR_RECT: Rect = Rect::new(10, 2, 526, 44);
@@ -39,8 +42,31 @@ pub const MINI_BTN_CLOSE_RECT: Rect = Rect::new(522, 12, 28, 24);
 pub const SCROLLBAR_RECT: Rect = Rect::new(620, 78, 14, 376);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeEdge {
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorKind {
+    Arrow,
+    Hand,
+    SizeNwSe,
+    SizeNeSw,
+    SizeWe,
+    SizeNs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitTarget {
     DragBar,
+    Resize(ResizeEdge),
     UiBtn,
     FilterBtn,
     ProbeAllBtn,
@@ -80,6 +106,9 @@ pub fn hit_test(state: &AppState, mx: i32, my: i32) -> Option<HitTarget> {
         if MINI_BTN_UI_RECT.contains(lx, ly) {
             return Some(HitTarget::UiBtn);
         }
+        if let Some(edge) = hit_resize_edge(state, lx, ly) {
+            return Some(HitTarget::Resize(edge));
+        }
         if MINI_DRAG_RECT.contains(lx, ly) {
             return Some(HitTarget::DragBar);
         }
@@ -112,6 +141,9 @@ pub fn hit_test(state: &AppState, mx: i32, my: i32) -> Option<HitTarget> {
     }
     if BTN_UI_RECT.contains(lx, ly) {
         return Some(HitTarget::UiBtn);
+    }
+    if let Some(edge) = hit_resize_edge(state, lx, ly) {
+        return Some(HitTarget::Resize(edge));
     }
     if DRAG_BAR_RECT.contains(lx, ly) {
         return Some(HitTarget::DragBar);
@@ -160,13 +192,176 @@ pub fn hit_test(state: &AppState, mx: i32, my: i32) -> Option<HitTarget> {
     None
 }
 
+pub fn hit_resize_edge(state: &AppState, lx: i32, ly: i32) -> Option<ResizeEdge> {
+    let (cw, ch) = if state.compact_mode {
+        (MINI_WIDTH, MINI_HEIGHT)
+    } else {
+        (MODEL_WIDTH, MODEL_HEIGHT)
+    };
+    let edge_out = 6;
+    let edge_in = if state.compact_mode { 5 } else { 6 };
+    let corner = if state.compact_mode { 10 } else { 16 };
+    if lx < -edge_out || lx > cw + edge_out || ly < -edge_out || ly > ch + edge_out {
+        return None;
+    }
+    if !state.compact_mode && lx >= cw - 18 && ly >= ch - 18 {
+        return Some(ResizeEdge::BottomRight);
+    }
+    let left = lx < edge_in;
+    let right = lx >= cw - edge_in;
+    let top = ly < edge_in;
+    let bottom = ly >= ch - edge_in;
+    if !left && !right && !top && !bottom {
+        return None;
+    }
+    if (left && (top || ly < corner)) || (top && lx < corner) {
+        return Some(ResizeEdge::TopLeft);
+    }
+    if (right && (top || ly < corner)) || (top && lx >= cw - corner) {
+        return Some(ResizeEdge::TopRight);
+    }
+    if (left && (bottom || ly >= ch - corner)) || (bottom && lx < corner) {
+        return Some(ResizeEdge::BottomLeft);
+    }
+    if (right && (bottom || ly >= ch - corner)) || (bottom && lx >= cw - corner) {
+        return Some(ResizeEdge::BottomRight);
+    }
+    if left {
+        Some(ResizeEdge::Left)
+    } else if right {
+        Some(ResizeEdge::Right)
+    } else if top {
+        Some(ResizeEdge::Top)
+    } else {
+        Some(ResizeEdge::Bottom)
+    }
+}
+
+pub fn cursor_for(target: Option<HitTarget>) -> CursorKind {
+    match target {
+        None | Some(HitTarget::DragBar) => CursorKind::Arrow,
+        Some(HitTarget::Resize(ResizeEdge::TopLeft | ResizeEdge::BottomRight)) => {
+            CursorKind::SizeNwSe
+        }
+        Some(HitTarget::Resize(ResizeEdge::TopRight | ResizeEdge::BottomLeft)) => {
+            CursorKind::SizeNeSw
+        }
+        Some(HitTarget::Resize(ResizeEdge::Left | ResizeEdge::Right)) => CursorKind::SizeWe,
+        Some(HitTarget::Resize(ResizeEdge::Top | ResizeEdge::Bottom)) => CursorKind::SizeNs,
+        _ => CursorKind::Hand,
+    }
+}
+
 pub fn is_interactive(target: Option<HitTarget>) -> bool {
     !matches!(target, None | Some(HitTarget::DragBar))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compute_resize(
+    edge: ResizeEdge,
+    start_rect: (i32, i32, i32, i32),
+    start_zoom: u32,
+    dx: i32,
+    dy: i32,
+    model_w: i32,
+    model_h: i32,
+    screen_scale: u32,
+    max_dev_w: i32,
+    max_dev_h: i32,
+) -> (u32, i32, i32, i32, i32) {
+    let start_w = (start_rect.2 - start_rect.0).max(1);
+    let start_h = (start_rect.3 - start_rect.1).max(1);
+    let screen_scale = screen_scale.max(50);
+
+    let has_left = matches!(
+        edge,
+        ResizeEdge::Left | ResizeEdge::TopLeft | ResizeEdge::BottomLeft
+    );
+    let has_right = matches!(
+        edge,
+        ResizeEdge::Right | ResizeEdge::TopRight | ResizeEdge::BottomRight
+    );
+    let has_top = matches!(
+        edge,
+        ResizeEdge::Top | ResizeEdge::TopLeft | ResizeEdge::TopRight
+    );
+    let has_bottom = matches!(
+        edge,
+        ResizeEdge::Bottom | ResizeEdge::BottomLeft | ResizeEdge::BottomRight
+    );
+
+    let target_w = if has_right {
+        start_w + dx
+    } else if has_left {
+        start_w - dx
+    } else {
+        start_w
+    };
+    let target_h = if has_bottom {
+        start_h + dy
+    } else if has_top {
+        start_h - dy
+    } else {
+        start_h
+    };
+
+    let base_w = i64::from(model_w.max(1)) * i64::from(screen_scale);
+    let base_h = i64::from(model_h.max(1)) * i64::from(screen_scale);
+    let zw = ((i64::from(target_w.max(1)) * 10_000 + base_w / 2) / base_w) as i32;
+    let zh = ((i64::from(target_h.max(1)) * 10_000 + base_h / 2) / base_h) as i32;
+
+    let sz = start_zoom as i32;
+    let raw_zoom = match (has_left || has_right, has_top || has_bottom) {
+        (true, false) => zw,
+        (false, true) => zh,
+        (true, true) => {
+            if (zw - sz).abs() >= (zh - sz).abs() {
+                zw
+            } else {
+                zh
+            }
+        }
+        (false, false) => sz,
+    };
+
+    let mut new_zoom = (raw_zoom.max(0) as u32).clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
+    if max_dev_w > 0 && max_dev_h > 0 {
+        while new_zoom > MIN_ZOOM_PERCENT {
+            let eff = (screen_scale * new_zoom + 50) / 100;
+            let dw = device_pixels(model_w.max(1) as u32, eff) as i32;
+            let dh = device_pixels(model_h.max(1) as u32, eff) as i32;
+            if dw <= max_dev_w && dh <= max_dev_h {
+                break;
+            }
+            new_zoom -= 1;
+        }
+    }
+
+    let new_eff = (screen_scale * new_zoom + 50) / 100;
+    let new_dev_w = device_pixels(model_w.max(1) as u32, new_eff) as i32;
+    let new_dev_h = device_pixels(model_h.max(1) as u32, new_eff) as i32;
+
+    let nx = if has_left {
+        start_rect.2 - new_dev_w
+    } else {
+        start_rect.0
+    };
+    let ny = if has_top {
+        start_rect.3 - new_dev_h
+    } else {
+        start_rect.1
+    };
+
+    (new_zoom, nx, ny, new_dev_w, new_dev_h)
 }
 
 pub fn tooltip_for(state: &AppState, target: HitTarget) -> Option<String> {
     match target {
         HitTarget::DragBar => None,
+        HitTarget::Resize(_) => Some(format!(
+            "Drag to resize ({}%) · double-click to reset 100%",
+            state.zoom_percent
+        )),
         HitTarget::UiBtn => Some(match &state.live_hub {
             Some(hub) if !hub.ui_url.is_empty() => format!(
                 "Open Live Inspector UI (:{}){} [U]",
@@ -270,5 +465,146 @@ mod tests {
             hit_test(&state, 625 + SHADOW_PAD, 200 + SHADOW_PAD),
             Some(HitTarget::Scrollbar)
         );
+    }
+
+    #[test]
+    fn hit_tests_all_eight_resize_edges_and_preserves_buttons() {
+        let mut state = AppState::new(LoadedConfig::default(), FilterMode::Ahk);
+
+        // Full mode: all 8 edges & corners
+        assert_eq!(
+            hit_test(&state, 2 + SHADOW_PAD, 2 + SHADOW_PAD),
+            Some(HitTarget::Resize(ResizeEdge::TopLeft))
+        );
+        assert_eq!(
+            hit_test(&state, 300 + SHADOW_PAD, 1 + SHADOW_PAD),
+            Some(HitTarget::Resize(ResizeEdge::Top))
+        );
+        assert_eq!(
+            hit_test(&state, 958 + SHADOW_PAD, 2 + SHADOW_PAD),
+            Some(HitTarget::Resize(ResizeEdge::TopRight))
+        );
+        assert_eq!(
+            hit_test(&state, 958 + SHADOW_PAD, 300 + SHADOW_PAD),
+            Some(HitTarget::Resize(ResizeEdge::Right))
+        );
+        assert_eq!(
+            hit_test(&state, 952 + SHADOW_PAD, 572 + SHADOW_PAD),
+            Some(HitTarget::Resize(ResizeEdge::BottomRight))
+        );
+        assert_eq!(
+            hit_test(&state, 480 + SHADOW_PAD, 578 + SHADOW_PAD),
+            Some(HitTarget::Resize(ResizeEdge::Bottom))
+        );
+        assert_eq!(
+            hit_test(&state, 2 + SHADOW_PAD, 578 + SHADOW_PAD),
+            Some(HitTarget::Resize(ResizeEdge::BottomLeft))
+        );
+        assert_eq!(
+            hit_test(&state, 2 + SHADOW_PAD, 300 + SHADOW_PAD),
+            Some(HitTarget::Resize(ResizeEdge::Left))
+        );
+        // Header buttons stay clickable inside border area
+        assert_eq!(
+            hit_test(&state, 916 + SHADOW_PAD, 20 + SHADOW_PAD),
+            Some(HitTarget::CloseBtn)
+        );
+
+        // Mini-Rack mode corners & button precedence
+        state.toggle_compact();
+        assert_eq!(
+            hit_test(&state, 558 + SHADOW_PAD, 46 + SHADOW_PAD),
+            Some(HitTarget::Resize(ResizeEdge::BottomRight))
+        );
+        assert_eq!(
+            hit_test(&state, 530 + SHADOW_PAD, 20 + SHADOW_PAD),
+            Some(HitTarget::CloseBtn)
+        );
+
+        assert_eq!(
+            cursor_for(Some(HitTarget::Resize(ResizeEdge::TopLeft))),
+            CursorKind::SizeNwSe
+        );
+        assert_eq!(
+            cursor_for(Some(HitTarget::Resize(ResizeEdge::TopRight))),
+            CursorKind::SizeNeSw
+        );
+        assert_eq!(
+            cursor_for(Some(HitTarget::Resize(ResizeEdge::Left))),
+            CursorKind::SizeWe
+        );
+        assert_eq!(
+            cursor_for(Some(HitTarget::Resize(ResizeEdge::Bottom))),
+            CursorKind::SizeNs
+        );
+        assert_eq!(cursor_for(Some(HitTarget::DragBar)), CursorKind::Arrow);
+    }
+
+    #[test]
+    fn compute_resize_preserves_opposite_anchor_and_clamps_bounds() {
+        // Drag BottomRight +200px wide: keeps left/top fixed, scales proportionally.
+        let (zp, nx, ny, dw, dh) = compute_resize(
+            ResizeEdge::BottomRight,
+            (100, 50, 1084, 654),
+            100,
+            197,
+            0,
+            984,
+            604,
+            100,
+            1920,
+            1040,
+        );
+        assert_eq!((nx, ny), (100, 50));
+        assert_eq!(zp, 120);
+        assert_eq!((dw, dh), (1181, 725));
+
+        // Drag TopLeft outward (-197px, -120px): anchors bottom-right (1084, 654).
+        let (zp2, nx2, ny2, dw2, dh2) = compute_resize(
+            ResizeEdge::TopLeft,
+            (100, 50, 1084, 654),
+            100,
+            -197,
+            0,
+            984,
+            604,
+            100,
+            1920,
+            1040,
+        );
+        assert_eq!(zp2, 120);
+        assert_eq!(nx2 + dw2, 1084);
+        assert_eq!(ny2 + dh2, 654);
+
+        // Extreme shrink / grow clamps cleanly within MIN_ZOOM_PERCENT..=MAX_ZOOM_PERCENT and screen work area.
+        let (z_min, _, _, _, _) = compute_resize(
+            ResizeEdge::Right,
+            (100, 50, 1084, 654),
+            100,
+            -900,
+            0,
+            984,
+            604,
+            100,
+            1920,
+            1040,
+        );
+        assert_eq!(z_min, MIN_ZOOM_PERCENT);
+
+        let (z_max, _, _, dw_max, dh_max) = compute_resize(
+            ResizeEdge::BottomRight,
+            (0, 0, 984, 604),
+            100,
+            2000,
+            2000,
+            984,
+            604,
+            100,
+            1600,
+            900,
+        );
+        assert!(z_max <= MAX_ZOOM_PERCENT);
+        assert!(dw_max <= 1600);
+        assert!(dh_max <= 900);
     }
 }

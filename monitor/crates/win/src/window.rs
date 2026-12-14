@@ -10,6 +10,8 @@ use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::ptr::NonNull;
 
+use ahk_mcp_monitor_core::hit::{CursorKind, HitTarget, ResizeEdge, compute_resize, cursor_for};
+use ahk_mcp_monitor_core::model::{MAX_ZOOM_PERCENT, MIN_ZOOM_PERCENT};
 use ahk_mcp_monitor_core::placement::{self, Anchor, WorkRect};
 use ahk_mcp_monitor_core::raster::{SCALE_PERCENT, Surface, device_pixels, model_pixels};
 use ahk_mcp_monitor_core::theme::ThemeId;
@@ -91,6 +93,8 @@ pub enum Event {
     TrayToggle,
     TrayMenu,
     DragEnded,
+    Resized(u32),
+    ResizeEnded,
     Closed,
 }
 
@@ -204,6 +208,16 @@ impl Drop for Layer {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ResizeDrag {
+    edge: ResizeEdge,
+    start_cursor: POINT,
+    start_rect: RECT,
+    start_zoom: u32,
+    max_w: i32,
+    max_h: i32,
+}
+
 struct WindowState {
     events: VecDeque<Event>,
     screen_scale: u32,
@@ -213,14 +227,33 @@ struct WindowState {
     model_h: i32,
     dragging: bool,
     drag_offset: POINT,
+    resizing: Option<ResizeDrag>,
+    pending_pos: Option<POINT>,
     closed: bool,
     layered: bool,
-    hand_cursor: bool,
+    cursor: CursorKind,
     mouse_tracked: bool,
     arrow_cursor: HCURSOR,
     hand_hcursor: HCURSOR,
+    nwse_cursor: HCURSOR,
+    nesw_cursor: HCURSOR,
+    we_cursor: HCURSOR,
+    ns_cursor: HCURSOR,
     layer: Option<Layer>,
     tray_msg_created: UINT,
+}
+
+impl WindowState {
+    fn hcursor_for(&self, kind: CursorKind) -> HCURSOR {
+        match kind {
+            CursorKind::Arrow => self.arrow_cursor,
+            CursorKind::Hand => self.hand_hcursor,
+            CursorKind::SizeNwSe => self.nwse_cursor,
+            CursorKind::SizeNeSw => self.nesw_cursor,
+            CursorKind::SizeWe => self.we_cursor,
+            CursorKind::SizeNs => self.ns_cursor,
+        }
+    }
 }
 
 pub struct FloatingWindow {
@@ -243,22 +276,33 @@ impl FloatingWindow {
 
         let arrow_cursor = unsafe { LoadCursorW(core::ptr::null_mut(), IDC_ARROW) };
         let hand_hcursor = unsafe { LoadCursorW(core::ptr::null_mut(), IDC_HAND) };
+        let nwse_cursor = unsafe { LoadCursorW(core::ptr::null_mut(), IDC_SIZENWSE) };
+        let nesw_cursor = unsafe { LoadCursorW(core::ptr::null_mut(), IDC_SIZENESW) };
+        let we_cursor = unsafe { LoadCursorW(core::ptr::null_mut(), IDC_SIZEWE) };
+        let ns_cursor = unsafe { LoadCursorW(core::ptr::null_mut(), IDC_SIZENS) };
+        let init_zoom = zoom_percent.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
 
         let raw = Box::into_raw(Box::new(WindowState {
             events: VecDeque::with_capacity(64),
             screen_scale: SCALE_PERCENT,
-            zoom_percent: zoom_percent.clamp(85, 150),
+            zoom_percent: init_zoom,
             effective_scale: SCALE_PERCENT,
             model_w,
             model_h,
             dragging: false,
             drag_offset: POINT::default(),
+            resizing: None,
+            pending_pos: None,
             closed: false,
             layered: true,
-            hand_cursor: false,
+            cursor: CursorKind::Arrow,
             mouse_tracked: false,
             arrow_cursor,
             hand_hcursor,
+            nwse_cursor,
+            nesw_cursor,
+            we_cursor,
+            ns_cursor,
             layer: None,
             tray_msg_created: 0,
         }));
@@ -291,7 +335,7 @@ impl FloatingWindow {
             } else {
                 SCALE_PERCENT
             };
-            let eff_scale = ((screen_scale * zoom_percent.clamp(85, 150)) + 50) / 100;
+            let eff_scale = ((screen_scale * init_zoom) + 50) / 100;
             let dev_w = device_pixels(model_w as u32, eff_scale) as i32;
             let dev_h = device_pixels(model_h as u32, eff_scale) as i32;
 
@@ -393,16 +437,12 @@ impl FloatingWindow {
         }
     }
 
-    pub fn set_cursor_hand(&mut self, hand: bool) {
+    pub fn set_cursor(&mut self, kind: CursorKind) {
         unsafe {
             let st = &mut *self.state.as_ptr();
-            if st.hand_cursor != hand {
-                st.hand_cursor = hand;
-                SetCursor(if hand {
-                    st.hand_hcursor
-                } else {
-                    st.arrow_cursor
-                });
+            if st.cursor != kind {
+                st.cursor = kind;
+                SetCursor(st.hcursor_for(kind));
             }
         }
     }
@@ -411,8 +451,9 @@ impl FloatingWindow {
         unsafe {
             let (dev_w, dev_h) = {
                 let st = &mut *self.state.as_ptr();
-                let zp = zoom_percent.clamp(85, 150);
+                let zp = zoom_percent.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
                 let eff = ((st.screen_scale * zp) + 50) / 100;
+                st.pending_pos = None;
                 if st.model_w == model_w && st.model_h == model_h && st.effective_scale == eff {
                     return;
                 }
@@ -516,6 +557,18 @@ impl FloatingWindow {
             if GetMonitorInfoW(mon, &mut mi) == 0 || GetWindowRect(self.hwnd, &mut wr) == 0 {
                 return None;
             }
+            let st = &*self.state.as_ptr();
+            let (corner, size) = if let Some(p) = st.pending_pos {
+                (
+                    (p.x, p.y),
+                    (
+                        device_pixels(st.model_w as u32, st.effective_scale) as i32,
+                        device_pixels(st.model_h as u32, st.effective_scale) as i32,
+                    ),
+                )
+            } else {
+                ((wr.left, wr.top), (wr.right - wr.left, wr.bottom - wr.top))
+            };
             let anchor = placement::anchor_of(
                 WorkRect {
                     left: mi.rcWork.left,
@@ -523,8 +576,8 @@ impl FloatingWindow {
                     right: mi.rcWork.right,
                     bottom: mi.rcWork.bottom,
                 },
-                (wr.left, wr.top),
-                (wr.right - wr.left, wr.bottom - wr.top),
+                corner,
+                size,
             );
             Some((key, anchor))
         }
@@ -621,11 +674,52 @@ impl FloatingWindow {
             if GetCursorPos(&mut cursor) != 0 && GetWindowRect(self.hwnd, &mut wr) != 0 {
                 {
                     let st = &mut *self.state.as_ptr();
+                    st.resizing = None;
                     st.dragging = true;
                     st.drag_offset = POINT {
                         x: cursor.x - wr.left,
                         y: cursor.y - wr.top,
                     };
+                }
+                SetCapture(self.hwnd);
+            }
+        }
+    }
+
+    pub fn begin_resize(&self, edge: ResizeEdge) {
+        unsafe {
+            let mut cursor = POINT::default();
+            let mut wr = RECT::default();
+            if GetCursorPos(&mut cursor) != 0 && GetWindowRect(self.hwnd, &mut wr) != 0 {
+                let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: core::mem::size_of::<MONITORINFO>() as u32,
+                    rcMonitor: RECT::default(),
+                    rcWork: RECT::default(),
+                    dwFlags: 0,
+                };
+                let (max_w, max_h) = if GetMonitorInfoW(mon, &mut mi) != 0 {
+                    (
+                        (mi.rcWork.right - mi.rcWork.left).max(100),
+                        (mi.rcWork.bottom - mi.rcWork.top).max(64),
+                    )
+                } else {
+                    (0, 0)
+                };
+                {
+                    let st = &mut *self.state.as_ptr();
+                    let kind = cursor_for(Some(HitTarget::Resize(edge)));
+                    st.dragging = false;
+                    st.cursor = kind;
+                    st.resizing = Some(ResizeDrag {
+                        edge,
+                        start_cursor: cursor,
+                        start_rect: wr,
+                        start_zoom: st.zoom_percent,
+                        max_w,
+                        max_h,
+                    });
+                    SetCursor(st.hcursor_for(kind));
                 }
                 SetCapture(self.hwnd);
             }
@@ -647,16 +741,21 @@ impl FloatingWindow {
             let slice = core::slice::from_raw_parts_mut(layer.bits, (w * h) as usize);
             surface.to_premultiplied_bgra(slice);
 
+            let pending = st.pending_pos.take();
             if st.layered {
                 let screen = GetDC(core::ptr::null_mut());
                 if screen.is_null() {
                     return;
                 }
-                let mut rect = RECT::default();
-                GetWindowRect(self.hwnd, &mut rect);
-                let dest = POINT {
-                    x: rect.left,
-                    y: rect.top,
+                let dest = if let Some(p) = pending {
+                    p
+                } else {
+                    let mut rect = RECT::default();
+                    GetWindowRect(self.hwnd, &mut rect);
+                    POINT {
+                        x: rect.left,
+                        y: rect.top,
+                    }
                 };
                 let size = Size {
                     width: w,
@@ -677,9 +776,31 @@ impl FloatingWindow {
                     st.layered = false;
                     let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
                     SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, (ex & !WS_EX_LAYERED) as isize);
+                    if let Some(p) = pending {
+                        SetWindowPos(
+                            self.hwnd,
+                            core::ptr::null_mut(),
+                            p.x,
+                            p.y,
+                            w,
+                            h,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
                     InvalidateRect(self.hwnd, core::ptr::null(), 0);
                 }
             } else {
+                if let Some(p) = pending {
+                    SetWindowPos(
+                        self.hwnd,
+                        core::ptr::null_mut(),
+                        p.x,
+                        p.y,
+                        w,
+                        h,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
                 InvalidateRect(self.hwnd, core::ptr::null(), 0);
             }
         }
@@ -911,11 +1032,7 @@ unsafe extern "system" fn wnd_proc(
             WM_ERASEBKGND => 1,
             WM_SETCURSOR => {
                 if (lparam & 0xFFFF) == HTCLIENT {
-                    SetCursor(if st.hand_cursor {
-                        st.hand_hcursor
-                    } else {
-                        st.arrow_cursor
-                    });
+                    SetCursor(st.hcursor_for(st.cursor));
                     return 1;
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -967,6 +1084,41 @@ unsafe extern "system" fn wnd_proc(
                 0
             }
             WM_MOUSEMOVE => {
+                if let Some(rz) = st.resizing {
+                    let mut cursor = POINT::default();
+                    if GetCursorPos(&mut cursor) != 0 {
+                        let dx = cursor.x - rz.start_cursor.x;
+                        let dy = cursor.y - rz.start_cursor.y;
+                        let (new_zoom, nx, ny, _, _) = compute_resize(
+                            rz.edge,
+                            (
+                                rz.start_rect.left,
+                                rz.start_rect.top,
+                                rz.start_rect.right,
+                                rz.start_rect.bottom,
+                            ),
+                            rz.start_zoom,
+                            dx,
+                            dy,
+                            st.model_w,
+                            st.model_h,
+                            st.screen_scale,
+                            rz.max_w,
+                            rz.max_h,
+                        );
+                        let pos_changed = st.pending_pos.is_none_or(|p| p.x != nx || p.y != ny);
+                        if new_zoom != st.zoom_percent || pos_changed {
+                            st.zoom_percent = new_zoom;
+                            st.effective_scale = ((st.screen_scale * new_zoom) + 50) / 100;
+                            st.pending_pos = Some(POINT { x: nx, y: ny });
+                            if matches!(st.events.back(), Some(Event::Resized(_))) {
+                                st.events.pop_back();
+                            }
+                            st.events.push_back(Event::Resized(new_zoom));
+                        }
+                    }
+                    return 0;
+                }
                 if st.dragging {
                     let mut cursor = POINT::default();
                     let drag_offset = st.drag_offset;
@@ -1040,9 +1192,17 @@ unsafe extern "system" fn wnd_proc(
                 0
             }
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
+                let mut release = false;
+                if st.resizing.take().is_some() {
+                    st.events.push_back(Event::ResizeEnded);
+                    release = true;
+                }
                 if st.dragging {
                     st.dragging = false;
                     st.events.push_back(Event::DragEnded);
+                    release = true;
+                }
+                if release {
                     ReleaseCapture();
                 }
                 0

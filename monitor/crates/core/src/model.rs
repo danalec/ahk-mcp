@@ -17,7 +17,9 @@ use crate::theme::{
     ThemeId,
 };
 
-pub const ZOOM_STEPS: [u32; 5] = [85, 100, 115, 130, 150];
+pub const MIN_ZOOM_PERCENT: u32 = 50;
+pub const MAX_ZOOM_PERCENT: u32 = 220;
+pub const ZOOM_STEPS: [u32; 10] = [50, 65, 80, 90, 100, 115, 130, 150, 180, 220];
 pub const AUTO_INTERVALS: [u64; 4] = [0, 15, 30, 60];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -437,7 +439,7 @@ impl AppState {
         } else {
             FilterMode::Ahk
         };
-        self.zoom_percent = p.zoom_percent.clamp(85, 150);
+        self.zoom_percent = p.zoom_percent.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
         self.chassis_alpha = p.opacity.clamp(150, 255);
         self.auto_interval_secs = p.auto_interval_secs;
         self.placements = p.placements.clone();
@@ -533,19 +535,31 @@ impl AppState {
         self.compact_mode = !self.compact_mode;
     }
 
+    pub fn set_zoom_percent(&mut self, zoom_percent: u32) -> bool {
+        let clamped = zoom_percent.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
+        if self.zoom_percent == clamped {
+            return false;
+        }
+        self.zoom_percent = clamped;
+        true
+    }
+
     pub fn step_zoom(&mut self, delta: i32) {
-        let cur_idx = ZOOM_STEPS
-            .iter()
-            .position(|&z| z >= self.zoom_percent)
-            .unwrap_or(1);
-        let next_idx = if delta > 0 {
-            (cur_idx + 1).min(ZOOM_STEPS.len() - 1)
+        self.zoom_percent = if delta > 0 {
+            ZOOM_STEPS
+                .iter()
+                .copied()
+                .find(|&z| z > self.zoom_percent)
+                .unwrap_or(MAX_ZOOM_PERCENT)
         } else if delta < 0 {
-            cur_idx.saturating_sub(1)
+            ZOOM_STEPS
+                .iter()
+                .copied()
+                .rfind(|&z| z < self.zoom_percent)
+                .unwrap_or(MIN_ZOOM_PERCENT)
         } else {
-            1
+            100
         };
-        self.zoom_percent = ZOOM_STEPS[next_idx];
         self.show_toast(format!("ZOOM: {}%", self.zoom_percent));
     }
 

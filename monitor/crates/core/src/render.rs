@@ -83,6 +83,8 @@ pub fn render_frame(surface: &mut Surface, state: &AppState, tick: u32) {
         render_inspector(surface, state, &pal);
     }
 
+    render_resize_grip(surface, state, cw, ch, &pal);
+
     if hud {
         surface.draw_scanlines(1, 1, cw - 2, ch - 2, 0x18_00_00_00);
     }
@@ -112,6 +114,30 @@ pub fn render_frame(surface: &mut Surface, state: &AppState, tick: u32) {
     }
 
     surface.set_origin(0, 0);
+}
+
+fn render_resize_grip(surface: &mut Surface, state: &AppState, cw: i32, ch: i32, pal: &Palette) {
+    let active = matches!(state.hovered_hit, Some(HitTarget::Resize(_)));
+    let col = if active {
+        pal.card_selected
+    } else {
+        with_alpha(pal.text_dim, 160)
+    };
+    let dots: &[(i32, i32)] = if state.compact_mode {
+        &[(cw - 5, ch - 5), (cw - 9, ch - 5), (cw - 5, ch - 9)]
+    } else {
+        &[
+            (cw - 6, ch - 6),
+            (cw - 10, ch - 6),
+            (cw - 14, ch - 6),
+            (cw - 6, ch - 10),
+            (cw - 10, ch - 10),
+            (cw - 6, ch - 14),
+        ]
+    };
+    for &(dx, dy) in dots {
+        surface.fill_rect(dx, dy, 2, 2, col);
+    }
 }
 
 fn render_mini_rack(surface: &mut Surface, state: &AppState, pal: &Palette, tick: u32) {

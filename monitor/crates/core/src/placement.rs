@@ -10,6 +10,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::json::{self, JsonValue, to_json_string};
+use crate::model::{MAX_ZOOM_PERCENT, MIN_ZOOM_PERCENT};
 use crate::theme::{CHASSIS_ALPHA, ThemeId};
 
 pub const ANCHOR_SCALE: u32 = 10_000;
@@ -179,7 +180,7 @@ impl PersistedSettings {
             out.filter_all = v;
         }
         if let Some(v) = doc.get("zoomPercent").and_then(JsonValue::as_i64) {
-            out.zoom_percent = (v as u32).clamp(85, 150);
+            out.zoom_percent = (v as u32).clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
         }
         if let Some(v) = doc.get("opacity").and_then(JsonValue::as_i64) {
             out.opacity = (v as u8).clamp(150, 255);
@@ -241,5 +242,30 @@ mod tests {
         let raw = cfg.to_json();
         let back = PersistedSettings::from_json(&raw);
         assert_eq!(back, cfg);
+    }
+
+    #[test]
+    fn persisted_settings_and_step_zoom_support_dragged_sizes() {
+        use crate::config::LoadedConfig;
+        use crate::model::{AppState, FilterMode, MAX_ZOOM_PERCENT, MIN_ZOOM_PERCENT};
+
+        let small = PersistedSettings::from_json(r#"{"zoomPercent": 72}"#);
+        assert_eq!(small.zoom_percent, 72);
+        let large = PersistedSettings::from_json(r#"{"zoomPercent": 185}"#);
+        assert_eq!(large.zoom_percent, 185);
+        let clamped_low = PersistedSettings::from_json(r#"{"zoomPercent": 10}"#);
+        assert_eq!(clamped_low.zoom_percent, MIN_ZOOM_PERCENT);
+        let clamped_high = PersistedSettings::from_json(r#"{"zoomPercent": 999}"#);
+        assert_eq!(clamped_high.zoom_percent, MAX_ZOOM_PERCENT);
+
+        let mut state = AppState::new(LoadedConfig::default(), FilterMode::Ahk);
+        assert!(state.set_zoom_percent(72));
+        state.step_zoom(1);
+        assert_eq!(state.zoom_percent, 80);
+        assert!(state.set_zoom_percent(185));
+        state.step_zoom(-1);
+        assert_eq!(state.zoom_percent, 180);
+        state.step_zoom(0);
+        assert_eq!(state.zoom_percent, 100);
     }
 }

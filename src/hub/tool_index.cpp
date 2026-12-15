@@ -117,6 +117,10 @@ std::string BuiltinDomainTags(const std::string &name)
         return "settings disable enable alias tools configuration per-tool";
     if (name == "analytics")
         return "analytics usage statistics calls success failure duration metrics journal";
+    if (name.rfind("file_", 0) == 0 || name == "active_file")
+        return "file view list create edit read write active editor allowlist path source";
+    if (name.rfind("vscode_", 0) == 0)
+        return "vscode visual studio code open problems diagnostics editor ide";
     return std::string();
 }
 

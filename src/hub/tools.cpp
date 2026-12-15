@@ -353,6 +353,13 @@ json::Value ToolRegistry::DispatchBuiltin(const std::string &name, const json::V
     if (name == "library_import") return ToolLibraryImport(args);
     if (name == "tool_settings") return ToolToolSettings(args);
     if (name == "analytics") return ToolAnalytics(args);
+    if (name == "file_view") return ToolFileView(args);
+    if (name == "file_list") return ToolFileList(args);
+    if (name == "file_create") return ToolFileCreate(args);
+    if (name == "file_edit") return ToolFileEdit(args);
+    if (name == "active_file") return ToolActiveFile(args);
+    if (name == "vscode_open") return ToolVscodeOpen(args);
+    if (name == "vscode_problems") return ToolVscodeProblems(args);
     if (name == "ghydra_status") return ToolGhydraStatus(args);
     if (name == "ghydra_decompile") return ToolGhydraDecompile(args);
     if (name == "ghydra_xrefs") return ToolGhydraXrefs(args);

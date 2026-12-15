@@ -358,11 +358,14 @@ for the P1 items. Implementation status on this branch:
   debug journal, and MCP Apps (`ui://ahk/inspector`) (Gate 27). Tool count
   62 → 64. v2/v2.1 oracles mapped into the worktree (gitignored) so the three
   oracle-dependent gates now pass.
+- **P4 core implemented and gated** — file tools (`file_view/list/create/edit`)
+  behind a path allowlist + symlink guard, `active_file`, and VS Code
+  integration (`vscode_open/problems`); file writes gated by elicitation
+  (Gate 28). Tool count 64 → 71.
 - Still deferred (explicit): Streamable HTTP MCP transport (core-loop refactor),
-  file tools + path policy, active-file, watch validation, standalone REPL,
-  VS Code integration, navigate rename apply, UIA snippet live-validation,
-  OTel/Prometheus, evals framework, Claude hooks/DXT, Studio, v1 docs corpus,
-  scope-aware library parse. P4 application items remain owner-deferred.
+  watch validation, standalone REPL, navigate rename apply, UIA snippet
+  live-validation, OTel/Prometheus, evals framework, Claude hooks/DXT, Studio,
+  v1 docs corpus, scope-aware library parse.
 
 ### Phase 0 — Immediate parity via aggregation (no code, S)
 

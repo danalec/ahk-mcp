@@ -647,6 +647,24 @@ int wmain(int argc, wchar_t **argv)
         registry.ConfigureToolSettings(disabled, aliases);
     }
     {
+        std::vector<std::string> roots;
+        std::wstring ad = EnvW(L"AHK_MCP_ALLOWED_DIRS");
+        if (!ad.empty())
+        {
+            std::string s = enc::WideToUtf8(ad);
+            size_t start = 0;
+            while (start <= s.size())
+            {
+                size_t sep = s.find(';', start);
+                std::string part = enc::TrimAscii(s.substr(start, (sep == std::string::npos) ? std::string::npos : sep - start));
+                if (!part.empty()) roots.push_back(part);
+                if (sep == std::string::npos) break;
+                start = sep + 1;
+            }
+        }
+        registry.ConfigurePathPolicy(roots);
+    }
+    {
         std::vector<std::string> reserved;
         json::Value tl = registry.AllToolsList();
         if (const json::Value *arr = tl.find("tools"))
@@ -1087,7 +1105,8 @@ int wmain(int argc, wchar_t **argv)
 
             // Elicitation gate for destructive operations (capability-gated;
             // clients without the elicitation capability are unaffected).
-            bool destructive = (tool_name == "var_set");
+            bool destructive = (tool_name == "var_set") ||
+                               (tool_name == "file_create") || (tool_name == "file_edit");
             if (tool_name == "key_history" && tool_args.find("action"))
             {
                 std::string act = tool_args.find("action")->AsString();

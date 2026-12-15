@@ -1,4 +1,4 @@
-// MCP tool schemas for ToolRegistry (64 built-in tools).
+// MCP tool schemas for ToolRegistry (71 built-in tools).
 
 #include "tools_internal.h"
 
@@ -598,6 +598,48 @@ json::Value ToolRegistry::AllToolsList() const
         json::Value props = json::Value::Object();
         props.Set("action", Prop("string", "summary (default) | reset"));
         list.Push(MakeTool("analytics", "Usage analytics: per-tool call/success/fail counts and average duration. A rotating debug journal is written to logs/ahk-mcp.log.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("file", Prop("string", "File path (must be inside an allowed root)"));
+        list.Push(MakeTool("file_view", "Read a file's contents (allowlisted roots; symlink-resolved).", std::move(props), {"file"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("dir", Prop("string", "Directory to list (default .)"));
+        props.Set("pattern", Prop("string", "Glob pattern (default *)"));
+        list.Push(MakeTool("file_list", "List files in an allowlisted directory.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("file", Prop("string", "File path to create (allowlisted)"));
+        props.Set("content", Prop("string", "File contents"));
+        props.Set("overwrite", Prop("boolean", "Allow replacing an existing file (default false)"));
+        list.Push(MakeTool("file_create", "Create a file within allowed roots; refuses silent overwrite unless overwrite:true.", std::move(props), {"file"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("file", Prop("string", "File path to edit (allowlisted)"));
+        props.Set("old_string", Prop("string", "Exact text to replace"));
+        props.Set("new_string", Prop("string", "Replacement text"));
+        props.Set("replace_all", Prop("boolean", "Replace all occurrences (required when old_string is ambiguous)"));
+        list.Push(MakeTool("file_edit", "Exact string replacement in an allowlisted file; rejects ambiguous matches unless replace_all:true.", std::move(props), {"file", "old_string"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("action", Prop("string", "get (default) | set"));
+        props.Set("file", Prop("string", "Active file path for set (allowlisted)"));
+        list.Push(MakeTool("active_file", "Get or set the active editor file other tools can default to.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("file", Prop("string", "File to open in VS Code (allowlisted)"));
+        list.Push(MakeTool("vscode_open", "Open a file in VS Code (code on PATH).", std::move(props), {"file"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("file", Prop("string", "File to diagnose"));
+        list.Push(MakeTool("vscode_problems", "Return validation diagnostics for a file (via the check engines).", std::move(props), {"file"}));
     }
 
     json::Value out = json::Value::Object();

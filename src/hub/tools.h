@@ -9,6 +9,7 @@
 #include "ghydra_client.h"
 #include "library_catalog.h"
 #include "lsp_client.h"
+#include "path_policy.h"
 #include "router.h"
 #include "rust_ahk_client.h"
 #include "session.h"
@@ -53,6 +54,7 @@ public:
     void SetSecurityPolicy(const SecurityPolicy &policy) { security_ = policy; router_.SetLockConfig(policy.lock_config); }
     void ConfigureToolSettings(const std::set<std::string> &disabled,
                                const std::map<std::string, std::string> &aliases);
+    void ConfigurePathPolicy(const std::vector<std::string> &extra_roots);
 
     static bool IsCompactCoreTool(const std::string &name);
 
@@ -119,6 +121,13 @@ private:
     json::Value ToolLibraryImport(const json::Value &args);
     json::Value ToolToolSettings(const json::Value &args);
     json::Value ToolAnalytics(const json::Value &args);
+    json::Value ToolFileView(const json::Value &args);
+    json::Value ToolFileList(const json::Value &args);
+    json::Value ToolFileCreate(const json::Value &args);
+    json::Value ToolFileEdit(const json::Value &args);
+    json::Value ToolActiveFile(const json::Value &args);
+    json::Value ToolVscodeOpen(const json::Value &args);
+    json::Value ToolVscodeProblems(const json::Value &args);
     json::Value DispatchBuiltin(const std::string &name, const json::Value &args);
     void RecordCall(const std::string &name, const json::Value &res, uint64_t ms);
 
@@ -161,6 +170,8 @@ private:
     std::map<std::string, std::string> aliases_;
     mutable std::mutex stats_mu_;
     std::map<std::string, ToolStat> stats_;
+    PathPolicy paths_;
+    std::string active_file_;
 };
 
 } // namespace hub

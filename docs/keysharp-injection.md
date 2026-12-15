@@ -175,6 +175,16 @@ Oracle discovery registers `keysharp` from the sibling checkout's
 `Keysharp\bin\{Debug,Release}\net10.0-windows\Keysharp.exe` (worktree-aware
 project resolution, same as the AHK oracles). An explicit path also resolves.
 
+### AHK regression (shared code paths)
+
+The Keysharp work touches shared code (`dllmain.cpp`, `session.cpp`, `iat_shield.cpp`,
+`router.*`), all gated behind `g_is_keysharp` / `IsKeysharp()` so the AHK path is
+unchanged. Verified against the AHK oracles discovered from the main checkout
+(`ahk-mcp\oracles\{v1,v2,v2.1,h-v1,h-v2}`): `test_debugger.py` (launch/step/breakpoints/
+vars/eval/attach across v2.1, v2.1-x86, v1, h-v1, h-v2) and `test_desktop_isolation.py`
+(IAT shield, MsgBox suppression, runtime-error and fault reporting) both pass with 0
+failures.
+
 ## Next increments
 
 1. **Managed line trace**: a Harmony postfix on `DebugCheckpoint.Hit` was attempted but

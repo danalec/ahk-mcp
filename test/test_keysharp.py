@@ -1,0 +1,202 @@
+"""Keysharp injection module: oracle discovery, --validate check, run,
+debug_launch over Keysharp's native DBGp, the CLR bridge (runtime_inspect /
+symbols_list), and live debug_attach via Keysharp --attach.
+
+Proves the Keysharp backend against the real sibling Keysharp build (the agent
+DLL is injected and loads the managed bridge through hostfxr; breakpoints,
+stepping and variables ride Keysharp's own /Debug DBGp interface). Skips cleanly
+when no Keysharp build is discovered.
+"""
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from test_protocol import HubClient  # noqa: E402
+
+KS_OK = '#ErrorStdOut\n#SingleInstance Off\nx := 1 + 1\nFileAppend("ks-ok:" x, "*")\n'
+KS_BAD = '#ErrorStdOut\n#SingleInstance Off\nx := (1 +\nFileAppend("never", "*")\n'
+KS_DBG = ('#ErrorStdOut\n#SingleInstance Off\n'
+          'Add(x, y) {\n    return x + y\n}\n'
+          'a := 1\nb := 2\nc := Add(a, b)\nFileAppend("dbg:" c, "*")\n')
+KS_EXC = ('#ErrorStdOut\n#SingleInstance Off\n'
+          'try {\n    throw Error("boom")\n}\nFileAppend("after", "*")\n')
+KS_LOOP = '#ErrorStdOut\n#SingleInstance Off\nLoop {\n    Sleep(50)\n}\n'
+
+
+def main():
+    failures = 0
+
+    def check(name, cond, detail=""):
+        nonlocal failures
+        if cond:
+            print(f"PASS  {name}")
+        else:
+            failures += 1
+            print(f"FAIL  {name}: {detail}")
+
+    c = HubClient()
+    attach_proc = None
+    try:
+        ver = c.tool("version")
+        oracles = ver.get("oracles", {})
+        if "keysharp" not in oracles:
+            print("SKIP  Keysharp build not discovered; nothing to prove")
+            return 0
+        ks_exe = oracles["keysharp"].get("path", "")
+        check("keysharp oracle discovered", oracles["keysharp"].get("bits") in (32, 64),
+              repr(oracles.get("keysharp")))
+
+        # 1. Compile check via --validate (out-of-process, no execution).
+        good = c.tool("check", {"source": KS_OK, "interpreter": "keysharp"})
+        check("check valid Keysharp", good.get("ok") is True, repr(good))
+        bad = c.tool("check", {"source": KS_BAD, "interpreter": "keysharp"})
+        check("check compile error detected", bad.get("ok") is False and bad.get("line", 0) > 0,
+              repr(bad))
+
+        # 2. Run (inject agent + /ErrorStdOut), capture FileAppend output.
+        run = c.tool("run", {"source": KS_OK, "interpreter": "keysharp", "timeout_ms": 60000})
+        check("run Keysharp captures output", run.get("ok") is True and "ks-ok:2" in run.get("output", ""),
+              repr(run))
+
+        # 3. Debug launch: native DBGp entry break + injected CLR bridge.
+        launch = c.tool("debug_launch", {"source": KS_DBG, "interpreter": "keysharp",
+                                         "stop_on_entry": True, "headless": True})
+        sid = launch.get("sessionId")
+        check("debug_launch Keysharp paused at entry",
+              launch.get("ok") is True and launch.get("state") == "paused", repr(launch))
+        caps = launch.get("capabilities", {})
+        check("Keysharp agent dialog shield capability", caps.get("iatDialogs") is True, repr(caps))
+
+        if sid:
+            # The bridge waits for Script.TheScript; poll until it reports ready.
+            rt = {}
+            bridge_ready = False
+            for _ in range(40):
+                time.sleep(0.3)
+                rt = c.tool("runtime_inspect", {"session_id": sid})
+                if rt.get("bridgeReady"):
+                    bridge_ready = True
+                    break
+            check("runtime_inspect reports Keysharp", rt.get("runtime") == "Keysharp", repr(rt))
+            check("CLR bridge ready (hostfxr load + ping)", bridge_ready, repr(rt))
+            check("bridge sees the script path", bool(rt.get("scriptPath")), repr(rt))
+            check("debug instrumentation recognised", rt.get("instrumented") is True, repr(rt))
+
+            # 4. DBGp parity: step, stack, variables, line breakpoint.
+            s1 = c.tool("debug_step", {"session_id": sid, "mode": "over"})
+            check("debug_step over stops", s1.get("ok") is True and s1.get("state") == "paused",
+                  repr(s1))
+            stk = c.tool("stack_get", {"session_id": sid})
+            check("stack_get returns frames", stk.get("ok") is True and len(stk.get("frames", [])) >= 1,
+                  repr(stk))
+            cont = c.tool("debug_continue", {"session_id": sid, "wait_ms": 8000})
+            check("debug_continue runs to exit or break", cont.get("ok") is True, repr(cont))
+
+            # Relaunch for the breakpoint + variable pass (previous run may have exited).
+            l2 = c.tool("debug_launch", {"source": KS_DBG, "interpreter": "keysharp",
+                                         "stop_on_entry": True, "headless": True})
+            s2 = l2.get("sessionId")
+            check("second debug_launch paused", l2.get("ok") is True and l2.get("state") == "paused",
+                  repr(l2))
+            if s2:
+                bp = c.tool("breakpoint_set", {"session_id": s2, "line": 8})
+                check("breakpoint_set line 8", bp.get("ok") is True, repr(bp))
+                c2 = c.tool("debug_continue", {"session_id": s2, "wait_ms": 8000})
+                check("continue stops at line breakpoint",
+                      c2.get("ok") is True and c2.get("state") == "paused", repr(c2))
+                stk2 = c.tool("stack_get", {"session_id": s2})
+                frames2 = stk2.get("frames", [])
+                check("breakpoint stop is at line 8",
+                      bool(frames2) and frames2[0].get("line") == 8, repr(stk2))
+                vs = c.tool("var_set", {"session_id": s2, "name": "c", "value": "99", "type": "integer"})
+                check("var_set while paused", vs.get("ok") is True, repr(vs))
+                vb = c.tool("vars_get", {"session_id": s2, "name": "c"})
+                check("var_set read back (c == 99)",
+                      vb.get("ok") is True and str(vb.get("variable", {}).get("value")) == "99", repr(vb))
+                si = c.tool("debug_step", {"session_id": s2, "mode": "into"})
+                sti = c.tool("stack_get", {"session_id": s2})
+                fi = sti.get("frames", [])
+                check("step into enters Add",
+                      si.get("ok") is True and bool(fi)
+                      and ("Add" in str(fi[0].get("where", "")) or fi[0].get("line") == 4),
+                      repr(sti))
+                so = c.tool("debug_step", {"session_id": s2, "mode": "out"})
+                sto = c.tool("stack_get", {"session_id": s2})
+                fo = sto.get("frames", [])
+                check("step out returns to caller line 8",
+                      so.get("ok") is True and bool(fo) and fo[0].get("line") == 8, repr(sto))
+                sym = c.tool("symbols_list", {"session_id": s2})
+                names = [s.get("name") for s in sym.get("symbols", [])]
+                check("symbols_list via bridge lists Add",
+                      sym.get("ok") is True and "Add" in names, repr(sym))
+                ev = c.tool("eval", {"session_id": s2, "expr": "1 + 1"})
+                if ev.get("ok") is True:
+                    print("PASS  eval Keysharp expression")
+                else:
+                    # Known gap: eval/call need the compiler-component bridge; reported, not hidden.
+                    print("XFAIL eval Keysharp (compiler-component bridge planned): "
+                          + str(ev.get("error", "unknown")))
+                term = c.tool("debug_terminate", {"session_id": s2})
+                check("debug_terminate Keysharp", term.get("ok") is True, repr(term))
+            if sid:
+                c.tool("debug_terminate", {"session_id": sid})
+
+            # 4b. Exception breakpoint (caught throw stops with reason exception).
+            l3 = c.tool("debug_launch", {"source": KS_EXC, "interpreter": "keysharp",
+                                         "stop_on_entry": True, "headless": True})
+            s3 = l3.get("sessionId")
+            check("exception-script launch paused", l3.get("ok") is True and l3.get("state") == "paused",
+                  repr(l3))
+            if s3:
+                ebp = c.tool("breakpoint_set", {"session_id": s3, "type": "exception"})
+                check("breakpoint_set exception", ebp.get("ok") is True, repr(ebp))
+                ec = c.tool("debug_continue", {"session_id": s3, "wait_ms": 8000})
+                check("continue stops on exception",
+                      ec.get("ok") is True and ec.get("state") == "paused", repr(ec))
+                c.tool("debug_terminate", {"session_id": s3})
+
+        # 5. Live attach: external Keysharp started with /Debug (instrumented),
+        #    hub asks it to connect out via Keysharp.exe --attach.
+        if ks_exe and os.path.exists(ks_exe):
+            import tempfile
+            tmp = tempfile.mkdtemp(prefix="ahk-keysharp-attach-")
+            script = os.path.join(tmp, "loop.ahk")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write(KS_LOOP)
+            attach_proc = subprocess.Popen(
+                [ks_exe, "/Debug=127.0.0.1:9", "/ErrorStdOut", script],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(6)  # Roslyn compile + failed debugger connect, then idle loop
+            att = c.tool("debug_attach", {"pid": attach_proc.pid, "pause_on_attach": True,
+                                          "suppress_dialogs": True})
+            asid = att.get("sessionId")
+            check("debug_attach Keysharp paused", att.get("ok") is True and att.get("state") == "paused",
+                  repr(att))
+            if asid:
+                rt = {}
+                for _ in range(30):
+                    time.sleep(0.3)
+                    rt = c.tool("runtime_inspect", {"session_id": asid})
+                    if rt.get("bridgeReady"):
+                        break
+                check("bridge ready after attach", rt.get("bridgeReady") is True, repr(rt))
+                det = c.tool("debug_detach", {"session_id": asid})
+                check("debug_detach Keysharp", det.get("ok") is True, repr(det))
+    finally:
+        if attach_proc is not None:
+            try:
+                attach_proc.terminate()
+                attach_proc.wait(timeout=5)
+            except Exception:
+                pass
+        c.close()
+
+    print(f"\nKeysharp module: {'PASS' if failures == 0 else 'FAIL'} ({failures} failures)")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -17,6 +17,7 @@
 #include "iat_shield.h"
 #include "inspector.h"
 #include "key_tracker.h"
+#include "keysharp.h"
 #include "tracer.h"
 #include "veh_guard.h"
 
@@ -35,6 +36,7 @@ std::wstring g_exe_path;
 pe::Info g_pe_info;
 discovery::TargetLayout g_layout;
 discovery::Capabilities g_caps;
+bool g_is_keysharp = false; // target is the Keysharp (.NET) interpreter (vs AutoHotkey)
 
 std::mutex g_pipe_mu;
 HANDLE g_pipe = INVALID_HANDLE_VALUE;
@@ -404,7 +406,8 @@ json::Value HandleCommand(const json::Value &req)
     }
     if (cmd == "symbols_list")
     {
-        json::Value data = inspector::EnumerateSymbols(g_layout);
+        json::Value data = g_is_keysharp ? keysharp::SymbolsList()
+                                       : inspector::EnumerateSymbols(g_layout);
         data.Set("type", json::Value::String("reply"));
         if (const json::Value *id_v = req.find("id"))
             data.Set("id", *id_v);
@@ -418,7 +421,8 @@ json::Value HandleCommand(const json::Value &req)
             std::lock_guard<std::mutex> lock(g_dialogs_mu);
             dlgs = g_dialogs;
         }
-        json::Value data = inspector::InspectRuntime(g_layout, aspect, dlgs);
+        json::Value data = g_is_keysharp ? keysharp::RuntimeInspect(aspect)
+                                       : inspector::InspectRuntime(g_layout, aspect, dlgs);
         data.Set("type", json::Value::String("reply"));
         if (const json::Value *id_v = req.find("id"))
             data.Set("id", *id_v);
@@ -428,7 +432,8 @@ json::Value HandleCommand(const json::Value &req)
     {
         std::string expr = req.find("expr") ? req.find("expr")->AsString() : std::string();
         bool defer = req.find("defer") ? req.find("defer")->AsBool(false) : false;
-        json::Value data = eval_bridge::EvalOnMainThread(g_layout, expr, defer);
+        json::Value data = g_is_keysharp ? keysharp::Eval(expr, defer)
+                                       : eval_bridge::EvalOnMainThread(g_layout, expr, defer);
         data.Set("type", json::Value::String("reply"));
         if (const json::Value *id_v = req.find("id"))
             data.Set("id", *id_v);
@@ -444,7 +449,8 @@ json::Value HandleCommand(const json::Value &req)
             if (av->IsArray())
                 args_vec = av->items;
         }
-        json::Value data = eval_bridge::CallOnMainThread(g_layout, fn, args_vec, defer);
+        json::Value data = g_is_keysharp ? keysharp::Call(fn, args_vec, defer)
+                                       : eval_bridge::CallOnMainThread(g_layout, fn, args_vec, defer);
         data.Set("type", json::Value::String("reply"));
         if (const json::Value *id_v = req.find("id"))
             data.Set("id", *id_v);
@@ -580,10 +586,17 @@ json::Value HandleCommand(const json::Value &req)
     if (cmd == "detach")
     {
         InterlockedExchange(&g_stopping, 1);
-        veh_guard::Shutdown();
-        inspector::Shutdown();
-        tracer::Shutdown();
-        key_tracker::Uninstall(true);
+        if (g_is_keysharp)
+        {
+            keysharp::Shutdown();
+        }
+        else
+        {
+            veh_guard::Shutdown();
+            inspector::Shutdown();
+            tracer::Shutdown();
+            key_tracker::Uninstall(true);
+        }
         iat_shield::Uninstall();
         resp.Set("ok", json::Value::Bool(true));
         return resp;
@@ -660,6 +673,7 @@ __declspec(dllexport) int __stdcall Start(const ipc::InjectConfig *cfg)
     DWORD n = GetModuleFileNameW(nullptr, buf, (DWORD)_countof(buf));
     g_exe_path.assign(buf, (size_t)n);
     pe::InspectFile(g_exe_path, g_pe_info);
+    g_is_keysharp = keysharp::Detect(g_pe_info, g_exe_path);
 
     if (g_cfg.suppress_all_dialogs)
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
@@ -674,25 +688,34 @@ __declspec(dllexport) int __stdcall Start(const ipc::InjectConfig *cfg)
                             g_cfg.render_gui != 0,
                             OnDialogEvent, nullptr,
                             OnProcessExit, nullptr);
-        key_tracker::Install(g_module, g_cfg.block_hooks != 0);
-        discovery::Initialize(g_cfg.profiles_dir, g_pe_info, g_layout, g_caps);
-        if (g_caps.mem_trace)
+        if (g_is_keysharp)
         {
-            if (!tracer::Initialize(g_layout, g_cfg.trace_enabled != 0,
-                                    g_cfg.trace_capacity, g_cfg.fast_trace_bypass != 0))
-            {
-                g_caps.mem_trace = false;
-            }
-            else if (g_cfg.win32_categories_mask != 0)
-            {
-                tracer::SetWin32CategoriesMask(g_cfg.win32_categories_mask);
-            }
+            // Keysharp backend: dialog shield (above) + CLR bridge. AHK-specific
+            // tracer/inspector/VEH/key hooks do not apply to a .NET target.
+            keysharp::Initialize(g_cfg, g_pe_info, g_caps);
         }
-        inspector::Initialize(g_layout);
-        if (veh_guard::Initialize(g_layout, OnCrashEvent, nullptr))
+        else
         {
-            g_caps.veh_crash = true;
-            g_caps.hw_watchpoints = true;
+            key_tracker::Install(g_module, g_cfg.block_hooks != 0);
+            discovery::Initialize(g_cfg.profiles_dir, g_pe_info, g_layout, g_caps);
+            if (g_caps.mem_trace)
+            {
+                if (!tracer::Initialize(g_layout, g_cfg.trace_enabled != 0,
+                                        g_cfg.trace_capacity, g_cfg.fast_trace_bypass != 0))
+                {
+                    g_caps.mem_trace = false;
+                }
+                else if (g_cfg.win32_categories_mask != 0)
+                {
+                    tracer::SetWin32CategoriesMask(g_cfg.win32_categories_mask);
+                }
+            }
+            inspector::Initialize(g_layout);
+            if (veh_guard::Initialize(g_layout, OnCrashEvent, nullptr))
+            {
+                g_caps.veh_crash = true;
+                g_caps.hw_watchpoints = true;
+            }
         }
     }
 
@@ -716,6 +739,7 @@ __declspec(dllexport) int __stdcall Start(const ipc::InjectConfig *cfg)
             hello.Set("imageBase", json::Value::Int((int64_t)(uintptr_t)GetModuleHandleW(nullptr)));
             hello.Set("profileMatched", json::Value::Bool(g_layout.profile_matched));
             hello.Set("profileName", json::Value::String(g_layout.profile_name));
+            hello.Set("runtime", json::Value::String(g_is_keysharp ? "Keysharp" : "AutoHotkey"));
             hello.Set("capabilities", discovery::CapabilitiesToJson(g_caps));
             SendPipeEvent(hello);
 
@@ -732,10 +756,17 @@ __declspec(dllexport) void __stdcall Stop()
     InterlockedExchange(&g_stopping, 1);
     if (g_cancel_ev)
         SetEvent(g_cancel_ev);
-    veh_guard::Shutdown();
-    inspector::Shutdown();
-    tracer::Shutdown();
-    key_tracker::Uninstall();
+    if (g_is_keysharp)
+    {
+        keysharp::Shutdown();
+    }
+    else
+    {
+        veh_guard::Shutdown();
+        inspector::Shutdown();
+        tracer::Shutdown();
+        key_tracker::Uninstall();
+    }
     iat_shield::Uninstall();
     if (g_ipc_thread)
     {

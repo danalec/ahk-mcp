@@ -159,6 +159,7 @@ std::string OracleRouter::CanonicalOracleName(const std::string &name)
     if (low == "hv1-x86") return "h-v1-x86";
     if (low == "hv2") return "h-v2";
     if (low == "hv2-x86") return "h-v2-x86";
+    if (low == "keysharp" || low == "ks") return "keysharp";
     return trimmed;
 }
 
@@ -980,6 +981,11 @@ void OracleRouter::DiscoverDefaultsLocked(const std::wstring &hub_dir)
 
     RegisterCandidateLocked("h-v1", Dialect::HV1, proj + L"\\ahkdll-v1-release\\x64w\\AutoHotkey.exe");
     RegisterCandidateLocked("h-v1", Dialect::HV1, proj + L"\\ahk_H-v1-headless\\temp\\vanilla\\AutoHotkey.exe");
+
+    // Keysharp (C# AutoHotkey v2): sibling checkout's build output. AnyCPU apphost,
+    // so the launcher architecture follows the SDK that built it (x64 here).
+    RegisterCandidateLocked("keysharp", Dialect::Keysharp, proj + L"\\Keysharp\\bin\\Debug\\net10.0-windows\\Keysharp.exe");
+    RegisterCandidateLocked("keysharp", Dialect::Keysharp, proj + L"\\Keysharp\\bin\\Release\\net10.0-windows\\Keysharp.exe");
 
     // 32-bit siblings
     RegisterCandidateLocked("v2-x86", Dialect::V2, proj + L"\\refs\\AutoHotkey-2.0.33\\AutoHotkey32.exe");

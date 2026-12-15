@@ -29,6 +29,7 @@ SUITES = [
     ("Gate 18: Time-Travel Timeline, Process Picker & HTML/Speedscope Export", "test_timeline_export.py"),
     ("Gate 19: Native Debug Adapter Protocol (DAP stdio & TCP Co-Debug)", "test_dap.py"),
     ("Gate 20: Embedded Live Inspector Web UI, SSE & Co-Debug", "test_web_ui.py"),
+    ("Gate 22: Keysharp Injection Module (oracle, --validate, DBGp launch, CLR bridge, attach)", "test_keysharp.py"),
 ]
 
 

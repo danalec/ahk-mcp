@@ -1,0 +1,319 @@
+// Keysharp in-process backend. See keysharp.h for the contract and the verified
+// hosting recipe. The native side owns a framed pipe server; the managed bridge
+// (keysharp-bridge/Bridge.cs) connects back once Script.TheScript exists and
+// serves ping/inspect/symbols. Eval/call are an explicit, reported gap.
+
+#include "keysharp.h"
+
+#include "../common/encoding.h"
+
+#include <windows.h>
+#include <atomic>
+#include <mutex>
+
+namespace keysharp {
+
+namespace {
+
+// hostfxr contract (hostfxr.h). Status 1 is Success_HostAlreadyInitialized and
+// 2 Success_DifferentRuntimeProperties; both yield a usable context.
+typedef int32_t (*hostfxr_init_fn)(const wchar_t *, const void *, void **);
+typedef int32_t (*hostfxr_delegate_fn)(void *, int32_t, void **);
+typedef int32_t (*load_assembly_fn)(const wchar_t *, const wchar_t *, const wchar_t *,
+                                    const wchar_t *, void *, void **);
+typedef int32_t (*bridge_entry_fn)(const wchar_t *);
+constexpr int32_t HDT_LOAD_ASSEMBLY_AND_GET_FUNCTION_POINTER = 5;
+
+constexpr wchar_t kBridgeDll[] = L"ahk-mcp-keysharp-bridge.dll";
+constexpr wchar_t kBridgeType[] = L"AkhMcp.KeysharpBridge.Entry, ahk-mcp-keysharp-bridge";
+constexpr wchar_t kBridgeMethod[] = L"Bootstrap";
+constexpr wchar_t kBridgeDelegate[] = L"AkhMcp.KeysharpBridge.NativeEntry, ahk-mcp-keysharp-bridge";
+
+Layout g_layout;
+std::atomic<bool> g_initialized{false};
+std::atomic<bool> g_stopping{false};
+
+HANDLE g_bridge_pipe = INVALID_HANDLE_VALUE;  // server end; the bridge is the client
+std::wstring g_pipe_name;
+HANDLE g_init_thread = nullptr;
+std::mutex g_rpc_mu;
+
+std::wstring SelfDir()
+{
+    HMODULE mod = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       (LPCWSTR)&Initialize, &mod);
+    wchar_t buf[MAX_PATH * 4];
+    DWORD n = GetModuleFileNameW(mod, buf, (DWORD)_countof(buf));
+    std::wstring p(buf, (size_t)n);
+    size_t slash = p.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? L"." : p.substr(0, slash);
+}
+
+std::wstring ExePath()
+{
+    wchar_t buf[MAX_PATH * 4];
+    DWORD n = GetModuleFileNameW(nullptr, buf, (DWORD)_countof(buf));
+    return std::wstring(buf, (size_t)n);
+}
+
+// Load the bridge assembly into the running CLR and call Bootstrap(pipeName).
+bool StartBridge(std::string &err)
+{
+    HMODULE hostfxr = GetModuleHandleW(L"hostfxr.dll");
+    if (!hostfxr)
+    {
+        err = "hostfxr.dll not loaded (target is not a .NET process)";
+        return false;
+    }
+    auto init = (hostfxr_init_fn)GetProcAddress(hostfxr, "hostfxr_initialize_for_runtime_config");
+    auto get_delegate = (hostfxr_delegate_fn)GetProcAddress(hostfxr, "hostfxr_get_runtime_delegate");
+    if (!init || !get_delegate)
+    {
+        err = "hostfxr hosting entry points missing";
+        return false;
+    }
+    std::wstring exe = ExePath();
+    std::wstring config = exe.substr(0, exe.size() - 4) + L".runtimeconfig.json";
+    void *ctx = nullptr;
+    int32_t rc = init(config.c_str(), nullptr, &ctx);
+    if ((rc != 0 && rc != 1 && rc != 2) || !ctx)
+    {
+        err = "hostfxr_initialize_for_runtime_config failed (rc=" + std::to_string(rc) + ")";
+        return false;
+    }
+    void *loader = nullptr;
+    rc = get_delegate(ctx, HDT_LOAD_ASSEMBLY_AND_GET_FUNCTION_POINTER, &loader);
+    if (rc != 0 || !loader)
+    {
+        err = "hostfxr_get_runtime_delegate(load_assembly) failed (rc=" + std::to_string(rc) + ")";
+        return false;
+    }
+    std::wstring bridge = SelfDir() + L"\\" + kBridgeDll;
+    if (GetFileAttributesW(bridge.c_str()) == INVALID_FILE_ATTRIBUTES)
+    {
+        err = "bridge DLL not found beside the agent: " + enc::WideToUtf8(bridge);
+        return false;
+    }
+    void *entry = nullptr;
+    rc = ((load_assembly_fn)loader)(bridge.c_str(), kBridgeType, kBridgeMethod,
+                                    kBridgeDelegate, nullptr, &entry);
+    if (rc != 0 || !entry)
+    {
+        err = "load_assembly_and_get_function_pointer failed (rc=" + std::to_string(rc) + ")";
+        return false;
+    }
+    int32_t ret = ((bridge_entry_fn)entry)(g_pipe_name.c_str());
+    if (ret != 0)
+    {
+        err = "bridge Bootstrap returned " + std::to_string(ret);
+        return false;
+    }
+    return true;
+}
+
+// One framed JSON round-trip to the bridge. Caller holds no locks.
+bool BridgeRpc(const json::Value &req, json::Value &out, DWORD timeout_ms)
+{
+    std::lock_guard<std::mutex> lock(g_rpc_mu);
+    if (g_bridge_pipe == INVALID_HANDLE_VALUE)
+        return false;
+    if (!ipc::WritePipeFrame(g_bridge_pipe, json::Dump(req), timeout_ms))
+        return false;
+    std::string frame;
+    if (!ipc::ReadPipeFrame(g_bridge_pipe, frame))
+        return false;
+    return json::Parse(frame, out) && out.IsObject();
+}
+
+DWORD WINAPI InitThreadProc(LPVOID)
+{
+    // Launch-suspended injection: wait for the apphost to bring the CLR up.
+    for (int i = 0; i < 300 && !g_stopping.load(); ++i)
+    {
+        if (GetModuleHandleW(L"coreclr.dll"))
+            break;
+        Sleep(100);
+    }
+    if (g_stopping.load())
+        return 0;
+
+    std::string err;
+    if (!StartBridge(err))
+    {
+        g_layout.bridge_error = err;
+        return 0;
+    }
+    g_layout.bridge_loaded = true;
+
+    // The bridge waits for Script.TheScript (post-compile) before connecting.
+    if (!ipc::AcceptPipeClient(g_bridge_pipe, 90000))
+    {
+        g_layout.bridge_error = "bridge did not connect within 90s (script never started?)";
+        return 0;
+    }
+    json::Value ping = json::Value::Object();
+    ping.Set("cmd", json::Value::String("ping"));
+    json::Value rep;
+    if (BridgeRpc(ping, rep, 5000) && rep.find("ok") && rep.find("ok")->AsBool(false))
+        g_layout.bridge_ready = true;
+    else
+        g_layout.bridge_error = "bridge ping self-test failed";
+    return 0;
+}
+
+json::Value NotReady()
+{
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(false));
+    out.Set("error", json::Value::String(
+        g_layout.bridge_error.empty()
+            ? "Keysharp bridge not ready (runtime still starting)"
+            : "Keysharp bridge unavailable: " + g_layout.bridge_error));
+    return out;
+}
+
+} // namespace
+
+bool Detect(const pe::Info &pe, const std::wstring &exe_path)
+{
+    (void)pe;
+    size_t slash = exe_path.find_last_of(L"\\/");
+    std::wstring base = (slash != std::wstring::npos) ? exe_path.substr(slash + 1) : exe_path;
+    return _wcsnicmp(base.c_str(), L"Keysharp", 8) == 0;
+}
+
+bool Initialize(const ipc::InjectConfig &cfg, const pe::Info &pe, discovery::Capabilities &caps)
+{
+    (void)cfg;
+    g_layout = Layout{};
+    g_layout.base = (BYTE *)GetModuleHandleW(nullptr);
+    g_layout.image_size = pe.size_of_image;
+    g_layout.version = pe.file_version;
+
+    wchar_t pipe_buf[128];
+    swprintf_s(pipe_buf, L"ahk-mcp-ks-%lu-%lu",
+               (unsigned long)GetCurrentProcessId(), (unsigned long)GetTickCount());
+    g_pipe_name = pipe_buf;
+    g_bridge_pipe = ipc::CreateNamedPipeServer(L"\\\\.\\pipe\\" + g_pipe_name);
+
+    g_initialized.store(true);
+    if (g_bridge_pipe != INVALID_HANDLE_VALUE)
+        g_init_thread = CreateThread(nullptr, 0, InitThreadProc, nullptr, 0, nullptr);
+    else
+        g_layout.bridge_error = "could not create bridge pipe server";
+
+    // Eval stays false: the bridge reports eval/call as a documented gap.
+    caps.eval = false;
+    caps.mem_symbols = true; // bridge symbols; readiness is reported by runtime_inspect
+    return true;
+}
+
+void Shutdown()
+{
+    g_stopping.store(true);
+    if (g_layout.bridge_ready)
+    {
+        json::Value bye = json::Value::Object();
+        bye.Set("cmd", json::Value::String("shutdown"));
+        json::Value rep;
+        BridgeRpc(bye, rep, 1000);
+    }
+    if (g_init_thread)
+    {
+        WaitForSingleObject(g_init_thread, 2000);
+        CloseHandle(g_init_thread);
+        g_init_thread = nullptr;
+    }
+    if (g_bridge_pipe != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(g_bridge_pipe);
+        g_bridge_pipe = INVALID_HANDLE_VALUE;
+    }
+    g_layout.bridge_ready = false;
+    g_layout.bridge_loaded = false;
+    g_initialized.store(false);
+}
+
+const Layout &GetLayout() { return g_layout; }
+bool IsInitialized() { return g_initialized.load(); }
+
+json::Value Eval(const std::string &expr, bool defer)
+{
+    (void)defer;
+    if (!g_layout.bridge_ready)
+        return NotReady();
+    json::Value req = json::Value::Object();
+    req.Set("cmd", json::Value::String("eval"));
+    req.Set("expr", json::Value::String(expr));
+    json::Value out;
+    if (!BridgeRpc(req, out, 10000))
+        return NotReady();
+    return out;
+}
+
+json::Value Call(const std::string &func, const std::vector<json::Value> &args, bool defer)
+{
+    (void)defer;
+    if (!g_layout.bridge_ready)
+        return NotReady();
+    json::Value req = json::Value::Object();
+    req.Set("cmd", json::Value::String("call"));
+    req.Set("func", json::Value::String(func));
+    json::Value arr = json::Value::Array();
+    for (const auto &a : args)
+        arr.items.push_back(a);
+    req.Set("args", std::move(arr));
+    json::Value out;
+    if (!BridgeRpc(req, out, 10000))
+        return NotReady();
+    return out;
+}
+
+bool CollectDeferred(int64_t ticket, json::Value &out)
+{
+    (void)ticket;
+    (void)out;
+    return false; // synchronous bridge RPC only in this increment
+}
+
+json::Value RuntimeInspect(const std::string &aspect)
+{
+    (void)aspect;
+    json::Value out = json::Value::Object();
+    out.Set("runtime", json::Value::String("Keysharp"));
+    out.Set("version", json::Value::String(g_layout.version));
+    out.Set("imageBase", json::Value::Int((int64_t)(uintptr_t)g_layout.base));
+    out.Set("bridgeLoaded", json::Value::Bool(g_layout.bridge_loaded));
+    out.Set("bridgeReady", json::Value::Bool(g_layout.bridge_ready));
+    if (!g_layout.bridge_error.empty())
+        out.Set("bridgeError", json::Value::String(g_layout.bridge_error));
+
+    if (g_layout.bridge_ready)
+    {
+        json::Value req = json::Value::Object();
+        req.Set("cmd", json::Value::String("inspect"));
+        json::Value rep;
+        if (BridgeRpc(req, rep, 5000))
+        {
+            for (const auto &kv : rep.members)
+                out.Set(kv.first, kv.second);
+        }
+    }
+    out.Set("ok", json::Value::Bool(true));
+    return out;
+}
+
+json::Value SymbolsList()
+{
+    if (!g_layout.bridge_ready)
+        return NotReady();
+    json::Value req = json::Value::Object();
+    req.Set("cmd", json::Value::String("symbols"));
+    json::Value out;
+    if (!BridgeRpc(req, out, 5000))
+        return NotReady();
+    return out;
+}
+
+} // namespace keysharp

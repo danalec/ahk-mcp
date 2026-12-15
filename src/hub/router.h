@@ -18,7 +18,8 @@ enum class Dialect {
     V2,
     V21,
     HV1,
-    HV2
+    HV2,
+    Keysharp
 };
 
 struct Oracle {
@@ -36,6 +37,7 @@ struct Oracle {
 
     bool IsV1() const { return dialect == Dialect::V1 || dialect == Dialect::HV1; }
     bool IsH() const { return dialect == Dialect::HV1 || dialect == Dialect::HV2; }
+    bool IsKeysharp() const { return dialect == Dialect::Keysharp; }
 };
 
 struct HashOverride {

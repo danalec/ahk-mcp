@@ -726,6 +726,169 @@ std::vector<AhkProcessInfo> SessionManager::ListAhkProcesses()
     return out;
 }
 
+// Keysharp syntax/compile check runs `Keysharp.exe --validate` out-of-process:
+// it parses and Roslyn-compiles the script without running it, so no dialog can
+// appear. Error lines look like: file line:col: message (exit code 1).
+static OneShotResult RunKeysharpCheckOneShot(const Oracle &oracle, const OneShotRequest &req,
+                                             const SecurityPolicy &security, LONG seq)
+{
+    OneShotResult res;
+    bool temp_script = false;
+    std::wstring script_path;
+    if (!req.file.empty())
+    {
+        script_path = enc::Utf8ToWide(req.file);
+    }
+    else
+    {
+        temp_script = true;
+        script_path = TempFilePath(L"ahk-mcp-ks", seq, L".ahk");
+        if (!WriteBytesFile(script_path, req.source))
+        {
+            res.error_message = "could not write temporary Keysharp script";
+            return res;
+        }
+    }
+
+    isolation::ScopedDesktop desk;
+    if (!desk.Create(L"ahk-mcp-os"))
+    {
+        if (temp_script) DeleteFileW(script_path.c_str());
+        res.error_message = "could not create isolated desktop";
+        return res;
+    }
+    isolation::ScopedJob job;
+    if (!job.Create(security.job))
+    {
+        if (temp_script) DeleteFileW(script_path.c_str());
+        res.error_message = "could not create Job Object";
+        return res;
+    }
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE out_read = nullptr, out_write = nullptr, err_read = nullptr, err_write = nullptr;
+    HANDLE nul_in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                &sa, OPEN_EXISTING, 0, nullptr);
+    if (!CreatePipe(&out_read, &out_write, &sa, 0) || !CreatePipe(&err_read, &err_write, &sa, 0))
+    {
+        if (out_read) CloseHandle(out_read);
+        if (out_write) CloseHandle(out_write);
+        if (err_read) CloseHandle(err_read);
+        if (err_write) CloseHandle(err_write);
+        if (nul_in && nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+        if (temp_script) DeleteFileW(script_path.c_str());
+        res.error_message = "could not create stdio pipes";
+        return res;
+    }
+    SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0);
+
+    std::wstring cmd = L"\"" + oracle.path + L"\" --validate \"" + script_path + L"\"";
+    std::vector<HANDLE> extra = {out_write, err_write};
+    std::wstring env = isolation::BuildSanitizedEnvBlock(security.sanitize_env);
+    PROCESS_INFORMATION pi{};
+    bool spawned = isolation::SpawnProcessWithHandles(
+        oracle.path, cmd, L"", desk.name(), CREATE_NO_WINDOW,
+        nul_in, out_write, err_write, extra, &env, false, pi);
+    if (nul_in && nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+    CloseHandle(out_write);
+    CloseHandle(err_write);
+    if (!spawned)
+    {
+        CloseHandle(out_read);
+        CloseHandle(err_read);
+        if (temp_script) DeleteFileW(script_path.c_str());
+        res.error_message = "could not start Keysharp --validate";
+        return res;
+    }
+    job.Assign(pi.hProcess);
+
+    std::string out = ReadAllPipeBlocking(out_read);
+    std::string err;
+    DrainPipe(err_read, err);
+    CloseHandle(out_read);
+    CloseHandle(err_read);
+    DWORD timeout = req.timeout_ms ? req.timeout_ms : 60000;
+    DWORD wr = WaitForSingleObject(pi.hProcess, timeout);
+    if (wr == WAIT_TIMEOUT)
+    {
+        res.hung = true;
+        job.TerminateAll(2);
+        WaitForSingleObject(pi.hProcess, 2000);
+    }
+    DWORD ec = 0;
+    GetExitCodeProcess(pi.hProcess, &ec);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    if (temp_script) DeleteFileW(script_path.c_str());
+
+    res.started = true;
+    res.exit_code = ec;
+    res.raw_stderr = err;
+    res.output = out + err;
+
+    // Parse "file line:col: message" diagnostic lines.
+    std::string combined = out + err;
+    size_t pos = 0;
+    while (pos < combined.size())
+    {
+        size_t eol = combined.find('\n', pos);
+        std::string line = combined.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
+        pos = eol == std::string::npos ? combined.size() : eol + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+            line.pop_back();
+        // Expect: <file> <line>:<col>: <message>. The file may contain spaces, so
+        // try each space until the token after it parses as line:col:.
+        int ln = 0, col = 0;
+        size_t tok = std::string::npos;
+        size_t search = 0;
+        while ((search = line.find(' ', search)) != std::string::npos)
+        {
+            size_t next = search + 1;
+            std::wstring wtok = enc::Utf8ToWide(line.substr(next));
+            if (swscanf_s(wtok.c_str(), L"%d:%d:", &ln, &col) == 2 && ln > 0)
+            {
+                tok = next;
+                break;
+            }
+            search = next;
+        }
+        if (tok == std::string::npos)
+            continue;
+        size_t colon2 = line.find(':', tok);
+        if (colon2 == std::string::npos)
+            continue;
+        size_t colon3 = line.find(':', colon2 + 1);
+        if (colon3 == std::string::npos)
+            continue;
+        std::string msg = line.substr(colon3 + 1);
+        while (!msg.empty() && msg.front() == ' ')
+            msg.erase(msg.begin());
+        if (msg.empty())
+            continue;
+        res.errors.push_back(msg);
+        if (res.error_line == 0)
+        {
+            res.error_line = ln;
+            res.error_column = col;
+        }
+    }
+    if (res.hung)
+    {
+        res.ok = false;
+        res.error_message = "Keysharp --validate did not finish in time";
+    }
+    else
+    {
+        res.ok = (ec == 0) && res.errors.empty();
+        if (!res.ok && res.error_message.empty())
+            res.error_message = res.errors.empty() ? res.output : res.errors.front();
+    }
+    return res;
+}
+
 OneShotResult SessionManager::RunOneShot(const Oracle &oracle, const OneShotRequest &req)
 {
     OneShotResult res;
@@ -736,6 +899,10 @@ OneShotResult SessionManager::RunOneShot(const Oracle &oracle, const OneShotRequ
     }
 
     LONG seq = InterlockedIncrement(&seq_);
+
+    if (oracle.IsKeysharp() && req.is_check)
+        return RunKeysharpCheckOneShot(oracle, req, security_, seq);
+
     bool temp_script = false;
     std::wstring script_path;
     std::string source_utf8 = req.source;
@@ -818,7 +985,7 @@ OneShotResult SessionManager::RunOneShot(const Oracle &oracle, const OneShotRequ
     HANDLE pipe_srv = ipc::CreateNamedPipeServer(pipe_name);
 
     bool use_dbgp_check = req.is_check && (oracle.IsV1() || oracle.dialect == Dialect::HV2);
-    bool use_dbgp_trace = !req.is_check && req.trace;
+    bool use_dbgp_trace = !req.is_check && req.trace && !oracle.IsKeysharp();
     std::unique_ptr<DbgpServer> aux_dbgp;
     uint16_t aux_port = 0;
     if (use_dbgp_check || use_dbgp_trace)
@@ -1395,7 +1562,10 @@ bool SessionManager::LaunchDebug(const Oracle &oracle, const DebugLaunchRequest 
     StartPipeReader(sess);
     StartOutputThreads(sess);
 
-    if (!sess->dbgp->Accept(10000, [&]() {
+    // Keysharp compiles with Roslyn before connecting out; a cold first compile
+    // can take well over the AHK entry window.
+    DWORD accept_ms = oracle.IsKeysharp() ? 30000 : 10000;
+    if (!sess->dbgp->Accept(accept_ms, [&]() {
             return sess->target_proc && WaitForSingleObject(sess->target_proc, 0) == WAIT_OBJECT_0;
         }))
     {
@@ -1789,6 +1959,17 @@ bool SessionManager::AttachDebug(const DebugAttachRequest &req,
     sess->oracle.pe.bits = bits;
     sess->oracle.name = (bits == 32) ? "attached-x86" : "attached-x64";
 
+    // Keysharp targets speak DBGp natively; the attach request goes through
+    // `Keysharp.exe --attach` instead of AHK_ATTACH_DEBUGGER inside the payload.
+    bool is_keysharp = false;
+    {
+        size_t slash = exe_path.find_last_of(L"\\/");
+        std::wstring base = (slash != std::wstring::npos) ? exe_path.substr(slash + 1) : exe_path;
+        is_keysharp = _wcsnicmp(base.c_str(), L"Keysharp", 8) == 0;
+        if (is_keysharp)
+            sess->oracle.name = "keysharp";
+    }
+
     sess->dbgp = std::make_unique<DbgpServer>();
     uint16_t dbg_port = 0;
     if (!sess->dbgp->Listen(dbg_port))
@@ -1889,33 +2070,78 @@ bool SessionManager::AttachDebug(const DebugAttachRequest &req,
 
     StartExitWaitThread(sess);
 
-    // Trigger live DBGp connection via AHK_ATTACH_DEBUGGER inside payload
-    json::Value lcmd = json::Value::Object();
-    lcmd.Set("cmd", json::Value::String("live_attach_connect"));
-    lcmd.Set("port", json::Value::Int((int64_t)dbg_port));
-    json::Value lrep;
+    // Trigger the live DBGp connection: AHK via AHK_ATTACH_DEBUGGER inside the
+    // payload; Keysharp via its own --attach CLI (the script must run with /Debug).
     bool dbgp_connected = false;
-    if (sess->PayloadRpc(lcmd, lrep, 3000) && lrep.find("ok") && lrep.find("ok")->AsBool(false))
+    if (is_keysharp)
     {
-        if (sess->dbgp->Accept(3000, [&]() {
-                return WaitForSingleObject(sess->target_proc, 0) == WAIT_OBJECT_0;
-            }))
+        std::wstring acmd = L"\"" + exe_path + L"\" --attach=127.0.0.1:" +
+                            std::to_wstring((unsigned)dbg_port) + L" " + std::to_wstring(req.pid);
+        HANDLE nul_a = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   &sa, OPEN_EXISTING, 0, nullptr);
+        PROCESS_INFORMATION pi_a{};
+        bool a_ok = isolation::SpawnProcessWithHandles(
+            exe_path, acmd, L"", L"", CREATE_NO_WINDOW,
+            nul_a, nul_a, nul_a, {}, pi_a);
+        if (nul_a && nul_a != INVALID_HANDLE_VALUE) CloseHandle(nul_a);
+        if (a_ok)
         {
-            dbgp_connected = true;
-            sess->dbgp->ConfigureDefaults();
-            if (!req.pause_on_attach)
+            WaitForSingleObject(pi_a.hProcess, 8000);
+            DWORD aec = 1;
+            GetExitCodeProcess(pi_a.hProcess, &aec);
+            CloseHandle(pi_a.hProcess);
+            CloseHandle(pi_a.hThread);
+            if (aec == 0 && sess->dbgp->Accept(5000, [&]() {
+                    return WaitForSingleObject(sess->target_proc, 0) == WAIT_OBJECT_0;
+                }))
             {
-                bool paused = false;
-                std::string st, rsn, err;
-                sess->dbgp->Continue("run", 0, paused, st, rsn, err);
-                std::lock_guard<std::mutex> lock(sess->mu);
-                sess->state = "running";
+                dbgp_connected = true;
+                sess->dbgp->ConfigureDefaults();
+                if (!req.pause_on_attach)
+                {
+                    bool paused = false;
+                    std::string st, rsn, err;
+                    sess->dbgp->Continue("run", 0, paused, st, rsn, err);
+                    std::lock_guard<std::mutex> lock(sess->mu);
+                    sess->state = "running";
+                }
+                else
+                {
+                    std::lock_guard<std::mutex> lock(sess->mu);
+                    sess->state = "paused";
+                    sess->stop_reason = "attach";
+                }
             }
-            else
+        }
+    }
+    else
+    {
+        json::Value lcmd = json::Value::Object();
+        lcmd.Set("cmd", json::Value::String("live_attach_connect"));
+        lcmd.Set("port", json::Value::Int((int64_t)dbg_port));
+        json::Value lrep;
+        if (sess->PayloadRpc(lcmd, lrep, 3000) && lrep.find("ok") && lrep.find("ok")->AsBool(false))
+        {
+            if (sess->dbgp->Accept(3000, [&]() {
+                    return WaitForSingleObject(sess->target_proc, 0) == WAIT_OBJECT_0;
+                }))
             {
-                std::lock_guard<std::mutex> lock(sess->mu);
-                sess->state = "paused";
-                sess->stop_reason = "attach";
+                dbgp_connected = true;
+                sess->dbgp->ConfigureDefaults();
+                if (!req.pause_on_attach)
+                {
+                    bool paused = false;
+                    std::string st, rsn, err;
+                    sess->dbgp->Continue("run", 0, paused, st, rsn, err);
+                    std::lock_guard<std::mutex> lock(sess->mu);
+                    sess->state = "running";
+                }
+                else
+                {
+                    std::lock_guard<std::mutex> lock(sess->mu);
+                    sess->state = "paused";
+                    sess->stop_reason = "attach";
+                }
             }
         }
     }

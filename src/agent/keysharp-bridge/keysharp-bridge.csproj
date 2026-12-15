@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Managed half of the Keysharp injection backend. Loaded into a running
+       vanilla Keysharp process by the native agent through hostfxr; speaks the
+       agent's framed pipe protocol (uint32 LE length + UTF-8 JSON). Reflection
+       only: no compile-time reference to Keysharp, so one build serves every
+       Keysharp version on the same runtime. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>ahk-mcp-keysharp-bridge</AssemblyName>
+    <RootNamespace>AkhMcp.KeysharpBridge</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <Version>2.0.2</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Bridge.cs" />
+  </ItemGroup>
+</Project>

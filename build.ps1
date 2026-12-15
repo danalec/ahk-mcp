@@ -45,6 +45,14 @@ $obj64 = Join-Path $root 'bin\obj64'
 $obj86 = Join-Path $root 'bin\obj86'
 New-Item -ItemType Directory -Force -Path (Join-Path $root 'bin'), $obj64, $obj86 | Out-Null
 
+# Managed Keysharp bridge (AnyCPU; one build serves both agent architectures).
+# Built before PATH is shortened for vcvars, since dotnet needs the full PATH.
+$bridgeProj = Join-Path $root 'src\agent\keysharp-bridge\keysharp-bridge.csproj'
+$bridgeOut = Join-Path $root 'bin\bridge-out'
+dotnet publish $bridgeProj -c Release --nologo -o $bridgeOut | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Keysharp bridge build failed with $LASTEXITCODE" }
+Copy-Item (Join-Path $bridgeOut 'ahk-mcp-keysharp-bridge.dll') (Join-Path $root 'bin\ahk-mcp-keysharp-bridge.dll') -Force
+
 # Keep PATH short so vcvars*.bat never overflows cmd.exe's 8191-char limit, and restore in finally.
 $origPath = $env:PATH
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
@@ -89,6 +97,7 @@ $agentSrc = @(
     'src\agent\tracer.cpp',
     'src\agent\inspector.cpp',
     'src\agent\eval_bridge.cpp',
+    'src\agent\keysharp.cpp',
     'src\agent\veh_guard.cpp'
 ) -join ' '
 

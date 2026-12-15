@@ -134,6 +134,52 @@ LibraryCatalog::Lib LibraryCatalog::ParseFile(const std::string &path)
     std::string text;
     if (!ReadWholeFile(path, text, &lib.size)) return lib;
 
+    // Scope-aware path: ask the real parser (Rust ahk `symbols`) when available.
+    if (symbol_provider_)
+    {
+        json::Value r = symbol_provider_(text);
+        const json::Value *okv = r.find("ok");
+        const json::Value *syms = r.find("symbols");
+        if (okv && okv->AsBool(false) && syms && syms->IsArray())
+        {
+            auto sf = [](const json::Value &o, const char *k) -> std::string {
+                const json::Value *v = o.find(k);
+                return (v && v->IsString()) ? v->AsString() : std::string();
+            };
+            static const std::regex inc_re("^\\s*#Include\\s+[<\"]?([^>\"\\s]+)");
+            static const std::regex com_re("^\\s*;\\s*(.*)");
+            bool desc_set = false;
+            std::smatch m;
+            for (const auto &line : SplitLines(text))
+            {
+                if (!desc_set && std::regex_search(line, m, com_re)) { lib.description = m[1].str(); desc_set = true; }
+                if (std::regex_search(line, m, inc_re)) lib.includes.push_back(m[1].str());
+            }
+            for (const auto &s : syms->items)
+            {
+                Symbol sym;
+                sym.name = sf(s, "name");
+                std::string k = sf(s, "kind");
+                if (k == "function") sym.kind = "Function";
+                else if (k == "class") sym.kind = "Class";
+                else if (k == "struct") sym.kind = "Struct";
+                else if (k == "method") sym.kind = "Method";
+                else if (k == "property") sym.kind = "Property";
+                else if (k == "field") sym.kind = "Field";
+                else if (k == "accessor") sym.kind = "Accessor";
+                else if (k == "hotkey") sym.kind = "Hotkey";
+                else if (k == "label") sym.kind = "Label";
+                else sym.kind = k;
+                sym.container = sf(s, "container");
+                const json::Value *lv = s.find("line");
+                sym.line = lv ? (int)lv->AsInt64(0) : 0;
+                lib.symbols.push_back(std::move(sym));
+            }
+            lib.scope_aware = true;
+            return lib;
+        }
+    }
+
     static const std::regex func_re("^\\s*([A-Za-z_]\\w*)\\s*\\([^)]*\\)\\s*\\{");
     static const std::regex class_re("^\\s*class\\s+([A-Za-z_]\\w*)");
     static const std::regex hotkey_re("^\\s*([^:\\s][^:]*?)\\s*::");
@@ -264,6 +310,7 @@ json::Value LibraryCatalog::Info(const json::Value &args)
             o.Set("category", json::Value::String(lib.category));
             o.Set("sizeBytes", json::Value::Int(lib.size));
             o.Set("description", json::Value::String(lib.description));
+            o.Set("scopeAware", json::Value::Bool(lib.scope_aware));
             json::Value inc = json::Value::Array();
             for (const auto &s : lib.includes) inc.Push(json::Value::String(s));
             o.Set("includes", std::move(inc));

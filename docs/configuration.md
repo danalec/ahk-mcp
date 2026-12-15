@@ -127,7 +127,9 @@ BM25 search (reusing the tool-RAG tokenizer) over an AutoHotkey documentation co
 
 ### Library Catalog (`library_*`)
 
-Scans `.ahk` libraries in configured directories (`dirs` arg, else `AHK_MCP_LIB_DIRS` `;`-separated, else default `Lib` dirs) and heuristically extracts functions, classes, methods, hotkeys, labels and `#Include` dependencies.
+Scans `.ahk` libraries in configured directories (`dirs` arg, else `AHK_MCP_LIB_DIRS` `;`-separated, else default `Lib` dirs) and extracts functions, classes, methods, hotkeys, labels and `#Include` dependencies.
+
+**Scope-aware mode:** when the sibling Rust `ahk` is configured (`--rust-ahk`), the catalog uses its `symbols` tool, which walks the real parser AST — so symbols carry correct `container`/`scope` (global vs nested functions), `kind` (Method vs Function), and `static` flags, and strings/comments never yield symbols. `library_info` reports `scopeAware: true` in this mode. Without the Rust bridge it falls back to a heuristic line parse (`scopeAware: false`).
 
 - `library_list` — libraries with symbol counts, classes and includes; `query`/`category` filters.
 - `library_info` — full symbol list for one library (`name` or `path`).

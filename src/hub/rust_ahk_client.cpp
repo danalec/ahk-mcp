@@ -679,6 +679,15 @@ json::Value RustAhkClient::Check(const std::string &source, const std::string &d
     return CallTool("check", args);
 }
 
+json::Value RustAhkClient::Symbols(const std::string &source, const std::string &dialect)
+{
+    json::Value args = json::Value::Object();
+    args.Set("source", json::Value::String(source));
+    if (!dialect.empty())
+        args.Set("dialect", json::Value::String(dialect));
+    return CallTool("symbols", args);
+}
+
 json::Value RustAhkClient::Run(const std::string &source, const std::string &dialect,
                                const std::vector<std::string> &script_args,
                                bool trace, uint32_t trace_capacity, DWORD timeout_ms)

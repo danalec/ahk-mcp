@@ -379,10 +379,16 @@ for the P1 items. Implementation status on this branch:
   exposes per-tool call/failure/duration counters in Prometheus text format
   (reuses the analytics counters; Gate 31 extended). Full OpenTelemetry
   (OTLP traces/spans) deliberately skipped as disproportionate effort.
+- **Scope-aware library parse implemented and gated** — a `symbols` tool in the
+  sibling Rust `ahk` walks the real parser AST (global/nested functions with
+  container/scope, class methods/properties/fields/accessors with container +
+  static, hotkeys, labels; strings/comments ignored). `library_catalog` uses it
+  via the bridge when Rust is configured (`scopeAware: true`), heuristic
+  fallback otherwise (Gate 32). Rust `ahk` master pushed to Forgejo.
 - Still deferred (explicit, warrant dedicated focus): Studio macro-approval
   service, UIA snippet live-validation (third-party `UIA.ahk` license to verify),
-  scope-aware library parse, standalone REPL (AHK v2 has no dynamic eval),
-  v1 docs corpus (no clean runtime source), portable DXT packaging, full OTel.
+  standalone REPL (AHK v2 has no dynamic eval), v1 docs corpus (no clean runtime
+  source), portable DXT packaging, full OTel.
 
 ### Phase 0 — Immediate parity via aggregation (no code, S)
 

@@ -205,6 +205,13 @@ ToolRegistry::ToolRegistry(OracleRouter &router, SessionManager &sessions,
                            GhydraClient *ghydra, RustAhkClient *rust_ahk, UpstreamManager *upstreams)
     : router_(router), sessions_(sessions), ghydra_(ghydra), rust_ahk_(rust_ahk), upstreams_(upstreams)
 {
+    // Scope-aware library symbols via the sibling Rust ahk `symbols` tool when
+    // configured; otherwise the catalog falls back to its heuristic parse.
+    libs_.SetSymbolProvider([this](const std::string &source) -> json::Value {
+        if (rust_ahk_ && rust_ahk_->IsConfigured())
+            return rust_ahk_->Symbols(source, "");
+        return json::Value::Null();
+    });
 }
 
 bool ToolRegistry::IsCompactCoreTool(const std::string &name)

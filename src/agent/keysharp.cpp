@@ -366,6 +366,7 @@ bool Initialize(const ipc::InjectConfig &cfg, const pe::Info &pe, discovery::Cap
     // reads the script's live globals); readiness is reported by runtime_inspect.
     caps.eval = true;
     caps.mem_symbols = true; // bridge symbols; readiness is reported by runtime_inspect
+    caps.mem_trace = true;   // line trace via the JITted-body hook; readiness via runtime_inspect
     return true;
 }
 
@@ -585,6 +586,7 @@ json::Value LineTraceJson(uint64_t since_seq, size_t max_events)
     {
         json::Value ev = json::Value::Object();
         ev.Set("seq", json::Value::Int((int64_t)e.seq));
+        ev.Set("kind", json::Value::Int(1)); // line checkpoint
         ev.Set("location", json::Value::Int(e.location));
         ev.Set("column", json::Value::Int(e.column));
         ev.Set("thread", json::Value::Int((int64_t)e.thread));

@@ -109,7 +109,7 @@ is not readiness. The hub does not gate the eval tool on it (the agent returns a
 | veh_crash / hw_watchpoints | — | not applicable to managed code; CLR errors surface via DBGp exception breakpoints | — |
 | key_history | independent `WH_KEYBOARD_LL` hook on a message-loop thread in the agent + ring buffer (the AHK `key_tracker` proxies the runtime's IAT-hooked `SetWindowsHookEx`, which .NET P/Invoke bypasses, so it cannot be reused directly) | full | Gate 22 |
 | hook virtualisation | AHK-specific RegisterHotKey proxy via IAT; not applicable to .NET P/Invoke | gap | — |
-| timeline / speedscope export | rides on mem_trace | gap until trace exists | — |
+| timeline / speedscope export | ride on the line trace via the hub `trace_read` command (routed to the Keysharp buffer; events carry `kind=1` line); `caps.mem_trace=true` | partial — trace_read wired; timeline/export not separately gate-tested | — |
 
 ### How eval/call works (and the two traps that hid it)
 
@@ -179,6 +179,13 @@ the precode, not the body. With the body targeted, the trace captures every stat
 Harmony was tried first but Lib.Harmony 2.3.3/2.4.3 fail on the .NET 10 runtime (MonoMod
 `ILGeneratorProxy<TTarget>` generic-constraint violation); the native trampoline needs no
 such dependency.
+
+Stability: over a 10 s run of a loop calling two functions the trace grew 445 → 1969
+events with the script alive (the hot `Hit` body is stable at tier 1). `debug_detach`
+(`hook::Remove`) completes without crashing the script. The trace is exposed both via
+`runtime_inspect aspect:"trace"` and the hub `trace_read` command (`caps.mem_trace=true`,
+events `kind=1`). Known edge case: re-`debug_attach` into a process already injected then
+detached does not re-arm (re-injection into a live process); a fresh attach works (gate).
 
 ## Build & test
 

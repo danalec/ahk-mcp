@@ -359,7 +359,8 @@ json::Value HandleCommand(const json::Value &req)
         size_t max_ev = req.find("maxEvents") ? (size_t)req.find("maxEvents")->AsInt64(200) : 200;
         std::string ffilter = req.find("fileFilter") ? req.find("fileFilter")->AsString() : std::string();
         int kfilter = req.find("kindFilter") ? (int)req.find("kindFilter")->AsInt64(0) : 0;
-        json::Value data = tracer::ReadTraceJson(since, max_ev, ffilter, kfilter);
+        json::Value data = g_is_keysharp ? keysharp::LineTraceJson(since, max_ev)
+                                       : tracer::ReadTraceJson(since, max_ev, ffilter, kfilter);
         data.Set("type", json::Value::String("reply"));
         if (const json::Value *id_v = req.find("id"))
             data.Set("id", *id_v);

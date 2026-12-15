@@ -39,6 +39,7 @@ SUITES = [
     ("Gate 28: File Tools, Path Policy, Active-File & VS Code", "test_files.py"),
     ("Gate 29: Watch Validation & Rename Apply", "test_watch.py"),
     ("Gate 30: Assertion-Based MCP Evals", "test_evals.py"),
+    ("Gate 31: Streamable HTTP MCP Transport + stdio non-regression", "test_http_mcp.py"),
 ]
 
 

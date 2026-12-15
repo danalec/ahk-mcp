@@ -370,11 +370,16 @@ for the P1 items. Implementation status on this branch:
   (`evals/mcp-evals.json` + `test/test_evals.py`, Gate 30, 10 evals) and a
   Claude Code PostToolUse hook (`.claude/hooks/validate-ahk.ps1`) that validates
   edited `.ahk` files via `check` (proven: invalid → exit 2, valid → exit 0).
-- Still deferred (explicit, warrant dedicated focus): Streamable HTTP MCP
-  transport (core-loop refactor), OTel/Prometheus export, Studio macro-approval
-  service, UIA snippet live-validation (third-party `UIA.ahk` license to verify),
-  scope-aware library parse, standalone REPL (AHK v2 has no dynamic eval),
-  v1 docs corpus (no clean runtime source), portable DXT packaging.
+- **Streamable HTTP MCP transport implemented and gated** — `--http-mcp` /
+  `AHK_MCP_HTTP_MCP` serves JSON-RPC over `POST /mcp` (loopback + bearer token),
+  reusing the registry/task manager without touching the stdio loop; Gate 31
+  (15 checks incl. stdio non-regression). v1 limits: no SSE push (poll
+  `tasks/get`), elicitation stdio-only.
+- Still deferred (explicit, warrant dedicated focus): OTel/Prometheus export,
+  Studio macro-approval service, UIA snippet live-validation (third-party
+  `UIA.ahk` license to verify), scope-aware library parse, standalone REPL
+  (AHK v2 has no dynamic eval), v1 docs corpus (no clean runtime source),
+  portable DXT packaging.
 
 ### Phase 0 — Immediate parity via aggregation (no code, S)
 

@@ -11,6 +11,7 @@
 #include "dag.h"
 #include "dap_server.h"
 #include "ghydra_client.h"
+#include "http_mcp.h"
 #include "protocol_ext.h"
 #include "router.h"
 #include "rust_ahk_client.h"
@@ -257,6 +258,8 @@ int wmain(int argc, wchar_t **argv)
     std::string dap_tcp_spec = "127.0.0.1:4711";
     bool has_web_ui = false;
     std::string web_ui_spec = "127.0.0.1:7331";
+    bool has_http_mcp = false;
+    std::string http_mcp_spec = "127.0.0.1:7740";
     bool co_debug = false;
     bool standalone_ui = false;
     bool open_browser = false;
@@ -297,6 +300,13 @@ int wmain(int argc, wchar_t **argv)
             has_web_ui = true;
             if (i + 1 < argc && argv[i + 1][0] != L'-')
                 web_ui_spec = enc::WideToUtf8(argv[++i]);
+            continue;
+        }
+        if (a == L"--http-mcp")
+        {
+            has_http_mcp = true;
+            if (i + 1 < argc && argv[i + 1][0] != L'-')
+                http_mcp_spec = enc::WideToUtf8(argv[++i]);
             continue;
         }
         if (i + 1 >= argc)
@@ -484,9 +494,9 @@ int wmain(int argc, wchar_t **argv)
         }
         else if ((a == L"--profiles-dir" || a == L"--config" || a == L"--hash" || a == L"--upstream" ||
                   a == L"--tool-profile" || a == L"--max-inline-bytes" || a == L"--max-artifact-bytes" ||
-                  a == L"--artifacts-dir" || a == L"--dap-tcp" || a == L"--ui") && i + 1 < argc)
+                  a == L"--artifacts-dir" || a == L"--dap-tcp" || a == L"--ui" || a == L"--http-mcp") && i + 1 < argc)
         {
-            if ((a != L"--dap-tcp" && a != L"--ui") || argv[i + 1][0] != L'-')
+            if ((a != L"--dap-tcp" && a != L"--ui" && a != L"--http-mcp") || argv[i + 1][0] != L'-')
                 ++i;
         }
         else if (a == L"--ghydra-url" && i + 1 < argc)
@@ -903,6 +913,32 @@ int wmain(int argc, wchar_t **argv)
         }
     };
 
+    // Streamable HTTP MCP transport (opt-in: --http-mcp [host:port] / AHK_MCP_HTTP_MCP).
+    std::wstring http_env = EnvW(L"AHK_MCP_HTTP_MCP");
+    if (!http_env.empty()) { has_http_mcp = true; http_mcp_spec = enc::WideToUtf8(http_env); }
+    hub::HttpMcpServer http_mcp(registry, artifact_store, task_manager, upstreams);
+    if (has_http_mcp)
+    {
+        std::string host = "127.0.0.1";
+        uint16_t port = 7740;
+        if (ParseHostPortArg(http_mcp_spec, host, port))
+        {
+            std::string herr;
+            if (http_mcp.Start(host, port, herr))
+            {
+                std::string banner = "[ahk-mcp] HTTP MCP: " + http_mcp.Url() + " token=" + http_mcp.Token() + "\n";
+                HANDLE he = GetStdHandle(STD_ERROR_HANDLE);
+                if (he && he != INVALID_HANDLE_VALUE)
+                {
+                    DWORD wr = 0;
+                    WriteFile(he, banner.data(), (DWORD)banner.size(), &wr, nullptr);
+                }
+            }
+            else router.AddWarning("http-mcp: " + herr);
+        }
+        else router.AddWarning("invalid --http-mcp host:port: " + http_mcp_spec);
+    }
+
     for (;;)
     {
         std::string line;
@@ -1298,6 +1334,7 @@ int wmain(int argc, wchar_t **argv)
     if (resource_poller.joinable())
         resource_poller.join();
     task_manager.Stop();
+    http_mcp.Stop();
     web_ui.Stop();
     dap_server.StopTcpServer();
     upstreams.StopAll();

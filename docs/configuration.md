@@ -30,6 +30,7 @@ Copy [`oracles.example.json`](../oracles.example.json) to `oracles.json` (gitign
 - **Interactive Debugger, Live Inspector UI & DAP flags** (see [interactive-debugger.md](./interactive-debugger.md)):
   - `--dap` (standalone stdio Debug Adapter Protocol) or `--dap-tcp <host:port>` (loopback TCP DAP, default `127.0.0.1:4711`)
   - `--ui <host:port>` (embedded loopback HTTP/SSE Live Inspector, default `127.0.0.1:7331`)
+  - `--http-mcp <host:port>` or `AHK_MCP_HTTP_MCP` (Streamable HTTP MCP transport, default `127.0.0.1:7740`; see below)
   - `--co-debug` (starts both `--dap-tcp` and `--ui` alongside MCP stdio, advertising `%LOCALAPPDATA%\ahk-mcp\live-hub.json`)
   - `--standalone` / `--serve` (keeps `--ui` / `--dap-tcp` running cleanly without stdin until `Ctrl+C`)
   - `--open` (opens the Live Inspector in the default browser) and `--theme <id>` (pre-selects one of the 14 monitor themes, e.g. `eva`, `synthwave`, `silver`)
@@ -39,6 +40,14 @@ Copy [`oracles.example.json`](../oracles.example.json) to `oracles.json` (gitign
 - **Tool RAG (`tool_search` + `tool_call`)**: Built-in `< 1 ms` BM25 index splitting `snake_case`, `camelCase`, dots, and `__` prefixes with domain tag enrichment and wildcard matching (`ghydra_*`), plus optional WinHTTP rerank against an OpenAI-compatible `/v1/embeddings` endpoint (`"rag": { "embedUrl", "embedModel", "mode", "topK" }` in `oracles.json`, falling back silently to BM25 if offline).
 - **Ephemeral Artifact Store (`artifact_query`)**: Automatically spills oversized tool/upstream replies above `maxInlineBytes` into an LRU-bounded RAM store (`art-0001`, ...), returning a compact envelope (`artifactId`, `totalBytes`, `stats`, `summary`). Query stored artifacts via `mode`: `stats`, `slice` (`path?`, `offset`, `limit`), `path` (dot/bracket/slice selectors e.g. `trace.events[0..5]`), `search` (BM25 or `regex: true`), or `list: true`.
 - **Declarative DAG (`pipeline_run`)**: Runs up to 32 nodes across built-in and upstream tools in a single turn with Kahn's cycle-check pre-flight, typed `${steps.<id>.<path>}` / `${vars.<name>}` interpolation, safe `when` guards (`<ref>`, `!<ref>`, `exists(<ref>)`, `==`, `!=`), `on_error` (`fail` | `continue`), bounded parallel worker pool (`max_concurrency` `1..8`, serializing nodes sharing a DBGp `session_id`), `return_nodes` + `select` field projection, `save_artifacts`, and named `"pipelines"` presets in `oracles.json`.
+
+## Streamable HTTP MCP Transport
+
+`--http-mcp [host:port]` (or `AHK_MCP_HTTP_MCP`) serves the MCP protocol over HTTP alongside stdio, reusing the same registry/task manager without modifying the stdio loop. Defaults to loopback `127.0.0.1:7740` (port `0` = ephemeral); a non-loopback host is an explicit opt-in. On start it prints the URL and a random bearer token to stderr.
+
+- `POST /mcp` — JSON-RPC request/response (`initialize`, `ping`, `tools/list`, `tools/call` incl. task augmentation + `structuredContent`, `prompts/*`, `completion/complete`, `resources/*`, `tasks/*`). Authenticate with `x-ahk-token: <token>`, `Authorization: Bearer <token>`, or `?token=<token>`; missing/invalid token → `401`. `initialize` returns an `Mcp-Session-Id` header.
+- `DELETE /mcp` — close the session (`200`).
+- `GET /mcp` — `405` in v1: server-initiated SSE push is not implemented; clients poll `tasks/get` for async results. Elicitation is stdio-only in v1 (HTTP destructive calls proceed without the prompt; loopback + token mitigate).
 
 ## Aggregating Other MCP Servers (Upstreams)
 

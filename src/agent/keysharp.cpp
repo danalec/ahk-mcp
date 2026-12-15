@@ -786,4 +786,20 @@ json::Value ProfileJson()
     return out;
 }
 
+bool ResolveWatchpointAddr(const std::string &var, uint64_t &addr, int &size)
+{
+    if (!g_layout.bridge_ready)
+        return false;
+    json::Value req = json::Value::Object();
+    req.Set("cmd", json::Value::String("watchpoint_addr"));
+    req.Set("var", json::Value::String(var));
+    json::Value rep;
+    if (!BridgeRpc(req, rep, 5000) || !rep.find("ok") || !rep.find("ok")->AsBool(false))
+        return false;
+    addr = rep.find("addr") ? (uint64_t)rep.find("addr")->AsInt64(0) : 0;
+    if (rep.find("size"))
+        size = (int)rep.find("size")->AsInt64(0);
+    return addr != 0;
+}
+
 } // namespace keysharp

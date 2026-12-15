@@ -165,6 +165,7 @@ public static class Entry
                 "trace_resolve" => TraceResolve(req),
                 "modules" => Modules(),
                 "dialog_addr" => DialogAddr(),
+                "watchpoint_addr" => WatchpointAddr(req),
                 _ => new Dictionary<string, object> { ["ok"] = false, ["error"] = "unknown bridge command: " + cmd },
             };
         }
@@ -291,6 +292,45 @@ public static class Entry
         if (run == null)
             return Err("ErrorDialog.Run not found");
         return new Dictionary<string, object> { ["ok"] = true, ["body"] = MethodBody(run) };
+    }
+
+    // Resolve a script global to its static-field address (ldsflda) for a hardware watchpoint.
+    static Dictionary<string, object> WatchpointAddr(JsonElement req)
+    {
+        string var = req.TryGetProperty("var", out var v) ? v.GetString() : "";
+        if (string.IsNullOrEmpty(var))
+            return Err("watchpoint requires a var name");
+        var s = Script();
+        var units = Member(s, "Units");
+        if (Member(units, "ModuleTypes") is System.Collections.IEnumerable mods)
+            foreach (var t in mods)
+            {
+                if (t is not Type ty)
+                    continue;
+                var fi = ty.GetField(var, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.IgnoreCase);
+                if (fi == null)
+                    continue;
+                var dm = new System.Reflection.Emit.DynamicMethod("wpaddr_" + var, typeof(IntPtr), Type.EmptyTypes, ty, true);
+                var il = dm.GetILGenerator();
+                il.Emit(System.Reflection.Emit.OpCodes.Ldsflda, fi);
+                il.Emit(System.Reflection.Emit.OpCodes.Conv_I);
+                il.Emit(System.Reflection.Emit.OpCodes.Ret);
+                var addr = ((Func<IntPtr>)dm.CreateDelegate(typeof(Func<IntPtr>)))();
+                int size;
+                try { size = System.Runtime.InteropServices.Marshal.SizeOf(fi.FieldType); }
+                catch { size = IntPtr.Size; }
+                if (size != 1 && size != 2 && size != 4 && size != 8)
+                    size = IntPtr.Size;
+                return new Dictionary<string, object>
+                {
+                    ["ok"] = true,
+                    ["addr"] = addr.ToInt64(),
+                    ["size"] = size,
+                    ["type"] = fi.FieldType.Name,
+                    ["module"] = ty.FullName ?? ty.Name,
+                };
+            }
+        return Err("global variable not found for watchpoint: " + var);
     }
 
     static Dictionary<string, object> TraceResolve(JsonElement req)

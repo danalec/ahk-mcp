@@ -513,6 +513,19 @@ json::Value HandleCommand(const json::Value &req)
         int sz = req.find("size") ? (int)req.find("size")->AsInt64(0) : 0;
         std::string mode = req.find("mode") ? req.find("mode")->AsString() : "write";
         bool pause_on_hit = req.find("pauseOnHit") ? req.find("pauseOnHit")->AsBool(false) : false;
+        // Keysharp globals are managed static fields; resolve the name to an address via
+        // the bridge (ldsflda) since the AHK layout does not know them.
+        if (g_is_keysharp && addr == 0 && !var_name.empty() && keysharp::GetLayout().bridge_ready)
+        {
+            uint64_t kaddr = 0;
+            int ksz = sz;
+            if (keysharp::ResolveWatchpointAddr(var_name, kaddr, ksz))
+            {
+                addr = kaddr;
+                if (sz == 0)
+                    sz = ksz;
+            }
+        }
         json::Value data = veh_guard::SetWatchpoint(g_layout, addr, var_name, sz, mode, pause_on_hit);
         data.Set("type", json::Value::String("reply"));
         if (const json::Value *id_v = req.find("id"))
@@ -623,6 +636,7 @@ json::Value HandleCommand(const json::Value &req)
             keysharp::Shutdown();
             iat_shield::UninstallInlineUser32Hooks();
             iat_shield::UninstallInlineExitHook();
+            veh_guard::Shutdown();
         }
         else
         {
@@ -730,6 +744,13 @@ __declspec(dllexport) int __stdcall Start(const ipc::InjectConfig *cfg)
             iat_shield::InstallInlineUser32Hooks();
             iat_shield::InstallInlineExitHook();
             keysharp::Initialize(g_cfg, g_pe_info, g_caps);
+            // VEH crash telemetry + DR0-DR3 hardware watchpoints work on any address;
+            // Keysharp globals are resolved to static-field addresses via the bridge.
+            if (veh_guard::Initialize(g_layout, OnCrashEvent, nullptr))
+            {
+                g_caps.veh_crash = true;
+                g_caps.hw_watchpoints = true;
+            }
         }
         else
         {
@@ -798,6 +819,7 @@ __declspec(dllexport) void __stdcall Stop()
         keysharp::Shutdown();
         iat_shield::UninstallInlineUser32Hooks();
         iat_shield::UninstallInlineExitHook();
+        veh_guard::Shutdown();
     }
     else
     {

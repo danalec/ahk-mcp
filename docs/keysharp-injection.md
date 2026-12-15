@@ -110,10 +110,11 @@ is not readiness. The hub does not gate the eval tool on it (the agent returns a
 "bridge not ready" until the bridge passes its self-test); actual readiness is
 `runtime_inspect.evalReady`.
 | mem_trace (line ring trace) | native inline hook of the **JITted body** of `DebugCheckpoint.Hit` (the agent trampoline engine, as the AHK tracer hooks `PreExecLine`); the bridge force-JITs `Hit` and follows the precode `jmp [rip+disp]` to the real body, which direct call sites target; file/line resolved via `Script.Units` | full | Gate 22 |
-| veh_crash / hw_watchpoints | — | not applicable to managed code; CLR errors surface via DBGp exception breakpoints | — |
+| hw_watchpoints (DR0-DR3) | the bridge resolves a script global to its managed static-field address (`ldsflda` via Reflection.Emit); `veh_guard` applies the hardware watchpoint on the script thread; the script survives repeated hits | full | Gate 22 |
+| veh_crash | VEH crash telemetry initialized for Keysharp (generic, address-based) | full | source |
 | key_history | independent `WH_KEYBOARD_LL` hook on a message-loop thread in the agent + ring buffer (the AHK `key_tracker` proxies the runtime's IAT-hooked `SetWindowsHookEx`, which .NET P/Invoke bypasses, so it cannot be reused directly) | full | Gate 22 |
 | hook virtualisation | AHK-specific RegisterHotKey proxy via IAT; not applicable to .NET P/Invoke | gap | — |
-| timeline / speedscope export | ride on the line trace via the hub `trace_read` command (routed to the Keysharp buffer; events carry `kind=1` line); `caps.mem_trace=true` | partial — trace_read wired; timeline/export not separately gate-tested | — |
+| timeline / speedscope export | ride on the line trace via the hub `trace_read` command (routed to the Keysharp buffer; events carry `kind=1` line); `caps.mem_trace=true`; `trace_export` speedscope verified | full | Gate 22 |
 | diff_trace | runs the script on two interpreters with trace and diffs line events; Keysharp one-shot trace needs `/Debug` instrumentation (a closed-port `/Debug=127.0.0.1:1` instruments without a debugger) + the inline `ExitProcess` flush | full | Gate 22 |
 
 ### How eval/call works (and the two traps that hid it)

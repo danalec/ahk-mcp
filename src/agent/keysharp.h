@@ -75,4 +75,7 @@ void ClearLineTrace();
 json::Value ModulesList();
 json::Value ProfileJson();
 
+// Resolve a script global name to its managed static-field address for a watchpoint.
+bool ResolveWatchpointAddr(const std::string &var, uint64_t &addr, int &size);
+
 } // namespace keysharp

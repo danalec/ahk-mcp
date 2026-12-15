@@ -54,6 +54,7 @@ KS_WARN = '#SingleInstance Off\nx := no_such_var_xyz\nFileAppend("after-warning"
 KS_EVAL_RUN = '#ErrorStdOut\n#SingleInstance Off\ng_count := 42\nLoop {\n    Sleep(50)\n}\n'
 KS_GUI = '#SingleInstance Off\ng := Gui()\ng.Add("Text",, "hello-mcp")\ng.Show()\nSleep(3000)\n'
 KS_DIFF = '#ErrorStdOut\n#SingleInstance Off\na := 1\nb := 2\nc := a + b\nFileAppend("sum:" c, "*")\n'
+KS_WATCH = '#ErrorStdOut\n#SingleInstance Off\ng_watch := 0\nLoop {\n    g_watch += 1\n    Sleep(50)\n}\n'
 
 
 def main():
@@ -348,6 +349,48 @@ def main():
             check("diff_trace identical runs no divergence",
                   dt.get("divergence", {}).get("diverged") is False
                   and dt.get("equivalentOutput") is True, repr(dt.get("divergence")))
+
+            # 4h. Hardware watchpoint on a managed global (static-field address via ldsflda).
+            l8 = c.tool("debug_launch", {"source": KS_WATCH, "interpreter": "keysharp",
+                                         "stop_on_entry": False, "headless": True})
+            s8 = l8.get("sessionId")
+            check("watchpoint session running", l8.get("ok") is True and l8.get("state") == "running", repr(l8))
+            if s8:
+                for _ in range(40):
+                    time.sleep(0.3)
+                    rt8 = c.tool("runtime_inspect", {"session_id": s8})
+                    if rt8.get("bridgeReady"):
+                        break
+                time.sleep(1)
+                wp = c.tool("watchpoint_set", {"session_id": s8, "var": "g_watch", "mode": "write"})
+                check("watchpoint_set on managed global",
+                      wp.get("ok") is True and wp.get("slot", -1) >= 0 and wp.get("address"),
+                      repr(wp))
+                time.sleep(1.5)  # script keeps writing g_watch under the DR0 watchpoint
+                alive = c.tool("runtime_inspect", {"session_id": s8})
+                check("script survives watchpoint hits", alive.get("ok") is True, repr(alive.get("ok")))
+                rm = c.tool("watchpoint_remove", {"session_id": s8, "slot": wp.get("slot", 0)})
+                check("watchpoint_remove", rm.get("ok") is True, repr(rm))
+                c.tool("debug_terminate", {"session_id": s8})
+
+            # 4i. timeline / speedscope export rides on the Keysharp line trace.
+            l9 = c.tool("debug_launch", {"source": KS_EVAL_RUN, "interpreter": "keysharp",
+                                         "stop_on_entry": False, "headless": True})
+            s9 = l9.get("sessionId")
+            if s9:
+                for _ in range(40):
+                    time.sleep(0.3)
+                    rt9 = c.tool("runtime_inspect", {"session_id": s9})
+                    if rt9.get("bridgeReady"):
+                        break
+                time.sleep(1.5)
+                import tempfile
+                out_path = os.path.join(tempfile.mkdtemp(prefix="ahk-ks-export-"), "trace.speedscope.json")
+                ex = c.tool("trace_export", {"session_id": s9, "format": "speedscope", "output_path": out_path})
+                check("trace_export speedscope from Keysharp trace",
+                      ex.get("ok") is True and os.path.exists(out_path) and os.path.getsize(out_path) > 0,
+                      repr(ex.get("ok")) + " " + out_path)
+                c.tool("debug_terminate", {"session_id": s9})
 
         # 5. Live attach: external Keysharp started with /Debug (instrumented),
         #    hub asks it to connect out via Keysharp.exe --attach.

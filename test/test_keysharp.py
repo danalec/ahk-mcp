@@ -53,6 +53,7 @@ KS_MSGBOX = '#ErrorStdOut\n#SingleInstance Off\nMsgBox("should be suppressed")\n
 KS_WARN = '#SingleInstance Off\nx := no_such_var_xyz\nFileAppend("after-warning", "*")\n'
 KS_EVAL_RUN = '#ErrorStdOut\n#SingleInstance Off\ng_count := 42\nLoop {\n    Sleep(50)\n}\n'
 KS_GUI = '#SingleInstance Off\ng := Gui()\ng.Add("Text",, "hello-mcp")\ng.Show()\nSleep(3000)\n'
+KS_DIFF = '#ErrorStdOut\n#SingleInstance Off\na := 1\nb := 2\nc := a + b\nFileAppend("sum:" c, "*")\n'
 
 
 def main():
@@ -330,6 +331,20 @@ def main():
                       and any(g.get("suppressedShow") and ".ahk" in g.get("title", "") for g in gl),
                       repr([g for g in gl if g.get("suppressedShow")]))
                 c.tool("debug_terminate", {"session_id": s7})
+
+            # 4g. diff_trace: two identical Keysharp runs capture the line trace (via /Debug
+            #     instrumentation + inline ExitProcess flush) and show no divergence.
+            dt = c.tool("diff_trace", {"interp_a": "keysharp", "interp_b": "keysharp",
+                                       "source": KS_DIFF, "timeout_ms": 25000})
+            sa, sb = dt.get("sideA", {}), dt.get("sideB", {})
+            check("diff_trace runs both sides", dt.get("ok") is True and sa.get("started") and sb.get("started"),
+                  repr(dt.get("ok")))
+            check("diff_trace captures line events",
+                  sa.get("eventCount", 0) > 0 and sb.get("eventCount", 0) > 0,
+                  repr((sa.get("eventCount"), sb.get("eventCount"))))
+            check("diff_trace identical runs no divergence",
+                  dt.get("divergence", {}).get("diverged") is False
+                  and dt.get("equivalentOutput") is True, repr(dt.get("divergence")))
 
         # 5. Live attach: external Keysharp started with /Debug (instrumented),
         #    hub asks it to connect out via Keysharp.exe --attach.

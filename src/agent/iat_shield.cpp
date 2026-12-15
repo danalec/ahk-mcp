@@ -1064,6 +1064,40 @@ void UninstallInlineUser32Hooks()
     g_inline_installed = false;
 }
 
+// .NET exits via P/Invoke ExitProcess (bypasses the IAT hook), so the final_trace /
+// final_key_history flush would never fire. Hook kernel32 ExitProcess inline as well.
+hook::InlineHook g_inline_exit_hook;
+bool g_inline_exit_installed = false;
+
+bool InstallInlineExitHook()
+{
+    std::lock_guard<std::mutex> lock(g_mu);
+    if (g_inline_exit_installed)
+        return true;
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    if (!k32)
+        return false;
+    void *target = (void *)GetProcAddress(k32, "ExitProcess");
+    if (!target)
+        return false;
+    if (hook::Install(target, (void *)&Hook_ExitProcess, (void **)&g_orig_ExitProcess, g_inline_exit_hook))
+    {
+        g_inline_exit_installed = true;
+        return true;
+    }
+    return false;
+}
+
+void UninstallInlineExitHook()
+{
+    std::lock_guard<std::mutex> lock(g_mu);
+    if (g_inline_exit_installed)
+    {
+        hook::Remove(g_inline_exit_hook);
+        g_inline_exit_installed = false;
+    }
+}
+
 void SetSuppressAll(bool suppress_all)
 {
     g_suppress_all.store(suppress_all, std::memory_order_relaxed);

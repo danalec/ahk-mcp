@@ -114,6 +114,7 @@ is not readiness. The hub does not gate the eval tool on it (the agent returns a
 | key_history | independent `WH_KEYBOARD_LL` hook on a message-loop thread in the agent + ring buffer (the AHK `key_tracker` proxies the runtime's IAT-hooked `SetWindowsHookEx`, which .NET P/Invoke bypasses, so it cannot be reused directly) | full | Gate 22 |
 | hook virtualisation | AHK-specific RegisterHotKey proxy via IAT; not applicable to .NET P/Invoke | gap | — |
 | timeline / speedscope export | ride on the line trace via the hub `trace_read` command (routed to the Keysharp buffer; events carry `kind=1` line); `caps.mem_trace=true` | partial — trace_read wired; timeline/export not separately gate-tested | — |
+| diff_trace | runs the script on two interpreters with trace and diffs line events; Keysharp one-shot trace needs `/Debug` instrumentation (a closed-port `/Debug=127.0.0.1:1` instruments without a debugger) + the inline `ExitProcess` flush | full | Gate 22 |
 
 ### How eval/call works (and the two traps that hid it)
 

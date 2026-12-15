@@ -40,6 +40,10 @@ void Uninstall();
 bool InstallInlineUser32Hooks();
 void UninstallInlineUser32Hooks();
 
+// Inline kernel32 ExitProcess hook so the exit flush fires for .NET P/Invoke exits.
+bool InstallInlineExitHook();
+void UninstallInlineExitHook();
+
 // Updates headless suppression & GUI render modes at runtime.
 void SetSuppressAll(bool suppress_all);
 bool GetSuppressAll();

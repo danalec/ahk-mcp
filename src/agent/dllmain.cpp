@@ -110,8 +110,9 @@ void OnProcessExit(UINT exit_code, void *)
         pkt.Set("type", json::Value::String("event"));
         pkt.Set("event", json::Value::String("final_trace"));
         pkt.Set("exitCode", json::Value::Int((int64_t)(int)exit_code));
-        pkt.Set("trace", tracer::ReadTraceJson(0, 2000, std::string(), 0));
-        pkt.Set("profile", tracer::GetProfileJson());
+        pkt.Set("trace", g_is_keysharp ? keysharp::LineTraceJson(0, 2000)
+                                       : tracer::ReadTraceJson(0, 2000, std::string(), 0));
+        pkt.Set("profile", g_is_keysharp ? keysharp::ProfileJson() : tracer::GetProfileJson());
         SendPipeEvent(pkt);
     }
     if (key_tracker::HasActivity())
@@ -595,6 +596,7 @@ json::Value HandleCommand(const json::Value &req)
         {
             keysharp::Shutdown();
             iat_shield::UninstallInlineUser32Hooks();
+            iat_shield::UninstallInlineExitHook();
         }
         else
         {
@@ -700,6 +702,7 @@ __declspec(dllexport) int __stdcall Start(const ipc::InjectConfig *cfg)
             // tracer/inspector/VEH/key hooks do not apply to a .NET target.
             // P/Invoke dialogs bypass the IAT, so hook user32 inline as well.
             iat_shield::InstallInlineUser32Hooks();
+            iat_shield::InstallInlineExitHook();
             keysharp::Initialize(g_cfg, g_pe_info, g_caps);
         }
         else
@@ -768,6 +771,7 @@ __declspec(dllexport) void __stdcall Stop()
     {
         keysharp::Shutdown();
         iat_shield::UninstallInlineUser32Hooks();
+        iat_shield::UninstallInlineExitHook();
     }
     else
     {

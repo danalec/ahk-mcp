@@ -1013,6 +1013,8 @@ OneShotResult SessionManager::RunOneShot(const Oracle &oracle, const OneShotRequ
     {
         if (use_dbgp_trace)
             cmd += L" /Debug=127.0.0.1:" + std::to_wstring((unsigned)aux_port);
+        else if (oracle.IsKeysharp() && req.trace)
+            cmd += L" /Debug=127.0.0.1:1"; // instrument for the line trace; closed port -> runs free
         cmd += L" /ErrorStdOut \"" + script_path + L"\"";
         for (const std::string &a : req.args)
         {

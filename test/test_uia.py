@@ -231,7 +231,7 @@ def main():
         check("result" in init, "initialize")
         tl = hub.call("tools/list")
         names = [t["name"] for t in tl["result"]["tools"]]
-        check(len(names) == 71, f"tools/list count == 71 (got {len(names)})")
+        check(len(names) == 72, f"tools/list count == 72 (got {len(names)})")
         for t in ("uia_windows", "uia_tree", "uia_find", "uia_element", "uia_under_cursor", "uia_highlight"):
             check(t in names, f"tool present: {t}")
 

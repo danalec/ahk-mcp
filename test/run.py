@@ -37,6 +37,7 @@ SUITES = [
     ("Gate 26: Library Catalog (library_list/info/search/import)", "test_library.py"),
     ("Gate 27: Tool Settings, Analytics, Journal & MCP Apps", "test_ops.py"),
     ("Gate 28: File Tools, Path Policy, Active-File & VS Code", "test_files.py"),
+    ("Gate 29: Watch Validation & Rename Apply", "test_watch.py"),
 ]
 
 

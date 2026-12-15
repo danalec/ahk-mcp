@@ -19,6 +19,9 @@
 #include <map>
 #include <set>
 #include <string>
+#include <atomic>
+#include <memory>
+#include <thread>
 
 namespace hub {
 
@@ -32,6 +35,7 @@ public:
     ToolRegistry(OracleRouter &router, SessionManager &sessions,
                  GhydraClient *ghydra = nullptr, RustAhkClient *rust_ahk = nullptr,
                  UpstreamManager *upstreams = nullptr);
+    ~ToolRegistry();
 
     void SetToolProfile(ToolProfile profile) { tool_profile_ = profile; }
     ToolProfile GetToolProfile() const { return tool_profile_; }
@@ -128,6 +132,7 @@ private:
     json::Value ToolActiveFile(const json::Value &args);
     json::Value ToolVscodeOpen(const json::Value &args);
     json::Value ToolVscodeProblems(const json::Value &args);
+    json::Value ToolWatchValidate(const json::Value &args);
     json::Value DispatchBuiltin(const std::string &name, const json::Value &args);
     void RecordCall(const std::string &name, const json::Value &res, uint64_t ms);
 
@@ -172,6 +177,16 @@ private:
     std::map<std::string, ToolStat> stats_;
     PathPolicy paths_;
     std::string active_file_;
+
+    struct WatchEntry {
+        std::thread th;
+        std::atomic<bool> stop{false};
+        std::string file;
+        json::Value last;
+        int64_t last_ms = 0;
+    };
+    std::mutex watch_mu_;
+    std::map<std::string, std::unique_ptr<WatchEntry>> watches_;
 };
 
 } // namespace hub

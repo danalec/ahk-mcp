@@ -17,7 +17,7 @@ MOCK = os.path.join(HERE, "mock_mcp_server.py")
 sys.path.insert(0, HERE)
 from test_protocol import HubClient  # noqa: E402
 
-BUILTIN_TOOLS = 71
+BUILTIN_TOOLS = 72
 
 
 class AggClient(HubClient):

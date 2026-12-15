@@ -362,10 +362,13 @@ for the P1 items. Implementation status on this branch:
   behind a path allowlist + symlink guard, `active_file`, and VS Code
   integration (`vscode_open/problems`); file writes gated by elicitation
   (Gate 28). Tool count 64 → 71.
+- **Watch + rename apply implemented and gated** — `watch_validate`
+  (start/stop/status, mtime polling re-runs `check` on change) and `navigate`
+  rename `apply:true` (writes the WorkspaceEdit through the path policy)
+  (Gate 29). Tool count 71 → 72.
 - Still deferred (explicit): Streamable HTTP MCP transport (core-loop refactor),
-  watch validation, standalone REPL, navigate rename apply, UIA snippet
-  live-validation, OTel/Prometheus, evals framework, Claude hooks/DXT, Studio,
-  v1 docs corpus, scope-aware library parse.
+  standalone REPL, UIA snippet live-validation, OTel/Prometheus, evals
+  framework, Claude hooks/DXT, Studio, v1 docs corpus, scope-aware library parse.
 
 ### Phase 0 — Immediate parity via aggregation (no code, S)
 

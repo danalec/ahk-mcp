@@ -28,7 +28,7 @@ def main():
         hub.call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                 "clientInfo": {"name": "files-gate", "version": "1"}})
         names = [t["name"] for t in hub.call("tools/list")["result"]["tools"]]
-        check(len(names) == 71, f"tool count == 71 (got {len(names)})")
+        check(len(names) == 72, f"tool count == 72 (got {len(names)})")
         for t in ("file_view", "file_list", "file_create", "file_edit", "active_file",
                   "vscode_open", "vscode_problems"):
             check(t in names, f"tool present: {t}")

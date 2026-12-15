@@ -126,7 +126,7 @@ def main():
               "tasks.requests.tools.call capability")
 
         tl = c.call("tools/list")["result"]["tools"]
-        check(len(tl) == 71, f"tool count still 71 (got {len(tl)})")
+        check(len(tl) == 72, f"tool count still 72 (got {len(tl)})")
         by = {t["name"]: t for t in tl}
         check(all("annotations" in t and "title" in t and "execution" in t for t in tl),
               "every tool has annotations/title/execution")

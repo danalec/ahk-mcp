@@ -1,4 +1,4 @@
-// MCP tool schemas for ToolRegistry (71 built-in tools).
+// MCP tool schemas for ToolRegistry (72 built-in tools).
 
 #include "tools_internal.h"
 
@@ -545,6 +545,7 @@ json::Value ToolRegistry::AllToolsList() const
         props.Set("timeout_ms", Prop("integer", "Per-request timeout (default 15000)"));
         props.Set("engine", Prop("string", "auto (default) | lsp (require server) | text (force approximate fallback)"));
         props.Set("debug_raw", Prop("boolean", "Include the raw LSP result (diagnostics)"));
+        props.Set("apply", Prop("boolean", "For rename: write the WorkspaceEdit to allowlisted files (default false = preview only)"));
         list.Push(MakeTool("navigate", "Source navigation via a clean-room LSP client (THQBY v2 server spawned as an external process): symbols, definition, references, hover, workspace symbols, rename preview. Falls back to approximate text search (marked approximate) when no server is available.", std::move(props), {}));
     }
     {
@@ -640,6 +641,12 @@ json::Value ToolRegistry::AllToolsList() const
         json::Value props = json::Value::Object();
         props.Set("file", Prop("string", "File to diagnose"));
         list.Push(MakeTool("vscode_problems", "Return validation diagnostics for a file (via the check engines).", std::move(props), {"file"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("action", Prop("string", "start | stop | status (default)"));
+        props.Set("file", Prop("string", "File to watch (allowlisted; required for start/stop)"));
+        list.Push(MakeTool("watch_validate", "Watch a file and re-run validation on change (mtime polling). start/stop/status; status returns the latest check result per watched file.", std::move(props), {}));
     }
 
     json::Value out = json::Value::Object();

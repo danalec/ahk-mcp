@@ -21,7 +21,7 @@ def main():
         hub.call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                 "clientInfo": {"name": "ops-gate", "version": "1"}})
         names = [t["name"] for t in hub.call("tools/list")["result"]["tools"]]
-        check(len(names) == 71, f"tool count == 71 (got {len(names)})")
+        check(len(names) == 72, f"tool count == 72 (got {len(names)})")
         check("tool_settings" in names and "analytics" in names, "settings/analytics tools present")
 
         # disable hides from tools/list and rejects tools/call

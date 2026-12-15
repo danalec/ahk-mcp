@@ -121,6 +121,8 @@ std::string BuiltinDomainTags(const std::string &name)
         return "file view list create edit read write active editor allowlist path source";
     if (name.rfind("vscode_", 0) == 0)
         return "vscode visual studio code open problems diagnostics editor ide";
+    if (name == "watch_validate")
+        return "watch validate save file change monitor auto recheck onchange validation";
     return std::string();
 }
 

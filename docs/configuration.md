@@ -25,7 +25,7 @@ Copy [`oracles.example.json`](../oracles.example.json) to `oracles.json` (gitign
   - `--rust-ahk-sha256 <hex>` / `AHK_MCP_RUST_AHK_SHA256` / `security.rustAhkSha256` and `--no-rust-desktop-isolation` / `security.isolateRustDesktop`
 - **Live runtime updates (`oracle_config`)**: inspect, set, swap hashes (`sha256` or `adopt_current_hash: true`), clear back to defaults, reload `profiles/*.json`, or persist changes to `oracles.json` without restarting `ahk-mcp.exe`.
 - `--upstream <name>=<command line | http(s)://url | tcp://host:port | {json spec}>` (repeatable) — aggregate a third-party MCP server (see below).
-- `--tool-profile <full|compact>` or `AHK_MCP_TOOL_PROFILE` (or `"toolProfile"` in `oracles.json`; defaults to `full`): `compact` limits `tools/list` to 9 core tools (`version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, `pipeline_run`) while keeping all 71 built-ins and `"exposure": "deferred"` upstream tools searchable via `tool_search` and callable via `tool_call` / `pipeline_run`.
+- `--tool-profile <full|compact>` or `AHK_MCP_TOOL_PROFILE` (or `"toolProfile"` in `oracles.json`; defaults to `full`): `compact` limits `tools/list` to 9 core tools (`version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, `pipeline_run`) while keeping all 72 built-ins and `"exposure": "deferred"` upstream tools searchable via `tool_search` and callable via `tool_call` / `pipeline_run`.
 - `--max-inline-bytes <bytes>` or `AHK_MCP_MAX_INLINE_BYTES` (defaults to `12288` in `compact` profile, `0`/disabled in `full` unless configured via `"artifacts": { "maxInlineBytes": ... }`), `--max-artifact-bytes <bytes>` (default 64 MiB LRU RAM cap), and `--artifacts-dir <dir>` / `AHK_MCP_ARTIFACTS_DIR` (optional disk persistence for cross-process `artifactId` sharing). Pass `"inline": true` on any `tools/call` to bypass spilling.
 - **Interactive Debugger, Live Inspector UI & DAP flags** (see [interactive-debugger.md](./interactive-debugger.md)):
   - `--dap` (standalone stdio Debug Adapter Protocol) or `--dap-tcp <host:port>` (loopback TCP DAP, default `127.0.0.1:4711`)
@@ -66,9 +66,9 @@ The recommended GhydraMCP server for `ahk-mcp`'s Ghidra reverse-engineering tool
 - When Ghidra is running with the `GhydraMCP` extension active on its default loopback port range, `ahk-mcp.exe` automatically discovers it on `127.0.0.1:8192..8207`.
 - To target a specific instance or non-default port, pass `--ghydra-url http://127.0.0.1:<port>` or set `GHYDRA_MCP_URL`.
 
-## Exposed MCP Tools (71 built-in + upstream tools)
+## Exposed MCP Tools (72 built-in + upstream tools)
 
-When `--tool-profile compact` is active, `tools/list` exposes the **9 core tools**: `version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, and `pipeline_run`. All 71 built-ins remain discoverable via `tool_search` and callable via `tool_call` or `pipeline_run`.
+When `--tool-profile compact` is active, `tools/list` exposes the **9 core tools**: `version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, and `pipeline_run`. All 72 built-ins remain discoverable via `tool_search` and callable via `tool_call` or `pipeline_run`.
 
 | Category | Tools |
 |---|---|
@@ -88,6 +88,7 @@ When `--tool-profile compact` is active, `tools/list` exposes the **9 core tools
 | Library Catalog | `library_list`, `library_info`, `library_search`, `library_import` |
 | Tool Settings & Ops | `tool_settings`, `analytics` |
 | File Tools & Editor | `file_view`, `file_list`, `file_create`, `file_edit`, `active_file`, `vscode_open`, `vscode_problems` |
+| Watch Validation | `watch_validate` |
 
 ### Read-Only UIA Inspection (`uia_*`)
 
@@ -108,7 +109,7 @@ Window/Pane/Button"Save":2      # 2nd occurrence
 
 Clean-room LSP client written from the LSP specification. The THQBY AutoHotkey v2 language server (LGPL-3.0) is spawned as a **separate process** — the same arm's-length pattern as the GPL AutoHotkey oracles. It is never bundled or committed: it is user-installed (auto-discovered in the VS Code extensions dirs) or runtime-fetched into gitignored `oracles/lsp/`. No server source is read or copied.
 
-Actions: `symbols`, `definition`, `references`, `hover`, `workspace_symbols`, `rename` (preview-only — no files written). Positions are 1-based. `engine`: `auto` (default), `lsp` (require server), `text` (force the approximate text-search fallback, marked `approximate: true`). Without a server/node, navigation falls back to approximate text search automatically. `debug_raw: true` includes the raw LSP result for diagnostics. `server_path`/`node_path` override auto-discovery.
+Actions: `symbols`, `definition`, `references`, `hover`, `workspace_symbols`, `rename` (preview by default; `apply:true` writes the WorkspaceEdit through the path policy). Positions are 1-based. `engine`: `auto` (default), `lsp` (require server), `text` (force the approximate text-search fallback, marked `approximate: true`). Without a server/node, navigation falls back to approximate text search automatically. `debug_raw: true` includes the raw LSP result for diagnostics. `server_path`/`node_path` override auto-discovery.
 
 ### Documentation Search (`doc_search`)
 
@@ -140,6 +141,10 @@ File access is restricted to **allowed roots**: the working directory plus `AHK_
 - `vscode_open` — open a file in VS Code (`code` on PATH); `vscode_problems` — return validation diagnostics via the check engines.
 
 `file_create` and `file_edit` are treated as destructive and pass through the elicitation gate when the client supports it.
+
+### Watch Validation (`watch_validate`)
+
+`start` watches an allowlisted file (mtime polling, ~500 ms) and re-runs `check` on change; `status` returns the latest check result per watched file; `stop` ends the watch. Watchers run on background threads and are joined on shutdown.
 
 ## MCP Protocol Extensions
 

@@ -360,6 +360,7 @@ json::Value ToolRegistry::DispatchBuiltin(const std::string &name, const json::V
     if (name == "active_file") return ToolActiveFile(args);
     if (name == "vscode_open") return ToolVscodeOpen(args);
     if (name == "vscode_problems") return ToolVscodeProblems(args);
+    if (name == "watch_validate") return ToolWatchValidate(args);
     if (name == "ghydra_status") return ToolGhydraStatus(args);
     if (name == "ghydra_decompile") return ToolGhydraDecompile(args);
     if (name == "ghydra_xrefs") return ToolGhydraXrefs(args);

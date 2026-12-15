@@ -89,7 +89,8 @@ $hubSrc = @(
     'src\hub\tools_library.cpp',
     'src\hub\tools_ops.cpp',
     'src\hub\path_policy.cpp',
-    'src\hub\tools_files.cpp'
+    'src\hub\tools_files.cpp',
+    'src\hub\tools_watch.cpp'
 ) -join ' '
 
 $agentSrc = @(

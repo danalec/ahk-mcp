@@ -1,6 +1,7 @@
 // MCP tool schemas and dispatchers for ahk-mcp.exe.
 
 #include "tools_internal.h"
+#include "protocol_ext.h"
 
 namespace hub {
 
@@ -31,6 +32,14 @@ json::Value MakeTool(const char *name, const char *desc, json::Value props,
     t.Set("name", json::Value::String(name));
     t.Set("description", json::Value::String(desc));
     t.Set("inputSchema", std::move(schema));
+    t.Set("title", json::Value::String(ToolTitle(name)));
+    t.Set("annotations", ToolAnnotations(name));
+    json::Value os = ToolOutputSchema(name);
+    if (!os.IsNull())
+        t.Set("outputSchema", std::move(os));
+    json::Value exec = json::Value::Object();
+    exec.Set("taskSupport", json::Value::String(ToolTaskSupport(name)));
+    t.Set("execution", std::move(exec));
     return t;
 }
 

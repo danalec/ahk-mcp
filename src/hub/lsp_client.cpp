@@ -214,6 +214,7 @@ std::vector<std::string> SplitLines(const std::string &text)
 struct LspClient::Impl {
     std::mutex mu;
     std::mutex write_mu;
+    std::mutex nav_mu;
     std::condition_variable cv;
     std::map<int, json::Value> responses;
     int next_id = 0;
@@ -721,6 +722,7 @@ json::Value Approximate(const std::string &action, const std::string &file,
 
 json::Value LspClient::Navigate(const json::Value &args, bool sanitize_env)
 {
+    std::lock_guard<std::mutex> nav_lk(impl_->nav_mu);
     const json::Value *av = args.find("action");
     std::string action = (av && av->IsString()) ? av->AsString() : "symbols";
     const json::Value *fv = args.find("file");

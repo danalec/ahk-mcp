@@ -216,7 +216,8 @@ def main():
     c = HubClient()
     try:
         # 1. Initialize & echo string/int IDs verbatim
-        init = c.call("initialize", req_id="init-1")
+        init = c.call("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                                     "clientInfo": {"name": "proto-gate", "version": "1"}}, req_id="init-1")
         r = init.get("result", {})
         check("initialize",
               init.get("id") == "init-1"

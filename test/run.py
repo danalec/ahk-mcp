@@ -31,6 +31,8 @@ SUITES = [
     ("Gate 20: Embedded Live Inspector Web UI, SSE & Co-Debug", "test_web_ui.py"),
     ("Gate 21: Read-Only UIA Inspector (uia_* tools)", "test_uia.py"),
     ("Gate 22: Clean-Room Source Navigation (navigate / THQBY LSP)", "test_navigate.py"),
+    ("Gate 23: MCP Protocol Extensions (resources/prompts/completion/elicitation)", "test_protocol_ext.py"),
+    ("Gate 24: Async Tasks (tools/call task augmentation)", "test_tasks.py"),
 ]
 
 

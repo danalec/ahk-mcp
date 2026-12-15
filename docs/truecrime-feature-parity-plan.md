@@ -340,10 +340,15 @@ L ≈ 1–2 weeks · XL > 2 weeks.
 | **P4 — very low** | Ops/ecosystem: analytics, dashboard, OTel, journal, evals, Claude hooks/DXT, Docker, Studio (§2.5, Phase 5) | "very low too" |
 
 Phase 0 aggregation stays available as a stopgap but is **not** the chosen path
-for the P1 items. Implementation status: **P1 implemented and gated on this
-branch** — native read-only UIA inspector (6 `uia_*` tools, Gate 21) and
-clean-room `navigate` LSP client (Gate 22, proven against the real THQBY
-server + approximate fallback). Tool count 50 → 57. Pending: commit/push.
+for the P1 items. Implementation status on this branch:
+- **P1 implemented and gated** — native read-only UIA inspector (6 `uia_*`
+  tools, Gate 21) and clean-room `navigate` LSP client (Gate 22, proven against
+  the real THQBY server + approximate fallback). Tool count 50 → 57.
+- **P2 protocol surface implemented and gated** — version negotiation +
+  capabilities, tool annotations/title/outputSchema/structuredContent, prompts,
+  completion, resources (list/templates/read/subscribe + updated poller),
+  elicitation gating of destructive ops, and async tasks (Gate 23 + Gate 24).
+- Remaining P2 (docs search + library catalog) and P4 items not yet started.
 
 ### Phase 0 — Immediate parity via aggregation (no code, S)
 

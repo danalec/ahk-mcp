@@ -52,6 +52,10 @@ $bridgeOut = Join-Path $root 'bin\bridge-out'
 dotnet publish $bridgeProj -c Release --nologo -o $bridgeOut | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Keysharp bridge build failed with $LASTEXITCODE" }
 Copy-Item (Join-Path $bridgeOut 'ahk-mcp-keysharp-bridge.dll') (Join-Path $root 'bin\ahk-mcp-keysharp-bridge.dll') -Force
+# Bridge dependencies (Lib.Harmony) must sit beside the bridge DLL for the ALC resolver.
+Get-ChildItem $bridgeOut -Filter '*.dll' | Where-Object { $_.Name -ne 'ahk-mcp-keysharp-bridge.dll' } | ForEach-Object {
+    Copy-Item $_.FullName (Join-Path $root ('bin\' + $_.Name)) -Force
+}
 
 # Keep PATH short so vcvars*.bat never overflows cmd.exe's 8191-char limit, and restore in finally.
 $origPath = $env:PATH

@@ -113,6 +113,10 @@ std::string BuiltinDomainTags(const std::string &name)
         return "docs documentation search reference builtin function variable class method manual help bm25";
     if (name.rfind("library_", 0) == 0)
         return "library catalog lib import include symbols functions classes scan search dependency";
+    if (name == "tool_settings")
+        return "settings disable enable alias tools configuration per-tool";
+    if (name == "analytics")
+        return "analytics usage statistics calls success failure duration metrics journal";
     return std::string();
 }
 

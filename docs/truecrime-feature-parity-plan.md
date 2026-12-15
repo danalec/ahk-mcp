@@ -353,8 +353,16 @@ for the P1 items. Implementation status on this branch:
   `ahk://docs/*` resources (Gate 25, incl. live proof vs the real 1222-entry
   corpus), and `library_list/info/search/import` (Gate 26; import preview-only
   by default). Tool count 57 → 62.
-- P4 items (file tools, active-file, watch validation, REPL, VS Code, ops/
-  ecosystem) remain deferred per the owner's ranking.
+- **Protocol/ops completeness implemented and gated** — per-tool disable +
+  aliases (`tool_settings`, env-configurable), usage `analytics` + rotating
+  debug journal, and MCP Apps (`ui://ahk/inspector`) (Gate 27). Tool count
+  62 → 64. v2/v2.1 oracles mapped into the worktree (gitignored) so the three
+  oracle-dependent gates now pass.
+- Still deferred (explicit): Streamable HTTP MCP transport (core-loop refactor),
+  file tools + path policy, active-file, watch validation, standalone REPL,
+  VS Code integration, navigate rename apply, UIA snippet live-validation,
+  OTel/Prometheus, evals framework, Claude hooks/DXT, Studio, v1 docs corpus,
+  scope-aware library parse. P4 application items remain owner-deferred.
 
 ### Phase 0 — Immediate parity via aggregation (no code, S)
 

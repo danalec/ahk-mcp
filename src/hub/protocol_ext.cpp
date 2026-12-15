@@ -361,6 +361,7 @@ json::Value ResourcesList(ToolRegistry &registry)
     add("ahk://docs/variables", "AHK Variables", "Built-in variables (runtime-fetched corpus).", "application/json");
     add("ahk://docs/classes", "AHK Classes", "Built-in classes (runtime-fetched corpus).", "application/json");
     add("ahk://docs/methods", "AHK Methods", "Built-in methods (runtime-fetched corpus).", "application/json");
+    add("ui://ahk/inspector", "ahk-mcp Inspector App", "MCP App HTML surface (io.modelcontextprotocol/ui).", "text/html;profile=mcp-app");
     for (const auto &t : kTemplates)
     {
         std::string uri = std::string("ahk://templates/") + t.slug;
@@ -394,6 +395,8 @@ bool ResourceExists(const std::string &uri, ToolRegistry &registry)
     if (uri == "ahk://docs/functions" || uri == "ahk://docs/variables" ||
         uri == "ahk://docs/classes" || uri == "ahk://docs/methods")
         return true;
+    if (uri == "ui://ahk/inspector")
+        return true;
     if (uri.rfind("ahk://templates/", 0) == 0)
     {
         std::string slug = uri.substr(16);
@@ -411,7 +414,23 @@ json::Value ResourceRead(const std::string &uri, ToolRegistry &registry)
 {
     std::string text;
     std::string mime = "application/json";
-    if (uri.rfind("ahk://templates/", 0) == 0)
+    if (uri == "ui://ahk/inspector")
+    {
+        mime = "text/html;profile=mcp-app";
+        text =
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<title>ahk-mcp Inspector</title><style>body{font-family:system-ui,sans-serif;"
+            "margin:0;padding:16px;background:#0b0e14;color:#e6e6e6}h1{font-size:1.1rem}"
+            ".card{border:1px solid #2a2f3a;border-radius:10px;padding:12px;margin:8px 0}"
+            "code{color:#f08724}</style></head><body><h1>ahk-mcp Live Inspector</h1>"
+            "<div class=\"card\">MCP App surface. Use the embedded Live Inspector Web UI "
+            "(<code>--ui</code>) for the full interactive debugger, or call "
+            "<code>analytics</code> / <code>debug_sessions</code> for live state.</div>"
+            "<div class=\"card\">Tools: 64 built-ins. See <code>ahk://tools</code>.</div>"
+            "</body></html>";
+    }
+    else if (uri.rfind("ahk://templates/", 0) == 0)
     {
         std::string slug = uri.substr(16);
         for (const auto &t : kTemplates)

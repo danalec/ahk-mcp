@@ -25,12 +25,12 @@ def main():
 
     c = HubClient()
     try:
-        # 1. Tool registry count == 62
+        # 1. Tool registry count == 64
         tl = c.call("tools/list")
         tlist = tl.get("result", {}).get("tools", [])
         tnames = {t.get("name") for t in tlist}
-        check("tools/list exposes 62 tools",
-              len(tlist) == 62 and {"oracle_config", "upstream_config", "upstream_call", "memory_read", "modules_list", "rust_ahk_surface", "probe_matrix", "tool_search", "tool_call", "artifact_query", "pipeline_run", "gui_render", "key_history", "debug_processes", "timeline_read", "trace_export", "debug_ui"}.issubset(tnames),
+        check("tools/list exposes 64 tools",
+              len(tlist) == 64 and {"oracle_config", "upstream_config", "upstream_call", "memory_read", "modules_list", "rust_ahk_surface", "probe_matrix", "tool_search", "tool_call", "artifact_query", "pipeline_run", "gui_render", "key_history", "debug_processes", "timeline_read", "trace_export", "debug_ui"}.issubset(tnames),
               f"count={len(tlist)} names={sorted(tnames)}")
 
         # 2. One-shot Enter+Exit Win32/COM/DllCall tracing preserving A_LastError

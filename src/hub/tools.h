@@ -15,6 +15,8 @@
 #include "tool_index.h"
 #include "uia_inspector.h"
 #include "upstream.h"
+#include <map>
+#include <set>
 #include <string>
 
 namespace hub {
@@ -49,6 +51,8 @@ public:
     json::Value CallTool(const std::string &name, const json::Value &args);
     json::Value DispatchAnyTool(const std::string &name, const json::Value &args, DWORD timeout_ms = 0);
     void SetSecurityPolicy(const SecurityPolicy &policy) { security_ = policy; router_.SetLockConfig(policy.lock_config); }
+    void ConfigureToolSettings(const std::set<std::string> &disabled,
+                               const std::map<std::string, std::string> &aliases);
 
     static bool IsCompactCoreTool(const std::string &name);
 
@@ -113,6 +117,10 @@ private:
     json::Value ToolLibraryInfo(const json::Value &args);
     json::Value ToolLibrarySearch(const json::Value &args);
     json::Value ToolLibraryImport(const json::Value &args);
+    json::Value ToolToolSettings(const json::Value &args);
+    json::Value ToolAnalytics(const json::Value &args);
+    json::Value DispatchBuiltin(const std::string &name, const json::Value &args);
+    void RecordCall(const std::string &name, const json::Value &res, uint64_t ms);
 
     json::Value ToolGhydraStatus(const json::Value &args);
     json::Value ToolGhydraDecompile(const json::Value &args);
@@ -146,6 +154,13 @@ private:
     LspClient lsp_;
     DocsIndex docs_;
     LibraryCatalog libs_;
+
+    struct ToolStat { int64_t calls = 0, success = 0, fail = 0, total_ms = 0; };
+    mutable std::mutex settings_mu_;
+    std::set<std::string> disabled_;
+    std::map<std::string, std::string> aliases_;
+    mutable std::mutex stats_mu_;
+    std::map<std::string, ToolStat> stats_;
 };
 
 } // namespace hub

@@ -620,6 +620,33 @@ int wmain(int argc, wchar_t **argv)
     registry.SetToolProfile(is_compact ? hub::ToolProfile::Compact : hub::ToolProfile::Full);
     registry.SetContextLayer(&tool_index, &artifact_store, &dag_executor);
     {
+        std::set<std::string> disabled;
+        std::map<std::string, std::string> aliases;
+        std::wstring dis_env = EnvW(L"AHK_MCP_DISABLED_TOOLS");
+        if (!dis_env.empty())
+        {
+            std::string d = enc::WideToUtf8(dis_env);
+            size_t start = 0;
+            while (start <= d.size())
+            {
+                size_t sep = d.find(',', start);
+                std::string part = enc::TrimAscii(d.substr(start, (sep == std::string::npos) ? std::string::npos : sep - start));
+                if (!part.empty()) disabled.insert(part);
+                if (sep == std::string::npos) break;
+                start = sep + 1;
+            }
+        }
+        std::wstring al_env = EnvW(L"AHK_MCP_TOOL_ALIASES");
+        if (!al_env.empty())
+        {
+            json::Value al;
+            if (json::Parse(enc::WideToUtf8(al_env), al) && al.IsObject())
+                for (auto it = al.members.begin(); it != al.members.end(); ++it)
+                    if (it->second.IsString()) aliases[it->first] = it->second.AsString();
+        }
+        registry.ConfigureToolSettings(disabled, aliases);
+    }
+    {
         std::vector<std::string> reserved;
         json::Value tl = registry.AllToolsList();
         if (const json::Value *arr = tl.find("tools"))

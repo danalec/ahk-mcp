@@ -223,17 +223,22 @@ bool ToolRegistry::IsCompactCoreTool(const std::string &name)
 json::Value ToolRegistry::ToolsList() const
 {
     json::Value all = AllToolsList();
-    if (tool_profile_ == ToolProfile::Full)
-        return all;
-
+    std::set<std::string> disabled;
+    {
+        std::lock_guard<std::mutex> lk(settings_mu_);
+        disabled = disabled_;
+    }
     json::Value filtered = json::Value::Array();
     if (const json::Value *arr = all.find("tools"))
     {
         for (const auto &t : arr->items)
         {
             const json::Value *nv = t.find("name");
-            if (nv && IsCompactCoreTool(nv->AsString()))
-                filtered.Push(t);
+            if (!nv) continue;
+            std::string nm = nv->AsString();
+            if (disabled.count(nm)) continue;
+            if (tool_profile_ == ToolProfile::Compact && !IsCompactCoreTool(nm)) continue;
+            filtered.Push(t);
         }
     }
     json::Value out = json::Value::Object();
@@ -275,6 +280,22 @@ json::Value ToolRegistry::DispatchAnyTool(const std::string &name, const json::V
 }
 
 json::Value ToolRegistry::CallTool(const std::string &name, const json::Value &args)
+{
+    std::string resolved = name;
+    {
+        std::lock_guard<std::mutex> lk(settings_mu_);
+        auto a = aliases_.find(name);
+        if (a != aliases_.end()) resolved = a->second;
+        if (disabled_.count(resolved))
+            return detail::ErrJson("tool is disabled: " + resolved);
+    }
+    ULONGLONG t0 = GetTickCount64();
+    json::Value res = DispatchBuiltin(resolved, args);
+    RecordCall(resolved, res, (uint64_t)(GetTickCount64() - t0));
+    return res;
+}
+
+json::Value ToolRegistry::DispatchBuiltin(const std::string &name, const json::Value &args)
 {
     if (name == "version") return ToolVersion(args);
     if (name == "oracle_config") return ToolOracleConfig(args);
@@ -330,6 +351,8 @@ json::Value ToolRegistry::CallTool(const std::string &name, const json::Value &a
     if (name == "library_info") return ToolLibraryInfo(args);
     if (name == "library_search") return ToolLibrarySearch(args);
     if (name == "library_import") return ToolLibraryImport(args);
+    if (name == "tool_settings") return ToolToolSettings(args);
+    if (name == "analytics") return ToolAnalytics(args);
     if (name == "ghydra_status") return ToolGhydraStatus(args);
     if (name == "ghydra_decompile") return ToolGhydraDecompile(args);
     if (name == "ghydra_xrefs") return ToolGhydraXrefs(args);

@@ -42,7 +42,7 @@ def main():
                                 "clientInfo": {"name": "docs-gate", "version": "1"}})
         tl = hub.call("tools/list")
         names = [t["name"] for t in tl["result"]["tools"]]
-        check(len(names) == 62, f"tool count == 62 (got {len(names)})")
+        check(len(names) == 64, f"tool count == 64 (got {len(names)})")
         check("doc_search" in names, "tool present: doc_search")
 
         r = hub.tool("doc_search", {"query": "MsgBox"})

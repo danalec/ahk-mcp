@@ -1,4 +1,4 @@
-// MCP tool schemas for ToolRegistry (62 built-in tools).
+// MCP tool schemas for ToolRegistry (64 built-in tools).
 
 #include "tools_internal.h"
 
@@ -585,6 +585,19 @@ json::Value ToolRegistry::AllToolsList() const
         props.Set("apply", Prop("boolean", "Actually write the copy (default false = preview only)"));
         props.Set("overwrite", Prop("boolean", "Allow replacing an existing destination file (default false)"));
         list.Push(MakeTool("library_import", "Import (copy) a library into target_dir with a provenance/attribution header. Preview by default; apply:true writes, refuses silent overwrite unless overwrite:true.", std::move(props), {"target_dir"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("action", Prop("string", "get (default) | disable | enable | alias | unalias | reset"));
+        props.Set("tool", Prop("string", "Tool name for disable/enable"));
+        props.Set("alias", Prop("string", "Alias name for alias/unalias"));
+        props.Set("target", Prop("string", "Target tool name for alias"));
+        list.Push(MakeTool("tool_settings", "Per-tool settings: disable/enable tools and manage name aliases (also via AHK_MCP_DISABLED_TOOLS / AHK_MCP_TOOL_ALIASES). Disabled tools are hidden from tools/list and rejected by tools/call.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("action", Prop("string", "summary (default) | reset"));
+        list.Push(MakeTool("analytics", "Usage analytics: per-tool call/success/fail counts and average duration. A rotating debug journal is written to logs/ahk-mcp.log.", std::move(props), {}));
     }
 
     json::Value out = json::Value::Object();

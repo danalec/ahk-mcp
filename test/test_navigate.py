@@ -48,7 +48,7 @@ def main():
                                 "clientInfo": {"name": "nav-gate", "version": "1"}})
         tl = hub.call("tools/list")
         names = [t["name"] for t in tl["result"]["tools"]]
-        check(len(names) == 62, f"tools/list count == 62 (got {len(names)})")
+        check(len(names) == 64, f"tools/list count == 64 (got {len(names)})")
         check("navigate" in names, "tool present: navigate")
 
         # --- live THQBY LSP (auto-discovered from oracles/lsp) ---

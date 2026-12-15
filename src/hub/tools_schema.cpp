@@ -1,4 +1,4 @@
-// MCP tool schemas for ToolRegistry (45 built-in tools).
+// MCP tool schemas for ToolRegistry (72 built-in tools).
 
 #include "tools_internal.h"
 
@@ -475,6 +475,178 @@ json::Value ToolRegistry::AllToolsList() const
         props.Set("dap_port", Prop("integer", "Optional loopback TCP port to start DAP co-debug server (0 = ephemeral)"));
         props.Set("open_browser", Prop("boolean", "Open the Live Inspector URL in the default browser after start (default false)"));
         list.Push(MakeTool("debug_ui", "Inspect, start, or stop the embedded Live Inspector Web UI and TCP DAP co-debug endpoint.", std::move(props), {}));
+    }
+
+    {
+        json::Value props = json::Value::Object();
+        props.Set("title_filter", Prop("string", "Only windows whose title contains this substring (case-insensitive)"));
+        props.Set("include_invisible", Prop("boolean", "Include hidden/cloaked windows (default false)"));
+        props.Set("timeout_ms", Prop("integer", "Hard timeout (default 10000, 500..60000)"));
+        list.Push(MakeTool("uia_windows", "List top-level windows (hwnd, title, process, rect, visibility state) as the entry point for read-only UI Automation inspection.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("hwnd", Prop("integer", "Target window handle (from uia_windows)"));
+        props.Set("title", Prop("string", "Alternative to hwnd: substring of the window title"));
+        props.Set("depth", Prop("integer", "Max walk depth (default 4, 1..16; raise to 10-14 for Electron/WebView2)"));
+        props.Set("max_nodes", Prop("integer", "Node budget (default 400, 1..2000)"));
+        props.Set("interactive_only", Prop("boolean", "Control view only (default true); false = raw view"));
+        props.Set("from_path", Prop("string", "Resume a truncated walk from this @path continuation"));
+        props.Set("timeout_ms", Prop("integer", "Hard timeout (default 10000)"));
+        list.Push(MakeTool("uia_tree", "Walk a window's read-only UI Automation tree; one compact line per control ending in a durable @path selector (Type[#AutomationId|$ClassName|\"Name\"][:N]). Never invokes patterns.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("query", Prop("string", "Substring matched against Name then AutomationId (case-insensitive)"));
+        props.Set("hwnd", Prop("integer", "Target window handle"));
+        props.Set("title", Prop("string", "Alternative to hwnd: window title substring"));
+        props.Set("control_type", Prop("string", "Restrict to a control type name (Button, Edit, ...)"));
+        props.Set("depth", Prop("integer", "Max search depth (default 8, 1..16)"));
+        props.Set("limit", Prop("integer", "Max ranked matches (default 10, 1..50)"));
+        props.Set("timeout_ms", Prop("integer", "Hard timeout (default 10000)"));
+        list.Push(MakeTool("uia_find", "Find controls by name/AutomationId substring; ranked matches each with a durable @path. Read-only.", std::move(props), {"query"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("hwnd", Prop("integer", "Target window handle"));
+        props.Set("title", Prop("string", "Alternative to hwnd: window title substring"));
+        props.Set("path", Prop("string", "Durable @path of the control (omit for the window root)"));
+        props.Set("timeout_ms", Prop("integer", "Hard timeout (default 10000)"));
+        list.Push(MakeTool("uia_element", "Full read-only dump of one control: properties, bounding rect, pattern availability with live state, and a suggested (unvalidated) AHK v2 snippet.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("x", Prop("integer", "Screen x (with y); omit to use the current cursor position"));
+        props.Set("y", Prop("integer", "Screen y (with x)"));
+        props.Set("timeout_ms", Prop("integer", "Hard timeout (default 10000)"));
+        list.Push(MakeTool("uia_under_cursor", "Dump the read-only UIA element under the cursor (or at given x,y).", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("hwnd", Prop("integer", "Target window handle"));
+        props.Set("title", Prop("string", "Alternative to hwnd: window title substring"));
+        props.Set("path", Prop("string", "Durable @path of the control to outline (omit for the window root)"));
+        props.Set("rect", Prop("object", "Explicit rectangle {x,y,w,h} to outline instead of resolving an element"));
+        props.Set("duration_ms", Prop("integer", "Overlay lifetime (default 2000, 200..10000)"));
+        props.Set("timeout_ms", Prop("integer", "Hard timeout (default 10000)"));
+        list.Push(MakeTool("uia_highlight", "Draw a click-through, auto-expiring border around a control to confirm the selector. Creates only our own overlay; cannot take focus or swallow input.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("action", Prop("string", "symbols (default) | definition | references | hover | workspace_symbols | rename"));
+        props.Set("file", Prop("string", "Target .ahk file (required except for workspace_symbols)"));
+        props.Set("line", Prop("integer", "1-based line for definition/references/hover/rename"));
+        props.Set("character", Prop("integer", "1-based column for definition/references/hover/rename"));
+        props.Set("symbol", Prop("string", "Symbol name (fallback when no position; used by approximate engine)"));
+        props.Set("query", Prop("string", "Query for workspace_symbols"));
+        props.Set("new_name", Prop("string", "New identifier for rename (returns a preview; no files written)"));
+        props.Set("server_path", Prop("string", "Override path to THQBY server/dist/server.js (else auto-discovered)"));
+        props.Set("node_path", Prop("string", "Override path to node.exe"));
+        props.Set("timeout_ms", Prop("integer", "Per-request timeout (default 15000)"));
+        props.Set("engine", Prop("string", "auto (default) | lsp (require server) | text (force approximate fallback)"));
+        props.Set("debug_raw", Prop("boolean", "Include the raw LSP result (diagnostics)"));
+        props.Set("apply", Prop("boolean", "For rename: write the WorkspaceEdit to allowlisted files (default false = preview only)"));
+        list.Push(MakeTool("navigate", "Source navigation via a clean-room LSP client (THQBY v2 server spawned as an external process): symbols, definition, references, hover, workspace symbols, rename preview. Falls back to approximate text search (marked approximate) when no server is available.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("query", Prop("string", "Search terms (BM25 over name/signature/description)"));
+        props.Set("kind", Prop("string", "Filter by kind: Function | Variable | Class | Method"));
+        props.Set("limit", Prop("integer", "Max ranked matches (default 10, 1..100)"));
+        props.Set("corpus", Prop("string", "Corpus JSON path (else AHK_MCP_DOCS_FILE or oracles/docs/ahk_docs.json)"));
+        list.Push(MakeTool("doc_search", "Search a runtime-loaded AutoHotkey documentation corpus (BM25). The corpus is fetched at runtime into gitignored oracles/docs/ (never bundled); returns a fetch hint when absent.", std::move(props), {"query"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("query", Prop("string", "Filter libraries by name/description/category substring"));
+        props.Set("category", Prop("string", "Filter by category (parent directory name)"));
+        props.Set("dirs", Prop("array", "Library directories to scan (else AHK_MCP_LIB_DIRS or default Lib dirs)"));
+        list.Push(MakeTool("library_list", "List AutoHotkey libraries (.ahk) in configured directories with symbol counts, classes and #Include dependencies.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("name", Prop("string", "Library name (filename without extension)"));
+        props.Set("path", Prop("string", "Library file path (alternative to name)"));
+        props.Set("dirs", Prop("array", "Library directories to scan"));
+        list.Push(MakeTool("library_info", "Detailed metadata for one library: functions, classes, methods, hotkeys, labels and #Include dependencies (heuristic parse).", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("query", Prop("string", "Symbol name substring to search across libraries"));
+        props.Set("limit", Prop("integer", "Max ranked matches (default 20, 1..100)"));
+        props.Set("dirs", Prop("array", "Library directories to scan"));
+        list.Push(MakeTool("library_search", "Fuzzy symbol search across all scanned libraries (exact match ranked above substring).", std::move(props), {"query"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("name", Prop("string", "Library name to import"));
+        props.Set("path", Prop("string", "Library file path (alternative to name)"));
+        props.Set("target_dir", Prop("string", "Destination directory for the copied library"));
+        props.Set("dirs", Prop("array", "Library directories to scan for the source"));
+        props.Set("apply", Prop("boolean", "Actually write the copy (default false = preview only)"));
+        props.Set("overwrite", Prop("boolean", "Allow replacing an existing destination file (default false)"));
+        list.Push(MakeTool("library_import", "Import (copy) a library into target_dir with a provenance/attribution header. Preview by default; apply:true writes, refuses silent overwrite unless overwrite:true.", std::move(props), {"target_dir"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("action", Prop("string", "get (default) | disable | enable | alias | unalias | reset"));
+        props.Set("tool", Prop("string", "Tool name for disable/enable"));
+        props.Set("alias", Prop("string", "Alias name for alias/unalias"));
+        props.Set("target", Prop("string", "Target tool name for alias"));
+        list.Push(MakeTool("tool_settings", "Per-tool settings: disable/enable tools and manage name aliases (also via AHK_MCP_DISABLED_TOOLS / AHK_MCP_TOOL_ALIASES). Disabled tools are hidden from tools/list and rejected by tools/call.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("action", Prop("string", "summary (default) | reset"));
+        list.Push(MakeTool("analytics", "Usage analytics: per-tool call/success/fail counts and average duration. A rotating debug journal is written to logs/ahk-mcp.log.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("file", Prop("string", "File path (must be inside an allowed root)"));
+        list.Push(MakeTool("file_view", "Read a file's contents (allowlisted roots; symlink-resolved).", std::move(props), {"file"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("dir", Prop("string", "Directory to list (default .)"));
+        props.Set("pattern", Prop("string", "Glob pattern (default *)"));
+        list.Push(MakeTool("file_list", "List files in an allowlisted directory.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("file", Prop("string", "File path to create (allowlisted)"));
+        props.Set("content", Prop("string", "File contents"));
+        props.Set("overwrite", Prop("boolean", "Allow replacing an existing file (default false)"));
+        list.Push(MakeTool("file_create", "Create a file within allowed roots; refuses silent overwrite unless overwrite:true.", std::move(props), {"file"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("file", Prop("string", "File path to edit (allowlisted)"));
+        props.Set("old_string", Prop("string", "Exact text to replace"));
+        props.Set("new_string", Prop("string", "Replacement text"));
+        props.Set("replace_all", Prop("boolean", "Replace all occurrences (required when old_string is ambiguous)"));
+        list.Push(MakeTool("file_edit", "Exact string replacement in an allowlisted file; rejects ambiguous matches unless replace_all:true.", std::move(props), {"file", "old_string"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("action", Prop("string", "get (default) | set"));
+        props.Set("file", Prop("string", "Active file path for set (allowlisted)"));
+        list.Push(MakeTool("active_file", "Get or set the active editor file other tools can default to.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("file", Prop("string", "File to open in VS Code (allowlisted)"));
+        list.Push(MakeTool("vscode_open", "Open a file in VS Code (code on PATH).", std::move(props), {"file"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("file", Prop("string", "File to diagnose"));
+        list.Push(MakeTool("vscode_problems", "Return validation diagnostics for a file (via the check engines).", std::move(props), {"file"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("action", Prop("string", "start | stop | status (default)"));
+        props.Set("file", Prop("string", "File to watch (allowlisted; required for start/stop)"));
+        list.Push(MakeTool("watch_validate", "Watch a file and re-run validation on change (mtime polling). start/stop/status; status returns the latest check result per watched file.", std::move(props), {}));
     }
 
     json::Value out = json::Value::Object();

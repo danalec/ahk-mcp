@@ -1,6 +1,7 @@
 // MCP tool schemas and dispatchers for ahk-mcp.exe.
 
 #include "tools_internal.h"
+#include "protocol_ext.h"
 
 namespace hub {
 
@@ -31,6 +32,14 @@ json::Value MakeTool(const char *name, const char *desc, json::Value props,
     t.Set("name", json::Value::String(name));
     t.Set("description", json::Value::String(desc));
     t.Set("inputSchema", std::move(schema));
+    t.Set("title", json::Value::String(ToolTitle(name)));
+    t.Set("annotations", ToolAnnotations(name));
+    json::Value os = ToolOutputSchema(name);
+    if (!os.IsNull())
+        t.Set("outputSchema", std::move(os));
+    json::Value exec = json::Value::Object();
+    exec.Set("taskSupport", json::Value::String(ToolTaskSupport(name)));
+    t.Set("execution", std::move(exec));
     return t;
 }
 
@@ -196,6 +205,13 @@ ToolRegistry::ToolRegistry(OracleRouter &router, SessionManager &sessions,
                            GhydraClient *ghydra, RustAhkClient *rust_ahk, UpstreamManager *upstreams)
     : router_(router), sessions_(sessions), ghydra_(ghydra), rust_ahk_(rust_ahk), upstreams_(upstreams)
 {
+    // Scope-aware library symbols via the sibling Rust ahk `symbols` tool when
+    // configured; otherwise the catalog falls back to its heuristic parse.
+    libs_.SetSymbolProvider([this](const std::string &source) -> json::Value {
+        if (rust_ahk_ && rust_ahk_->IsConfigured())
+            return rust_ahk_->Symbols(source, "");
+        return json::Value::Null();
+    });
 }
 
 bool ToolRegistry::IsCompactCoreTool(const std::string &name)
@@ -214,17 +230,22 @@ bool ToolRegistry::IsCompactCoreTool(const std::string &name)
 json::Value ToolRegistry::ToolsList() const
 {
     json::Value all = AllToolsList();
-    if (tool_profile_ == ToolProfile::Full)
-        return all;
-
+    std::set<std::string> disabled;
+    {
+        std::lock_guard<std::mutex> lk(settings_mu_);
+        disabled = disabled_;
+    }
     json::Value filtered = json::Value::Array();
     if (const json::Value *arr = all.find("tools"))
     {
         for (const auto &t : arr->items)
         {
             const json::Value *nv = t.find("name");
-            if (nv && IsCompactCoreTool(nv->AsString()))
-                filtered.Push(t);
+            if (!nv) continue;
+            std::string nm = nv->AsString();
+            if (disabled.count(nm)) continue;
+            if (tool_profile_ == ToolProfile::Compact && !IsCompactCoreTool(nm)) continue;
+            filtered.Push(t);
         }
     }
     json::Value out = json::Value::Object();
@@ -266,6 +287,22 @@ json::Value ToolRegistry::DispatchAnyTool(const std::string &name, const json::V
 }
 
 json::Value ToolRegistry::CallTool(const std::string &name, const json::Value &args)
+{
+    std::string resolved = name;
+    {
+        std::lock_guard<std::mutex> lk(settings_mu_);
+        auto a = aliases_.find(name);
+        if (a != aliases_.end()) resolved = a->second;
+        if (disabled_.count(resolved))
+            return detail::ErrJson("tool is disabled: " + resolved);
+    }
+    ULONGLONG t0 = GetTickCount64();
+    json::Value res = DispatchBuiltin(resolved, args);
+    RecordCall(resolved, res, (uint64_t)(GetTickCount64() - t0));
+    return res;
+}
+
+json::Value ToolRegistry::DispatchBuiltin(const std::string &name, const json::Value &args)
 {
     if (name == "version") return ToolVersion(args);
     if (name == "oracle_config") return ToolOracleConfig(args);
@@ -309,6 +346,28 @@ json::Value ToolRegistry::CallTool(const std::string &name, const json::Value &a
     if (name == "modules_list") return ToolModulesList(args);
     if (name == "rust_ahk_surface") return ToolRustAhkSurface(args);
     if (name == "probe_matrix") return ToolProbeMatrix(args);
+    if (name == "uia_windows") return ToolUiaWindows(args);
+    if (name == "uia_tree") return ToolUiaTree(args);
+    if (name == "uia_find") return ToolUiaFind(args);
+    if (name == "uia_element") return ToolUiaElement(args);
+    if (name == "uia_under_cursor") return ToolUiaUnderCursor(args);
+    if (name == "uia_highlight") return ToolUiaHighlight(args);
+    if (name == "navigate") return ToolNavigate(args);
+    if (name == "doc_search") return ToolDocSearch(args);
+    if (name == "library_list") return ToolLibraryList(args);
+    if (name == "library_info") return ToolLibraryInfo(args);
+    if (name == "library_search") return ToolLibrarySearch(args);
+    if (name == "library_import") return ToolLibraryImport(args);
+    if (name == "tool_settings") return ToolToolSettings(args);
+    if (name == "analytics") return ToolAnalytics(args);
+    if (name == "file_view") return ToolFileView(args);
+    if (name == "file_list") return ToolFileList(args);
+    if (name == "file_create") return ToolFileCreate(args);
+    if (name == "file_edit") return ToolFileEdit(args);
+    if (name == "active_file") return ToolActiveFile(args);
+    if (name == "vscode_open") return ToolVscodeOpen(args);
+    if (name == "vscode_problems") return ToolVscodeProblems(args);
+    if (name == "watch_validate") return ToolWatchValidate(args);
     if (name == "ghydra_status") return ToolGhydraStatus(args);
     if (name == "ghydra_decompile") return ToolGhydraDecompile(args);
     if (name == "ghydra_xrefs") return ToolGhydraXrefs(args);

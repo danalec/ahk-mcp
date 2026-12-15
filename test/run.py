@@ -29,7 +29,19 @@ SUITES = [
     ("Gate 18: Time-Travel Timeline, Process Picker & HTML/Speedscope Export", "test_timeline_export.py"),
     ("Gate 19: Native Debug Adapter Protocol (DAP stdio & TCP Co-Debug)", "test_dap.py"),
     ("Gate 20: Embedded Live Inspector Web UI, SSE & Co-Debug", "test_web_ui.py"),
-    ("Gate 22: Keysharp Injection Module (oracle, --validate, DBGp launch, CLR bridge, attach)", "test_keysharp.py"),
+    ("Gate 21: Read-Only UIA Inspector (uia_* tools)", "test_uia.py"),
+    ("Gate 22: Clean-Room Source Navigation (navigate / THQBY LSP)", "test_navigate.py"),
+    ("Gate 23: MCP Protocol Extensions (resources/prompts/completion/elicitation)", "test_protocol_ext.py"),
+    ("Gate 24: Async Tasks (tools/call task augmentation)", "test_tasks.py"),
+    ("Gate 25: Documentation Search (doc_search + ahk://docs resources)", "test_docs.py"),
+    ("Gate 26: Library Catalog (library_list/info/search/import)", "test_library.py"),
+    ("Gate 27: Tool Settings, Analytics, Journal & MCP Apps", "test_ops.py"),
+    ("Gate 28: File Tools, Path Policy, Active-File & VS Code", "test_files.py"),
+    ("Gate 29: Watch Validation & Rename Apply", "test_watch.py"),
+    ("Gate 30: Assertion-Based MCP Evals", "test_evals.py"),
+    ("Gate 31: Streamable HTTP MCP Transport + stdio non-regression", "test_http_mcp.py"),
+    ("Gate 32: Scope-Aware Library Symbols (Rust ahk bridge)", "test_library_scope.py"),
+    ("Gate 33: Keysharp Injection Module (oracle, --validate, DBGp launch, CLR bridge, attach)", "test_keysharp.py"),
 ]
 
 

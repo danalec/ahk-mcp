@@ -11,6 +11,8 @@
 #include "dag.h"
 #include "dap_server.h"
 #include "ghydra_client.h"
+#include "http_mcp.h"
+#include "protocol_ext.h"
 #include "router.h"
 #include "rust_ahk_client.h"
 #include "session.h"
@@ -25,8 +27,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <map>
 #include <mutex>
+#include <set>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -253,6 +258,8 @@ int wmain(int argc, wchar_t **argv)
     std::string dap_tcp_spec = "127.0.0.1:4711";
     bool has_web_ui = false;
     std::string web_ui_spec = "127.0.0.1:7331";
+    bool has_http_mcp = false;
+    std::string http_mcp_spec = "127.0.0.1:7740";
     bool co_debug = false;
     bool standalone_ui = false;
     bool open_browser = false;
@@ -293,6 +300,13 @@ int wmain(int argc, wchar_t **argv)
             has_web_ui = true;
             if (i + 1 < argc && argv[i + 1][0] != L'-')
                 web_ui_spec = enc::WideToUtf8(argv[++i]);
+            continue;
+        }
+        if (a == L"--http-mcp")
+        {
+            has_http_mcp = true;
+            if (i + 1 < argc && argv[i + 1][0] != L'-')
+                http_mcp_spec = enc::WideToUtf8(argv[++i]);
             continue;
         }
         if (i + 1 >= argc)
@@ -480,9 +494,9 @@ int wmain(int argc, wchar_t **argv)
         }
         else if ((a == L"--profiles-dir" || a == L"--config" || a == L"--hash" || a == L"--upstream" ||
                   a == L"--tool-profile" || a == L"--max-inline-bytes" || a == L"--max-artifact-bytes" ||
-                  a == L"--artifacts-dir" || a == L"--dap-tcp" || a == L"--ui") && i + 1 < argc)
+                  a == L"--artifacts-dir" || a == L"--dap-tcp" || a == L"--ui" || a == L"--http-mcp") && i + 1 < argc)
         {
-            if ((a != L"--dap-tcp" && a != L"--ui") || argv[i + 1][0] != L'-')
+            if ((a != L"--dap-tcp" && a != L"--ui" && a != L"--http-mcp") || argv[i + 1][0] != L'-')
                 ++i;
         }
         else if (a == L"--ghydra-url" && i + 1 < argc)
@@ -615,6 +629,51 @@ int wmain(int argc, wchar_t **argv)
     registry.SetSecurityPolicy(sec_policy);
     registry.SetToolProfile(is_compact ? hub::ToolProfile::Compact : hub::ToolProfile::Full);
     registry.SetContextLayer(&tool_index, &artifact_store, &dag_executor);
+    {
+        std::set<std::string> disabled;
+        std::map<std::string, std::string> aliases;
+        std::wstring dis_env = EnvW(L"AHK_MCP_DISABLED_TOOLS");
+        if (!dis_env.empty())
+        {
+            std::string d = enc::WideToUtf8(dis_env);
+            size_t start = 0;
+            while (start <= d.size())
+            {
+                size_t sep = d.find(',', start);
+                std::string part = enc::TrimAscii(d.substr(start, (sep == std::string::npos) ? std::string::npos : sep - start));
+                if (!part.empty()) disabled.insert(part);
+                if (sep == std::string::npos) break;
+                start = sep + 1;
+            }
+        }
+        std::wstring al_env = EnvW(L"AHK_MCP_TOOL_ALIASES");
+        if (!al_env.empty())
+        {
+            json::Value al;
+            if (json::Parse(enc::WideToUtf8(al_env), al) && al.IsObject())
+                for (auto it = al.members.begin(); it != al.members.end(); ++it)
+                    if (it->second.IsString()) aliases[it->first] = it->second.AsString();
+        }
+        registry.ConfigureToolSettings(disabled, aliases);
+    }
+    {
+        std::vector<std::string> roots;
+        std::wstring ad = EnvW(L"AHK_MCP_ALLOWED_DIRS");
+        if (!ad.empty())
+        {
+            std::string s = enc::WideToUtf8(ad);
+            size_t start = 0;
+            while (start <= s.size())
+            {
+                size_t sep = s.find(';', start);
+                std::string part = enc::TrimAscii(s.substr(start, (sep == std::string::npos) ? std::string::npos : sep - start));
+                if (!part.empty()) roots.push_back(part);
+                if (sep == std::string::npos) break;
+                start = sep + 1;
+            }
+        }
+        registry.ConfigurePathPolicy(roots);
+    }
     {
         std::vector<std::string> reserved;
         json::Value tl = registry.AllToolsList();
@@ -759,6 +818,127 @@ int wmain(int argc, wchar_t **argv)
     upstreams.StartAllAsync();
 
     BufferedStdinReader stdin_reader(sec_policy.max_frame_bytes);
+
+    // ---- P2 protocol extensions (resources/prompts/completion/elicitation/tasks) ----
+    std::string negotiated_protocol = "2025-03-26";
+    bool client_elicitation = false;
+    bool client_tasks = false;
+    (void)client_tasks;
+
+    hub::TaskManager task_manager;
+    task_manager.SetNotifier([&client_ready](const json::Value &task) {
+        if (client_ready.load())
+            WriteLineStdout("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tasks/status\",\"params\":" +
+                            json::Dump(task) + "}");
+    });
+
+    std::mutex sub_mu;
+    std::set<std::string> resource_subs;
+    std::map<std::string, size_t> sub_hash;
+    std::atomic<bool> poller_stop{false};
+    std::thread resource_poller([&]() {
+        while (!poller_stop.load())
+        {
+            for (int i = 0; i < 20 && !poller_stop.load(); ++i)
+                Sleep(100);
+            if (poller_stop.load() || !client_ready.load())
+                continue;
+            std::vector<std::string> uris;
+            {
+                std::lock_guard<std::mutex> lk(sub_mu);
+                uris.assign(resource_subs.begin(), resource_subs.end());
+            }
+            for (const auto &uri : uris)
+            {
+                json::Value r = hub::ResourceRead(uri, registry);
+                size_t h = std::hash<std::string>{}(json::Dump(r));
+                bool changed = false;
+                {
+                    std::lock_guard<std::mutex> lk(sub_mu);
+                    auto it = sub_hash.find(uri);
+                    if (it == sub_hash.end() || it->second != h)
+                    {
+                        sub_hash[uri] = h;
+                        changed = (it != sub_hash.end());
+                    }
+                }
+                if (changed)
+                    WriteLineStdout("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{\"uri\":\"" +
+                                    uri + "\"}}");
+            }
+        }
+    });
+
+    int elicit_counter = 0;
+    auto Elicit = [&](const std::string &message, const json::Value &schema) -> json::Value {
+        if (!client_elicitation)
+            return json::Value::Null();
+        std::string sid = "srv-elicit-" + std::to_string(++elicit_counter);
+        json::Value params = json::Value::Object();
+        params.Set("message", json::Value::String(message));
+        params.Set("requestedSchema", schema);
+        json::Value req = json::Value::Object();
+        req.Set("jsonrpc", json::Value::String("2.0"));
+        req.Set("id", json::Value::String(sid));
+        req.Set("method", json::Value::String("elicitation/create"));
+        req.Set("params", std::move(params));
+        WriteLineStdout(json::Dump(req));
+        ULONGLONG start = GetTickCount64();
+        for (;;)
+        {
+            if (GetTickCount64() - start > 60000)
+                return json::Value::Null();
+            std::string line;
+            bool over = false;
+            if (!stdin_reader.ReadLine(line, over))
+                return json::Value::Null();
+            if (line.empty())
+                continue;
+            json::Value msg;
+            if (!json::Parse(line, msg) || !msg.IsObject())
+                continue;
+            const json::Value *idv = msg.find("id");
+            const json::Value *mv = msg.find("method");
+            if (idv && idv->IsString() && idv->AsString() == sid && !mv)
+            {
+                const json::Value *res = msg.find("result");
+                return res ? *res : json::Value::Null();
+            }
+            if (mv && mv->AsString() == "ping" && idv)
+            {
+                WriteLineStdout("{\"jsonrpc\":\"2.0\",\"id\":" + json::Dump(*idv) + ",\"result\":{}}");
+                continue;
+            }
+            // Ignore notifications and unrelated traffic during the round trip.
+        }
+    };
+
+    // Streamable HTTP MCP transport (opt-in: --http-mcp [host:port] / AHK_MCP_HTTP_MCP).
+    std::wstring http_env = EnvW(L"AHK_MCP_HTTP_MCP");
+    if (!http_env.empty()) { has_http_mcp = true; http_mcp_spec = enc::WideToUtf8(http_env); }
+    hub::HttpMcpServer http_mcp(registry, artifact_store, task_manager, upstreams);
+    if (has_http_mcp)
+    {
+        std::string host = "127.0.0.1";
+        uint16_t port = 7740;
+        if (ParseHostPortArg(http_mcp_spec, host, port))
+        {
+            std::string herr;
+            if (http_mcp.Start(host, port, herr))
+            {
+                std::string banner = "[ahk-mcp] HTTP MCP: " + http_mcp.Url() + " token=" + http_mcp.Token() + "\n";
+                HANDLE he = GetStdHandle(STD_ERROR_HANDLE);
+                if (he && he != INVALID_HANDLE_VALUE)
+                {
+                    DWORD wr = 0;
+                    WriteFile(he, banner.data(), (DWORD)banner.size(), &wr, nullptr);
+                }
+            }
+            else router.AddWarning("http-mcp: " + herr);
+        }
+        else router.AddWarning("invalid --http-mcp host:port: " + http_mcp_spec);
+    }
+
     for (;;)
     {
         std::string line;
@@ -801,18 +981,54 @@ int wmain(int argc, wchar_t **argv)
         std::string result_json;
         if (method == "initialize")
         {
+            const json::Value *params = req.find("params");
+            std::string requested;
+            if (params && params->IsObject())
+            {
+                const json::Value *pv = params->find("protocolVersion");
+                if (pv && pv->IsString()) requested = pv->AsString();
+                const json::Value *ccaps = params->find("capabilities");
+                if (ccaps && ccaps->IsObject())
+                {
+                    client_elicitation = ccaps->find("elicitation") != nullptr;
+                    client_tasks = ccaps->find("tasks") != nullptr;
+                }
+            }
+            if (requested == "2025-03-26" || requested == "2025-06-18" || requested == "2025-11-25")
+                negotiated_protocol = requested;
+            else
+                negotiated_protocol = "2025-11-25";
+
             json::Value init = json::Value::Object();
-            init.Set("protocolVersion", json::Value::String("2025-03-26"));
+            init.Set("protocolVersion", json::Value::String(negotiated_protocol));
             json::Value caps = json::Value::Object();
             json::Value tcaps = json::Value::Object();
             tcaps.Set("listChanged", json::Value::Bool(true));
             caps.Set("tools", std::move(tcaps));
+            json::Value rcaps = json::Value::Object();
+            rcaps.Set("subscribe", json::Value::Bool(true));
+            rcaps.Set("listChanged", json::Value::Bool(true));
+            caps.Set("resources", std::move(rcaps));
+            json::Value pcaps = json::Value::Object();
+            pcaps.Set("listChanged", json::Value::Bool(true));
+            caps.Set("prompts", std::move(pcaps));
+            caps.Set("completions", json::Value::Object());
+            json::Value tasks = json::Value::Object();
+            tasks.Set("list", json::Value::Object());
+            tasks.Set("cancel", json::Value::Object());
+            json::Value treq = json::Value::Object();
+            json::Value ttools = json::Value::Object();
+            ttools.Set("call", json::Value::Object());
+            treq.Set("tools", std::move(ttools));
+            tasks.Set("requests", std::move(treq));
+            caps.Set("tasks", std::move(tasks));
             init.Set("capabilities", std::move(caps));
             json::Value si = json::Value::Object();
             si.Set("name", json::Value::String("ahk-mcp"));
             si.Set("version", json::Value::String("2.0.2"));
             init.Set("serverInfo", std::move(si));
             result_json = json::Dump(init);
+            client_ready = true;
         }
         else if (method == "ping")
         {
@@ -884,10 +1100,100 @@ int wmain(int argc, wchar_t **argv)
                 continue;
             }
 
+            // Task-augmented tools/call (2025-11-25): return a CreateTaskResult.
+            const json::Value *taskv = params ? params->find("task") : nullptr;
+            if (taskv && taskv->IsObject() && hub::ToolTaskSupport(tool_name) != "forbidden")
+            {
+                int64_t ttl = 0;
+                const json::Value *tt = taskv->find("ttl");
+                if (tt && tt->IsNumber()) ttl = tt->AsInt64(0);
+                std::string tn = tool_name;
+                json::Value ta = tool_args;
+                auto exec = [&registry, tn, ta]() -> json::Value {
+                    json::Value tr = registry.CallTool(tn, ta);
+                    json::Value ci = json::Value::Object();
+                    ci.Set("type", json::Value::String("text"));
+                    ci.Set("text", json::Value::String(json::Dump(tr)));
+                    json::Value content = json::Value::Array();
+                    content.Push(std::move(ci));
+                    json::Value w = json::Value::Object();
+                    w.Set("content", std::move(content));
+                    if (tr.find("isError") && tr.find("isError")->AsBool(false))
+                        w.Set("isError", json::Value::Bool(true));
+                    if (hub::ToolHasOutputSchema(tn) && tr.IsObject())
+                        w.Set("structuredContent", tr);
+                    return w;
+                };
+                json::Value created = task_manager.Create(tn, ttl, exec);
+                if (const json::Value *e = created.find("error"))
+                    WriteLineStdout("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"error\":" + json::Dump(*e) + "}");
+                else
+                    WriteLineStdout("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":" + json::Dump(created) + "}");
+                continue;
+            }
+            if (taskv && taskv->IsObject() && hub::ToolTaskSupport(tool_name) == "forbidden")
+            {
+                WriteLineStdout("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id +
+                                ",\"error\":{\"code\":-32601,\"message\":\"tool does not support task augmentation: " +
+                                tool_name + "\"}}");
+                continue;
+            }
+
+            // Elicitation gate for destructive operations (capability-gated;
+            // clients without the elicitation capability are unaffected).
+            bool destructive = (tool_name == "var_set") ||
+                               (tool_name == "file_create") || (tool_name == "file_edit");
+            if (tool_name == "key_history" && tool_args.find("action"))
+            {
+                std::string act = tool_args.find("action")->AsString();
+                destructive = (act == "inject" || act == "toggle_hooks" || act == "reclaim_hooks");
+            }
+            if (destructive && client_elicitation && !sec_policy.lock_config)
+            {
+                json::Value schema = json::Value::Object();
+                schema.Set("type", json::Value::String("object"));
+                json::Value props = json::Value::Object();
+                json::Value confirm = json::Value::Object();
+                confirm.Set("type", json::Value::String("boolean"));
+                confirm.Set("description", json::Value::String("Confirm this destructive operation"));
+                props.Set("confirm", std::move(confirm));
+                schema.Set("properties", std::move(props));
+                json::Value reqarr = json::Value::Array();
+                reqarr.Push(json::Value::String("confirm"));
+                schema.Set("required", std::move(reqarr));
+                json::Value er = Elicit("Confirm destructive operation: " + tool_name, schema);
+                bool accepted = false;
+                if (er.IsObject())
+                {
+                    const json::Value *act = er.find("action");
+                    const json::Value *cont = er.find("content");
+                    if (act && act->AsString() == "accept" && cont &&
+                        cont->find("confirm") && cont->find("confirm")->AsBool(false))
+                        accepted = true;
+                }
+                if (!accepted)
+                {
+                    json::Value err = json::Value::Object();
+                    err.Set("ok", json::Value::Bool(false));
+                    err.Set("error", json::Value::String("operation declined via elicitation"));
+                    json::Value ci = json::Value::Object();
+                    ci.Set("type", json::Value::String("text"));
+                    ci.Set("text", json::Value::String(json::Dump(err)));
+                    json::Value content = json::Value::Array();
+                    content.Push(std::move(ci));
+                    json::Value wrapper = json::Value::Object();
+                    wrapper.Set("content", std::move(content));
+                    wrapper.Set("isError", json::Value::Bool(true));
+                    WriteLineStdout("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":" + json::Dump(wrapper) + "}");
+                    continue;
+                }
+            }
+
             json::Value tool_res = registry.CallTool(tool_name, tool_args);
             std::string res_dump = json::Dump(tool_res);
             json::Value spill_env;
-            if (artifact_store.MaybeSpill(tool_name, tool_res, res_dump, force_inline, spill_env))
+            bool spilled = artifact_store.MaybeSpill(tool_name, tool_res, res_dump, force_inline, spill_env);
+            if (spilled)
             {
                 tool_res = std::move(spill_env);
                 res_dump = json::Dump(tool_res);
@@ -902,7 +1208,116 @@ int wmain(int argc, wchar_t **argv)
             wrapper.Set("content", std::move(content));
             if (tool_res.find("isError") && tool_res.find("isError")->AsBool(false))
                 wrapper.Set("isError", json::Value::Bool(true));
+            if (!spilled && hub::ToolHasOutputSchema(tool_name) && tool_res.IsObject())
+                wrapper.Set("structuredContent", tool_res);
             result_json = json::Dump(wrapper);
+        }
+        else if (method == "prompts/list")
+        {
+            result_json = json::Dump(hub::PromptsList());
+        }
+        else if (method == "prompts/get")
+        {
+            const json::Value *params = req.find("params");
+            std::string name;
+            json::Value args = json::Value::Object();
+            if (params && params->IsObject())
+            {
+                const json::Value *n = params->find("name");
+                if (n && n->IsString()) name = n->AsString();
+                const json::Value *a = params->find("arguments");
+                if (a && a->IsObject()) args = *a;
+            }
+            json::Value r = hub::PromptGet(name, args);
+            if (const json::Value *e = r.find("error"))
+            {
+                WriteLineStdout("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"error\":" + json::Dump(*e) + "}");
+                continue;
+            }
+            result_json = json::Dump(r);
+        }
+        else if (method == "completion/complete")
+        {
+            const json::Value *params = req.find("params");
+            json::Value ref = json::Value::Object();
+            json::Value arg = json::Value::Object();
+            if (params && params->IsObject())
+            {
+                const json::Value *r = params->find("ref");
+                if (r && r->IsObject()) ref = *r;
+                const json::Value *a = params->find("argument");
+                if (a && a->IsObject()) arg = *a;
+            }
+            result_json = json::Dump(hub::Complete(ref, arg, registry));
+        }
+        else if (method == "resources/list")
+        {
+            result_json = json::Dump(hub::ResourcesList(registry));
+        }
+        else if (method == "resources/templates/list")
+        {
+            result_json = json::Dump(hub::ResourceTemplates());
+        }
+        else if (method == "resources/read")
+        {
+            const json::Value *params = req.find("params");
+            std::string uri;
+            if (params && params->IsObject())
+            {
+                const json::Value *u = params->find("uri");
+                if (u && u->IsString()) uri = u->AsString();
+            }
+            json::Value r = hub::ResourceRead(uri, registry);
+            if (const json::Value *e = r.find("error"))
+            {
+                WriteLineStdout("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"error\":" + json::Dump(*e) + "}");
+                continue;
+            }
+            result_json = json::Dump(r);
+        }
+        else if (method == "resources/subscribe" || method == "resources/unsubscribe")
+        {
+            const json::Value *params = req.find("params");
+            std::string uri;
+            if (params && params->IsObject())
+            {
+                const json::Value *u = params->find("uri");
+                if (u && u->IsString()) uri = u->AsString();
+            }
+            std::lock_guard<std::mutex> lk(sub_mu);
+            if (method == "resources/subscribe") resource_subs.insert(uri);
+            else { resource_subs.erase(uri); sub_hash.erase(uri); }
+            result_json = "{}";
+        }
+        else if (method == "tasks/get" || method == "tasks/cancel" || method == "tasks/result")
+        {
+            const json::Value *params = req.find("params");
+            std::string id;
+            if (params && params->IsObject())
+            {
+                const json::Value *t = params->find("taskId");
+                if (t && t->IsString()) id = t->AsString();
+            }
+            json::Value r = method == "tasks/get" ? task_manager.Get(id)
+                          : method == "tasks/cancel" ? task_manager.Cancel(id)
+                                                     : task_manager.Result(id);
+            if (const json::Value *e = r.find("error"))
+            {
+                WriteLineStdout("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"error\":" + json::Dump(*e) + "}");
+                continue;
+            }
+            result_json = json::Dump(r);
+        }
+        else if (method == "tasks/list")
+        {
+            const json::Value *params = req.find("params");
+            std::string cursor;
+            if (params && params->IsObject())
+            {
+                const json::Value *c = params->find("cursor");
+                if (c && c->IsString()) cursor = c->AsString();
+            }
+            result_json = json::Dump(task_manager.List(cursor));
         }
         else
         {
@@ -915,6 +1330,11 @@ int wmain(int argc, wchar_t **argv)
     }
 
     hub::WebUiServer::RemoveLiveHubDiscoveryFile();
+    poller_stop = true;
+    if (resource_poller.joinable())
+        resource_poller.join();
+    task_manager.Stop();
+    http_mcp.Stop();
     web_ui.Stop();
     dap_server.StopTcpServer();
     upstreams.StopAll();

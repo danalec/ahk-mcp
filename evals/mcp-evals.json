@@ -1,0 +1,67 @@
+{
+  "name": "ahk-mcp MCP Evals",
+  "version": "1.0",
+  "description": "Assertion-based functional evals across ahk-mcp tools (parity with TrueCrime's eval harness).",
+  "tests": [
+    {
+      "id": "version-oracles",
+      "tool": "version",
+      "input": {},
+      "assertions": [{"type": "contains", "value": "oracles"}]
+    },
+    {
+      "id": "check-valid-v2",
+      "tool": "check",
+      "input": {"source": "#Requires AutoHotkey v2.0\nMsgBox(\"hi\")\n"},
+      "assertions": [{"type": "path_equals", "path": "ok", "value": true}]
+    },
+    {
+      "id": "check-invalid-v2",
+      "tool": "check",
+      "input": {"source": "#Requires AutoHotkey v2.0\nMsgBox(\n"},
+      "assertions": [{"type": "path_equals", "path": "ok", "value": false}]
+    },
+    {
+      "id": "uia-windows-lists",
+      "tool": "uia_windows",
+      "input": {},
+      "assertions": [{"type": "path_equals", "path": "ok", "value": true}, {"type": "contains", "value": "windows"}]
+    },
+    {
+      "id": "doc-search-missing-corpus-hint",
+      "tool": "doc_search",
+      "input": {"query": "MsgBox", "corpus": "Z:\\nonexistent\\corpus.json"},
+      "assertions": [{"type": "path_equals", "path": "ok", "value": false}, {"type": "contains", "value": "hint"}]
+    },
+    {
+      "id": "tool-settings-get",
+      "tool": "tool_settings",
+      "input": {"action": "get"},
+      "assertions": [{"type": "contains", "value": "disabled"}, {"type": "contains", "value": "aliases"}]
+    },
+    {
+      "id": "analytics-summary",
+      "tool": "analytics",
+      "input": {"action": "summary"},
+      "assertions": [{"type": "contains", "value": "totalCalls"}]
+    },
+    {
+      "id": "library-list-empty-dir",
+      "tool": "library_list",
+      "input": {"dirs": ["Z:\\nonexistent-lib-dir"]},
+      "assertions": [{"type": "path_equals", "path": "ok", "value": true}, {"type": "path_equals", "path": "count", "value": 0}]
+    },
+    {
+      "id": "file-view-allowlist-escape",
+      "tool": "file_view",
+      "input": {"file": "C:\\Windows\\win.ini"},
+      "assertions": [{"type": "path_equals", "path": "ok", "value": false}, {"type": "contains", "value": "allowed"}]
+    },
+    {
+      "id": "navigate-fallback-approximate",
+      "tool": "navigate",
+      "input": {"action": "symbols", "file": "Z:\\nonexistent.ahk", "engine": "text"},
+      "assertions": [{"type": "contains", "value": "approximate"}]
+    }
+  ]
+}

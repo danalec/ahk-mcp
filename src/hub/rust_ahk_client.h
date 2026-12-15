@@ -37,6 +37,7 @@ public:
 
     // Runs `check`, `run`, or `surface` on Rust `ahk` over MCP.
     json::Value Check(const std::string &source, const std::string &dialect);
+    json::Value Symbols(const std::string &source, const std::string &dialect);
     json::Value Run(const std::string &source, const std::string &dialect,
                     const std::vector<std::string> &args = {},
                     bool trace = false, uint32_t trace_capacity = 0,

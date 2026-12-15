@@ -1,5 +1,6 @@
 bin/
 obj/
+logs/
 __pycache__/
 *.pyc
 *.obj

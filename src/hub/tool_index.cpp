@@ -105,6 +105,24 @@ std::string BuiltinDomainTags(const std::string &name)
         return "rag tool search discovery invoke deferred";
     if (name == "version" || name == "oracle_config" || name == "rust_ahk_surface")
         return "version oracle checksum sha256 config dialect rust";
+    if (name.rfind("uia_", 0) == 0)
+        return "uia automation ui inspection window control element tree selector path highlight cursor accessibility read-only live inspect find";
+    if (name == "navigate")
+        return "navigate lsp thqby definition references rename hover symbols workspace source code intelligence goto language server";
+    if (name == "doc_search")
+        return "docs documentation search reference builtin function variable class method manual help bm25";
+    if (name.rfind("library_", 0) == 0)
+        return "library catalog lib import include symbols functions classes scan search dependency";
+    if (name == "tool_settings")
+        return "settings disable enable alias tools configuration per-tool";
+    if (name == "analytics")
+        return "analytics usage statistics calls success failure duration metrics journal";
+    if (name.rfind("file_", 0) == 0 || name == "active_file")
+        return "file view list create edit read write active editor allowlist path source";
+    if (name.rfind("vscode_", 0) == 0)
+        return "vscode visual studio code open problems diagnostics editor ide";
+    if (name == "watch_validate")
+        return "watch validate save file change monitor auto recheck onchange validation";
     return std::string();
 }
 

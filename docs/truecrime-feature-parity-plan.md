@@ -366,9 +366,15 @@ for the P1 items. Implementation status on this branch:
   (start/stop/status, mtime polling re-runs `check` on change) and `navigate`
   rename `apply:true` (writes the WorkspaceEdit through the path policy)
   (Gate 29). Tool count 71 → 72.
-- Still deferred (explicit): Streamable HTTP MCP transport (core-loop refactor),
-  standalone REPL, UIA snippet live-validation, OTel/Prometheus, evals
-  framework, Claude hooks/DXT, Studio, v1 docs corpus, scope-aware library parse.
+- **Evals + Claude hook implemented** — assertion-based MCP eval harness
+  (`evals/mcp-evals.json` + `test/test_evals.py`, Gate 30, 10 evals) and a
+  Claude Code PostToolUse hook (`.claude/hooks/validate-ahk.ps1`) that validates
+  edited `.ahk` files via `check` (proven: invalid → exit 2, valid → exit 0).
+- Still deferred (explicit, warrant dedicated focus): Streamable HTTP MCP
+  transport (core-loop refactor), OTel/Prometheus export, Studio macro-approval
+  service, UIA snippet live-validation (third-party `UIA.ahk` license to verify),
+  scope-aware library parse, standalone REPL (AHK v2 has no dynamic eval),
+  v1 docs corpus (no clean runtime source), portable DXT packaging.
 
 ### Phase 0 — Immediate parity via aggregation (no code, S)
 

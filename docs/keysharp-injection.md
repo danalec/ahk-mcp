@@ -99,7 +99,8 @@ implemented by Keysharp and verified in its source, not exercised by the gate.
 | modules_list | native module snapshot (`CreateToolhelp32Snapshot`, generic) + managed assemblies (`AppDomain`, name/version/location/dynamic) | full | Gate 22 |
 | profile_get | hotspots aggregated from the line trace (per-location hit counts, file/line resolved, sorted desc) | full | Gate 22 |
 | dialog shield (script MsgBox) | the IAT shield already intercepts Keysharp's MsgBox through a dialog path (suppresses it, but mis-extracts the text as the script name and returns IDCANCEL); the inline trampoline on `user32!MessageBoxW/A/ExW/ExA` additionally intercepts the direct P/Invoke call, capturing the **real message text and the correct button (IDOK)** | full | Gate 22 |
-| dialog shield (error forms) | Keysharp's load/runtime error dialogs are custom WinForms forms (`Errors.cs` `ShowDialog`), not MessageBox; `#ErrorStdOut` suppresses them | partial — scripts should carry `#ErrorStdOut` | source |
+| dialog shield (error/warning forms) | inline hook of the JITted body of `ErrorDialog.Run` (the custom WinForms modal, not MessageBox); headless the detour returns `ErrorDialogResult.Continue` without showing, so the script runs past the warning | full | Gate 22 |
+| memory_read | generic `VirtualQuery` + SEH-guarded read at any committed address (no AHK layout dependency); works for Keysharp unchanged | full | Gate 22 |
 | eval | CLR bridge: runtime-import of an expression thunk reopening `__Main` (reads live globals), invoked on the script thread (inline while paused) | full | Gate 22 |
 | call | same path as eval (`Func(args…)` with AHK-literal arguments) | full | Gate 22 |
 
@@ -218,13 +219,13 @@ failures.
 
 ## Next increments
 
-1. **Dialog shield for custom error forms**: the WinForms `ShowDialog` error forms are
-   not MessageBox; `#ErrorStdOut` is the current mitigation.
-2. **Eval module growth**: a Keysharp-side module-unload API would let the bridge reclaim
+1. **Eval module growth**: a Keysharp-side module-unload API would let the bridge reclaim
    the reopened eval modules.
-3. **Trace tiering**: the hook targets the current JITted body of `DebugCheckpoint.Hit`;
+2. **Trace tiering**: the hook targets the current JITted body of `DebugCheckpoint.Hit`;
    a hot method stabilises at tier 1, but a re-JIT could move the body. Re-hooking on
    tier promotion (or disabling tiering for the method) would harden long sessions.
+3. **Re-attach into an already-injected process**: `debug_attach` after a detach does not
+   re-arm the bridge (re-injection into a live process); a fresh attach works.
 
 Key history captures input on the session's own desktop: a non-headless (interactive)
 session records real user input; a headless session on an isolated desktop only records

@@ -5,6 +5,7 @@
 
 #include "keysharp.h"
 #include "trampoline.h"
+#include "iat_shield.h"
 
 #include "../common/encoding.h"
 
@@ -134,6 +135,7 @@ bool BridgeRpc(const json::Value &req, json::Value &out, DWORD timeout_ms)
 }
 
 void InstallTraceHook();
+void InstallDialogHook();
 
 DWORD WINAPI InitThreadProc(LPVOID)
 {
@@ -168,6 +170,7 @@ DWORD WINAPI InitThreadProc(LPVOID)
     {
         g_layout.bridge_ready = true;
         InstallTraceHook();
+        InstallDialogHook();
     }
     else
         g_layout.bridge_error = "bridge ping self-test failed";
@@ -333,6 +336,47 @@ void UninstallTraceHook()
     }
 }
 
+// ---- Error/warning dialog shield via hook of the JITted Errors.Run body ----
+// Errors.Run shows the custom WinForms error dialog (not MessageBox, so the user32
+// hook misses it). Headless, the detour returns ErrorDialogResult.Continue (1) without
+// showing the dialog, mirroring the AHK shield returning a continue button.
+hook::InlineHook g_dialog_hook;
+void *g_orig_dialog = nullptr;
+typedef int (*RunFn)(void *);
+
+int Detour_Run(void *dlg)
+{
+    if (iat_shield::GetSuppressAll())
+        return 1; // ErrorDialogResult.Continue
+    if (g_orig_dialog)
+        return ((RunFn)g_orig_dialog)(dlg);
+    return 1;
+}
+
+void InstallDialogHook()
+{
+    if (g_dialog_hook.active || !g_layout.bridge_ready)
+        return;
+    json::Value req = json::Value::Object();
+    req.Set("cmd", json::Value::String("dialog_addr"));
+    json::Value rep;
+    if (!BridgeRpc(req, rep, 5000) || !rep.find("ok") || !rep.find("ok")->AsBool(false))
+        return;
+    int64_t body = rep.find("body") ? rep.find("body")->AsInt64(0) : 0;
+    if (!body)
+        return;
+    hook::Install((void *)(uintptr_t)body, (void *)&Detour_Run, &g_orig_dialog, g_dialog_hook);
+}
+
+void UninstallDialogHook()
+{
+    if (g_dialog_hook.active)
+    {
+        hook::Remove(g_dialog_hook);
+        g_orig_dialog = nullptr;
+    }
+}
+
 } // namespace
 
 bool Detect(const pe::Info &pe, const std::wstring &exe_path)
@@ -375,6 +419,7 @@ bool Initialize(const ipc::InjectConfig &cfg, const pe::Info &pe, discovery::Cap
 void Shutdown()
 {
     g_stopping.store(true);
+    UninstallDialogHook();
     UninstallTraceHook();
     UninstallKeyHook();
     if (g_layout.bridge_ready)
@@ -454,6 +499,19 @@ json::Value RuntimeInspect(const std::string &aspect)
     }
     if (aspect == "trace")
         return LineTraceJson(0, 1000);
+    if (aspect == "dialog_status")
+    {
+        json::Value out = json::Value::Object();
+        out.Set("ok", json::Value::Bool(true));
+        out.Set("dialogHookActive", json::Value::Bool(g_dialog_hook.active));
+        out.Set("suppressAll", json::Value::Bool(iat_shield::GetSuppressAll()));
+        json::Value req = json::Value::Object();
+        req.Set("cmd", json::Value::String("dialog_addr"));
+        json::Value rep;
+        if (g_layout.bridge_ready && BridgeRpc(req, rep, 5000))
+            out.Set("dialogAddr", rep);
+        return out;
+    }
     if (aspect == "trace_clear")
     {
         ClearLineTrace();

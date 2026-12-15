@@ -50,6 +50,7 @@ KS_EXC = ('#ErrorStdOut\n#SingleInstance Off\n'
           'try {\n    throw Error("boom")\n}\nFileAppend("after", "*")\n')
 KS_LOOP = '#ErrorStdOut\n#SingleInstance Off\nLoop {\n    Sleep(50)\n}\n'
 KS_MSGBOX = '#ErrorStdOut\n#SingleInstance Off\nMsgBox("should be suppressed")\nFileAppend("after-msgbox", "*")\n'
+KS_WARN = '#SingleInstance Off\nx := no_such_var_xyz\nFileAppend("after-warning", "*")\n'
 KS_EVAL_RUN = '#ErrorStdOut\n#SingleInstance Off\ng_count := 42\nLoop {\n    Sleep(50)\n}\n'
 
 
@@ -101,6 +102,14 @@ def main():
               any(d.get("raw") == "should be suppressed" and d.get("button") == 1
                   for d in dlg.get("dialogs", [])),
               repr(dlg.get("dialogs")))
+
+        # 2c. Error/warning form shield: a custom WinForms dialog (not MessageBox), shown
+        #     by ErrorDialog.Run. Headless the JITted-body hook returns Continue, so the
+        #     script runs past the warning instead of blocking on the modal form.
+        warn = c.tool("run", {"source": KS_WARN, "interpreter": "keysharp", "timeout_ms": 20000})
+        check("error-form shield suppresses warning dialog",
+              warn.get("ok") is True and not warn.get("hung") and "after-warning" in warn.get("output", ""),
+              repr(warn))
 
         # 3. Debug launch: native DBGp entry break + injected CLR bridge.
         launch = c.tool("debug_launch", {"source": KS_DBG, "interpreter": "keysharp",
@@ -287,6 +296,12 @@ def main():
                       ml.get("ok") is True and any("coreclr" in n for n in mnames), repr(len(mnames)))
                 check("modules_list managed assemblies (Keysharp.Core)",
                       "Keysharp.Core" in anames, repr(len(anames)))
+                exe_base = next((m.get("base") for m in ml.get("modules", [])
+                                 if m.get("name", "").lower() == "keysharp.exe"), None)
+                if exe_base:
+                    mr = c.tool("memory_read", {"session_id": s6, "address": exe_base, "size": 2})
+                    check("memory_read at exe base (MZ header)",
+                          mr.get("ok") is True and mr.get("hex", "").lower() == "4d5a", repr(mr))
                 pg = c.tool("profile_get", {"session_id": s6})
                 hot = pg.get("hotspots", [])
                 check("profile_get hotspots from trace",

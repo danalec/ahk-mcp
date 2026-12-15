@@ -164,6 +164,7 @@ public static class Entry
                 "trace_addr" => TraceAddr(),
                 "trace_resolve" => TraceResolve(req),
                 "modules" => Modules(),
+                "dialog_addr" => DialogAddr(),
                 _ => new Dictionary<string, object> { ["ok"] = false, ["error"] = "unknown bridge command: " + cmd },
             };
         }
@@ -261,6 +262,35 @@ public static class Entry
             });
         }
         return new Dictionary<string, object> { ["ok"] = true, ["assemblies"] = list };
+    }
+
+    // Force-JIT a method and follow its precode (FF25 jmp [rip+disp]) to the real body.
+    static long MethodBody(MethodInfo mi)
+    {
+        System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(mi.MethodHandle);
+        var fp = mi.MethodHandle.GetFunctionPointer();
+        long addr = fp.ToInt64();
+        var b = new byte[6];
+        try { System.Runtime.InteropServices.Marshal.Copy(fp, b, 0, 6); } catch { return addr; }
+        if (b[0] == 0xFF && b[1] == 0x25)
+        {
+            int disp = BitConverter.ToInt32(b, 2);
+            try { return System.Runtime.InteropServices.Marshal.ReadInt64(new IntPtr(addr + 6 + disp)); }
+            catch { return addr; }
+        }
+        return addr;
+    }
+
+    // Errors.Run(ErrorDialog) shows the runtime error/warning dialog; the agent hooks its
+    // body to suppress it headless (returns Continue without showing).
+    static Dictionary<string, object> DialogAddr()
+    {
+        var core = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "Keysharp.Core");
+        var errors = core?.GetType("Keysharp.Builtins.ErrorDialog");
+        var run = errors?.GetMethod("Run", BindingFlags.Static | BindingFlags.NonPublic);
+        if (run == null)
+            return Err("ErrorDialog.Run not found");
+        return new Dictionary<string, object> { ["ok"] = true, ["body"] = MethodBody(run) };
     }
 
     static Dictionary<string, object> TraceResolve(JsonElement req)

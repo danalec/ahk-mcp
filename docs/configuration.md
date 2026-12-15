@@ -47,6 +47,7 @@ Copy [`oracles.example.json`](../oracles.example.json) to `oracles.json` (gitign
 
 - `POST /mcp` — JSON-RPC request/response (`initialize`, `ping`, `tools/list`, `tools/call` incl. task augmentation + `structuredContent`, `prompts/*`, `completion/complete`, `resources/*`, `tasks/*`). Authenticate with `x-ahk-token: <token>`, `Authorization: Bearer <token>`, or `?token=<token>`; missing/invalid token → `401`. `initialize` returns an `Mcp-Session-Id` header.
 - `DELETE /mcp` — close the session (`200`).
+- `GET /metrics` — Prometheus text-format metrics (`ahk_mcp_tool_calls_total`, `ahk_mcp_tool_failures_total`, `ahk_mcp_tool_duration_ms_total`, per-tool labels) from the usage counters; no token required (loopback scrape).
 - `GET /mcp` — `405` in v1: server-initiated SSE push is not implemented; clients poll `tasks/get` for async results. Elicitation is stdio-only in v1 (HTTP destructive calls proceed without the prompt; loopback + token mitigate).
 
 ## Aggregating Other MCP Servers (Upstreams)

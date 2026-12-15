@@ -5,6 +5,7 @@
 #include "tools_internal.h"
 #include <windows.h>
 #include <cstdio>
+#include <sstream>
 
 namespace hub {
 namespace {
@@ -108,6 +109,25 @@ json::Value ToolRegistry::ToolAnalytics(const json::Value &args)
     out.Set("totalFail", json::Value::Int(fail));
     out.Set("tools", std::move(tools));
     return out;
+}
+
+std::string ToolRegistry::PrometheusMetrics()
+{
+    std::lock_guard<std::mutex> lk(stats_mu_);
+    std::ostringstream oss;
+    oss << "# HELP ahk_mcp_tool_calls_total Total tool calls.\n"
+        << "# TYPE ahk_mcp_tool_calls_total counter\n";
+    for (const auto &kv : stats_)
+        oss << "ahk_mcp_tool_calls_total{tool=\"" << kv.first << "\"} " << kv.second.calls << "\n";
+    oss << "# HELP ahk_mcp_tool_failures_total Failed tool calls.\n"
+        << "# TYPE ahk_mcp_tool_failures_total counter\n";
+    for (const auto &kv : stats_)
+        oss << "ahk_mcp_tool_failures_total{tool=\"" << kv.first << "\"} " << kv.second.fail << "\n";
+    oss << "# HELP ahk_mcp_tool_duration_ms_total Cumulative tool duration in ms.\n"
+        << "# TYPE ahk_mcp_tool_duration_ms_total counter\n";
+    for (const auto &kv : stats_)
+        oss << "ahk_mcp_tool_duration_ms_total{tool=\"" << kv.first << "\"} " << kv.second.total_ms << "\n";
+    return oss.str();
 }
 
 json::Value ToolRegistry::ToolToolSettings(const json::Value &args)

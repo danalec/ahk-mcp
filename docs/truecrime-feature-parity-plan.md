@@ -375,11 +375,14 @@ for the P1 items. Implementation status on this branch:
   reusing the registry/task manager without touching the stdio loop; Gate 31
   (15 checks incl. stdio non-regression). v1 limits: no SSE push (poll
   `tasks/get`), elicitation stdio-only.
-- Still deferred (explicit, warrant dedicated focus): OTel/Prometheus export,
-  Studio macro-approval service, UIA snippet live-validation (third-party
-  `UIA.ahk` license to verify), scope-aware library parse, standalone REPL
-  (AHK v2 has no dynamic eval), v1 docs corpus (no clean runtime source),
-  portable DXT packaging.
+- **Prometheus metrics implemented** — `GET /metrics` on the HTTP MCP server
+  exposes per-tool call/failure/duration counters in Prometheus text format
+  (reuses the analytics counters; Gate 31 extended). Full OpenTelemetry
+  (OTLP traces/spans) deliberately skipped as disproportionate effort.
+- Still deferred (explicit, warrant dedicated focus): Studio macro-approval
+  service, UIA snippet live-validation (third-party `UIA.ahk` license to verify),
+  scope-aware library parse, standalone REPL (AHK v2 has no dynamic eval),
+  v1 docs corpus (no clean runtime source), portable DXT packaging, full OTel.
 
 ### Phase 0 — Immediate parity via aggregation (no code, S)
 

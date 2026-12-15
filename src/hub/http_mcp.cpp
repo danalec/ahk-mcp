@@ -254,6 +254,13 @@ void HttpMcpServer::HandleClient(const std::shared_ptr<Client> &c)
     Req req;
     if (!ReadReq(s, req)) { CloseGracefully(s); c->sock = INVALID_SOCKET; return; }
 
+    // Prometheus scrape endpoint (no token; loopback by default).
+    if (req.method == "get" && req.path == "/metrics")
+    {
+        SendHttp(s, 200, "OK", "text/plain; version=0.0.4; charset=utf-8", registry_.PrometheusMetrics());
+        CloseGracefully(s); c->sock = INVALID_SOCKET; return;
+    }
+
     std::string token;
     { std::lock_guard<std::mutex> lk(meta_mu_); token = token_; }
     if (req.token != token)

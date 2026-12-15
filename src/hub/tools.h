@@ -64,6 +64,8 @@ public:
 
     // Read-only docs resource view (used by the protocol resource handlers).
     json::Value DocsResource(const std::string &kind);
+    // Prometheus text-format metrics from the usage counters.
+    std::string PrometheusMetrics();
 
 private:
     json::Value ToolVersion(const json::Value &args);

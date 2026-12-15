@@ -126,6 +126,14 @@ def main():
         except urllib.error.HTTPError as e:
             check(e.code == 405, "negative: GET /mcp -> 405 (v1)")
 
+        # Prometheus /metrics (no token)
+        murl = url.rsplit("/", 1)[0] + "/metrics"
+        with urllib.request.urlopen(murl, timeout=10) as r:
+            mbody = r.read().decode()
+            ctype = r.headers.get("Content-Type", "")
+        check(r.status == 200 and "text/plain" in ctype, "GET /metrics 200 text/plain")
+        check("ahk_mcp_tool_calls_total" in mbody, "/metrics exposes Prometheus counters")
+
         # stdio non-regression: same process still answers over stdin
         proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": 99, "method": "initialize",
                                       "params": {"protocolVersion": "2025-03-26", "capabilities": {},

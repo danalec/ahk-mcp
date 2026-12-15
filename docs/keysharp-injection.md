@@ -105,7 +105,7 @@ implemented by Keysharp and verified in its source, not exercised by the gate.
 is not readiness. The hub does not gate the eval tool on it (the agent returns a graceful
 "bridge not ready" until the bridge passes its self-test); actual readiness is
 `runtime_inspect.evalReady`.
-| mem_trace (line/Win32 ring trace) | `DebugCheckpoint.Hit` only calls `Script.TheScript.debugger` — a single sealed `DebugSession` slot (`attachGate`/`IsAttached`); subscribing needs method patching. **Two approaches attempted, both blocked:** (1) Harmony postfix on `DebugCheckpoint.Hit` — Lib.Harmony 2.3.3/2.4.3 fail on the .NET 10 runtime (`MonoMod.Utils.Cil.ILGeneratorProxy<TTarget>` generic-constraint violation, `patched=False`); (2) native inline hook of the JITted method via the agent trampoline engine — the hook installs (`hookInstalled=True`) but never fires (`count=0`): .NET call sites do not route through the `GetFunctionPointer` precode address | gap — needs a patching library compatible with .NET 10, or a Keysharp-side trace hook | — |
+| mem_trace (line ring trace) | native inline hook of the **JITted body** of `DebugCheckpoint.Hit` (the agent trampoline engine, as the AHK tracer hooks `PreExecLine`); the bridge force-JITs `Hit` and follows the precode `jmp [rip+disp]` to the real body, which direct call sites target; file/line resolved via `Script.Units` | full | Gate 22 |
 | veh_crash / hw_watchpoints | — | not applicable to managed code; CLR errors surface via DBGp exception breakpoints | — |
 | key_history | independent `WH_KEYBOARD_LL` hook on a message-loop thread in the agent + ring buffer (the AHK `key_tracker` proxies the runtime's IAT-hooked `SetWindowsHookEx`, which .NET P/Invoke bypasses, so it cannot be reused directly) | full | Gate 22 |
 | hook virtualisation | AHK-specific RegisterHotKey proxy via IAT; not applicable to .NET P/Invoke | gap | — |
@@ -158,6 +158,28 @@ hub's DBGp `property_get` fast path; the bridge thunk handles compound expressio
 Gaps are reported explicitly by the tools (AutoIt precedent: `Call` was a
 documented gap, not a silent failure).
 
+### How the managed line trace hook works (precode vs JITted body)
+
+The AHK tracer inline-hooks `PreExecLine`, a native function with a stable address that
+every line execution calls directly. Keysharp's per-statement checkpoint is the managed
+`DebugCheckpoint.Hit`, so the same trampoline engine applies — but with one trap:
+
+- `MethodInfo.MethodHandle.GetFunctionPointer()` returns a **precode**, whose first bytes
+  are `FF 25 …` (`jmp qword ptr [rip+disp32]`) — an indirect jump to the real JITted body.
+  Hooking the precode installs fine but **never fires**, because JITted call sites call the
+  body directly, bypassing the precode (measured: `hookInstalled=True`, `count=0`).
+- The bridge follows the precode's indirect jump (`body = *(addr + 6 + disp32)`) to the
+  actual JITted body (prologue `55 48 83 EC …` = `push rbp; sub rsp,…`) and the agent hooks
+  **that**. The detour records `(location, column, thread)` and calls the original via the
+  trampoline; `Script.Units.GetSourceLine/GetSourceFile` resolve file/line at read time.
+
+This is why an earlier "native hook is blocked" conclusion was wrong: the hook target was
+the precode, not the body. With the body targeted, the trace captures every statement
+(measured: 61 checkpoints in ~1.5 s of a running loop, file/line resolved, script intact).
+Harmony was tried first but Lib.Harmony 2.3.3/2.4.3 fail on the .NET 10 runtime (MonoMod
+`ILGeneratorProxy<TTarget>` generic-constraint violation); the native trampoline needs no
+such dependency.
+
 ## Build & test
 
 ```powershell
@@ -187,17 +209,13 @@ failures.
 
 ## Next increments
 
-1. **Managed line trace**: two approaches attempted and reverted. (a) A Harmony postfix
-   on `DebugCheckpoint.Hit` — Lib.Harmony 2.3.3/2.4.3 fail on .NET 10 with a MonoMod
-   `ILGeneratorProxy<TTarget>` generic-constraint violation. (b) A native inline hook of
-   the JITted method (bridge force-JITs `Hit` and returns `GetFunctionPointer`; agent
-   `hook::Install`s it) — installs but never fires, because .NET call sites bypass the
-   precode address. A trace needs a .NET 10-compatible patching library (or a Keysharp-side
-   hook). Both attempts were reverted rather than shipped dead/ineffective.
-2. **Dialog shield for custom error forms**: the WinForms `ShowDialog` error forms are
+1. **Dialog shield for custom error forms**: the WinForms `ShowDialog` error forms are
    not MessageBox; `#ErrorStdOut` is the current mitigation.
-3. **Eval module growth**: a Keysharp-side module-unload API would let the bridge reclaim
+2. **Eval module growth**: a Keysharp-side module-unload API would let the bridge reclaim
    the reopened eval modules.
+3. **Trace tiering**: the hook targets the current JITted body of `DebugCheckpoint.Hit`;
+   a hot method stabilises at tier 1, but a re-JIT could move the body. Re-hooking on
+   tier promotion (or disabling tiering for the method) would harden long sessions.
 
 Key history captures input on the session's own desktop: a non-headless (interactive)
 session records real user input; a headless session on an isolated desktop only records

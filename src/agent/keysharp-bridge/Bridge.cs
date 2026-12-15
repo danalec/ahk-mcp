@@ -161,6 +161,8 @@ public static class Entry
                 "symbols" => Symbols(),
                 "eval" => Eval(req),
                 "call" => Call(req),
+                "trace_addr" => TraceAddr(),
+                "trace_resolve" => TraceResolve(req),
                 _ => new Dictionary<string, object> { ["ok"] = false, ["error"] = "unknown bridge command: " + cmd },
             };
         }
@@ -196,6 +198,70 @@ public static class Entry
             foreach (var item in a.EnumerateArray())
                 args.Add(AhkLiteral(item));
         return EvalExpression(func + "(" + string.Join(", ", args) + ")");
+    }
+
+    // Diagnostic: force-JIT DebugCheckpoint.Hit and return its function pointer plus the
+    // first bytes there, to tell a precode jump stub from real JITted code.
+    static Dictionary<string, object> TraceAddr()
+    {
+        var core = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "Keysharp.Core");
+        var dc = core?.GetType("Keysharp.Runtime.DebugCheckpoint");
+        var hit = dc?.GetMethod("Hit", BindingFlags.Static | BindingFlags.Public);
+        if (hit == null)
+            return Err("DebugCheckpoint.Hit not found");
+        System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(hit.MethodHandle);
+        var fp = hit.MethodHandle.GetFunctionPointer();
+        long addr = fp.ToInt64();
+        var bytes = new byte[16];
+        try { System.Runtime.InteropServices.Marshal.Copy(fp, bytes, 0, 16); } catch { }
+
+        // GetFunctionPointer returns a precode (FF25 = jmp [rip+disp32]) that direct call
+        // sites bypass; follow it to the actual JITted body, which is what gets called.
+        long body = addr;
+        var bodyBytes = new byte[16];
+        if (bytes[0] == 0xFF && bytes[1] == 0x25)
+        {
+            int disp = BitConverter.ToInt32(bytes, 2);
+            long ptrLoc = addr + 6 + disp;
+            try
+            {
+                body = System.Runtime.InteropServices.Marshal.ReadInt64(new IntPtr(ptrLoc));
+                System.Runtime.InteropServices.Marshal.Copy(new IntPtr(body), bodyBytes, 0, 16);
+            }
+            catch { body = addr; }
+        }
+        else
+        {
+            Array.Copy(bytes, bodyBytes, 16);
+        }
+        return new Dictionary<string, object>
+        {
+            ["ok"] = true,
+            ["addr"] = addr,
+            ["bytes"] = Convert.ToHexString(bytes),
+            ["body"] = body,
+            ["bodyBytes"] = Convert.ToHexString(bodyBytes),
+        };
+    }
+
+    static Dictionary<string, object> TraceResolve(JsonElement req)
+    {
+        var s = Script();
+        var units = Member(s, "Units");
+        var ut = units?.GetType();
+        var gsl = ut?.GetMethod("GetSourceLine", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        var gsf = ut?.GetMethod("GetSourceFile", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        var arr = new List<object>();
+        if (req.TryGetProperty("locations", out var locs) && locs.ValueKind == JsonValueKind.Array)
+            foreach (var le in locs.EnumerateArray())
+            {
+                int loc = le.GetInt32();
+                var d = new Dictionary<string, object> { ["location"] = loc };
+                try { if (gsl != null) d["line"] = Convert.ToInt64(gsl.Invoke(units, new object[] { loc })); } catch { }
+                try { if (gsf != null) d["file"] = gsf.Invoke(units, new object[] { loc })?.ToString() ?? ""; } catch { }
+                arr.Add(d);
+            }
+        return new Dictionary<string, object> { ["ok"] = true, ["resolved"] = arr };
     }
 
     static string AhkLiteral(JsonElement v) => v.ValueKind switch

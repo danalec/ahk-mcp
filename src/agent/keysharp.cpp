@@ -4,6 +4,7 @@
 // serves ping/inspect/symbols. Eval/call are an explicit, reported gap.
 
 #include "keysharp.h"
+#include "trampoline.h"
 
 #include "../common/encoding.h"
 
@@ -11,7 +12,9 @@
 #include <atomic>
 #include <cstdio>
 #include <deque>
+#include <map>
 #include <mutex>
+#include <vector>
 
 namespace keysharp {
 
@@ -128,6 +131,8 @@ bool BridgeRpc(const json::Value &req, json::Value &out, DWORD timeout_ms)
     return json::Parse(frame, out) && out.IsObject();
 }
 
+void InstallTraceHook();
+
 DWORD WINAPI InitThreadProc(LPVOID)
 {
     // Launch-suspended injection: wait for the apphost to bring the CLR up.
@@ -158,7 +163,10 @@ DWORD WINAPI InitThreadProc(LPVOID)
     ping.Set("cmd", json::Value::String("ping"));
     json::Value rep;
     if (BridgeRpc(ping, rep, 5000) && rep.find("ok") && rep.find("ok")->AsBool(false))
+    {
         g_layout.bridge_ready = true;
+        InstallTraceHook();
+    }
     else
         g_layout.bridge_error = "bridge ping self-test failed";
     return 0;
@@ -266,6 +274,63 @@ std::string VkName(DWORD vk)
     return buf;
 }
 
+// ---- Managed line trace via inline hook of the JITted DebugCheckpoint.Hit body ----
+// GetFunctionPointer returns a precode (jmp [rip+disp]) that direct call sites bypass;
+// the bridge follows it to the real JITted body, which is what gets called. The agent
+// inline-hooks that body with its trampoline engine (as the AHK tracer hooks PreExecLine).
+struct TraceEvt {
+    uint64_t seq;
+    int location;
+    int column;
+    DWORD thread;
+};
+std::mutex g_trace_mu;
+std::deque<TraceEvt> g_trace;
+std::atomic<uint64_t> g_trace_seq{0};
+hook::InlineHook g_hit_hook;
+void *g_orig_hit = nullptr;
+constexpr size_t kTraceCap = 16384;
+
+typedef void (*HitFn)(void *, int, int);
+
+// .NET x64 static calling convention: rcx=frame, rdx=location, r8=column.
+void Detour_Hit(void *frame, int location, int column)
+{
+    TraceEvt e{g_trace_seq.fetch_add(1) + 1, location, column, GetCurrentThreadId()};
+    {
+        std::lock_guard<std::mutex> lock(g_trace_mu);
+        g_trace.push_back(e);
+        if (g_trace.size() > kTraceCap)
+            g_trace.pop_front();
+    }
+    if (g_orig_hit)
+        ((HitFn)g_orig_hit)(frame, location, column);
+}
+
+void InstallTraceHook()
+{
+    if (g_hit_hook.active || !g_layout.bridge_ready)
+        return;
+    json::Value req = json::Value::Object();
+    req.Set("cmd", json::Value::String("trace_addr"));
+    json::Value rep;
+    if (!BridgeRpc(req, rep, 5000) || !rep.find("ok") || !rep.find("ok")->AsBool(false))
+        return;
+    int64_t body = rep.find("body") ? rep.find("body")->AsInt64(0) : 0;
+    if (!body)
+        return;
+    hook::Install((void *)(uintptr_t)body, (void *)&Detour_Hit, &g_orig_hit, g_hit_hook);
+}
+
+void UninstallTraceHook()
+{
+    if (g_hit_hook.active)
+    {
+        hook::Remove(g_hit_hook);
+        g_orig_hit = nullptr;
+    }
+}
+
 } // namespace
 
 bool Detect(const pe::Info &pe, const std::wstring &exe_path)
@@ -307,6 +372,7 @@ bool Initialize(const ipc::InjectConfig &cfg, const pe::Info &pe, discovery::Cap
 void Shutdown()
 {
     g_stopping.store(true);
+    UninstallTraceHook();
     UninstallKeyHook();
     if (g_layout.bridge_ready)
     {
@@ -375,7 +441,23 @@ bool CollectDeferred(int64_t ticket, json::Value &out)
 
 json::Value RuntimeInspect(const std::string &aspect)
 {
-    (void)aspect;
+    if (aspect == "trace_addr" && g_layout.bridge_ready)
+    {
+        json::Value req = json::Value::Object();
+        req.Set("cmd", json::Value::String("trace_addr"));
+        json::Value rep;
+        if (BridgeRpc(req, rep, 5000))
+            return rep;
+    }
+    if (aspect == "trace")
+        return LineTraceJson(0, 1000);
+    if (aspect == "trace_clear")
+    {
+        ClearLineTrace();
+        json::Value out = json::Value::Object();
+        out.Set("ok", json::Value::Bool(true));
+        return out;
+    }
     json::Value out = json::Value::Object();
     out.Set("runtime", json::Value::String("Keysharp"));
     out.Set("version", json::Value::String(g_layout.version));
@@ -454,6 +536,75 @@ void ClearKeyHistory()
 {
     std::lock_guard<std::mutex> lock(g_keys_mu);
     g_keys.clear();
+}
+
+json::Value LineTraceJson(uint64_t since_seq, size_t max_events)
+{
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("runtime", json::Value::String("Keysharp"));
+    out.Set("hookInstalled", json::Value::Bool(g_hit_hook.active));
+
+    std::vector<TraceEvt> evs;
+    {
+        std::lock_guard<std::mutex> lock(g_trace_mu);
+        for (const auto &e : g_trace)
+        {
+            if (e.seq <= since_seq)
+                continue;
+            evs.push_back(e);
+            if (evs.size() >= max_events)
+                break;
+        }
+    }
+
+    std::map<int, std::pair<int64_t, std::string>> resolved;
+    if (!evs.empty() && g_layout.bridge_ready)
+    {
+        json::Value req = json::Value::Object();
+        req.Set("cmd", json::Value::String("trace_resolve"));
+        json::Value locs = json::Value::Array();
+        for (const auto &e : evs)
+            locs.items.push_back(json::Value::Int(e.location));
+        req.Set("locations", std::move(locs));
+        json::Value rep;
+        if (BridgeRpc(req, rep, 5000) && rep.find("resolved") && rep.find("resolved")->IsArray())
+        {
+            for (const auto &r : rep.find("resolved")->items)
+            {
+                int loc = r.find("location") ? (int)r.find("location")->AsInt64(0) : 0;
+                int64_t line = r.find("line") ? r.find("line")->AsInt64(0) : 0;
+                std::string file = r.find("file") ? r.find("file")->AsString() : std::string();
+                resolved[loc] = {line, file};
+            }
+        }
+    }
+
+    json::Value arr = json::Value::Array();
+    for (const auto &e : evs)
+    {
+        json::Value ev = json::Value::Object();
+        ev.Set("seq", json::Value::Int((int64_t)e.seq));
+        ev.Set("location", json::Value::Int(e.location));
+        ev.Set("column", json::Value::Int(e.column));
+        ev.Set("thread", json::Value::Int((int64_t)e.thread));
+        auto it = resolved.find(e.location);
+        if (it != resolved.end())
+        {
+            ev.Set("line", json::Value::Int(it->second.first));
+            ev.Set("file", json::Value::String(it->second.second));
+        }
+        arr.items.push_back(std::move(ev));
+    }
+    out.Set("events", std::move(arr));
+    out.Set("count", json::Value::Int((int64_t)evs.size()));
+    return out;
+}
+
+void ClearLineTrace()
+{
+    std::lock_guard<std::mutex> lock(g_trace_mu);
+    g_trace.clear();
 }
 
 } // namespace keysharp

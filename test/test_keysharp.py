@@ -262,6 +262,26 @@ def main():
                       ("A", "down") in events and ("B", "down") in events, repr(events))
                 c.tool("debug_terminate", {"session_id": s5})
 
+            # 4e. Managed line trace: inline hook of the JITted DebugCheckpoint.Hit body.
+            l6 = c.tool("debug_launch", {"source": KS_EVAL_RUN, "interpreter": "keysharp",
+                                         "stop_on_entry": False, "headless": True})
+            s6 = l6.get("sessionId")
+            check("trace session running", l6.get("ok") is True and l6.get("state") == "running", repr(l6))
+            if s6:
+                for _ in range(40):
+                    time.sleep(0.3)
+                    rt6 = c.tool("runtime_inspect", {"session_id": s6})
+                    if rt6.get("bridgeReady"):
+                        break
+                time.sleep(1.5)
+                tr = c.tool("runtime_inspect", {"session_id": s6, "aspect": "trace"})
+                tev = tr.get("events", [])
+                check("trace hook installed", tr.get("hookInstalled") is True, repr(tr))
+                check("trace captures statement checkpoints",
+                      tr.get("count", 0) > 0 and any(e.get("line", 0) > 0 for e in tev), repr(tr.get("count")))
+                check("trace resolves source file", any(e.get("file") for e in tev), repr(tev[:2]))
+                c.tool("debug_terminate", {"session_id": s6})
+
         # 5. Live attach: external Keysharp started with /Debug (instrumented),
         #    hub asks it to connect out via Keysharp.exe --attach.
         if ks_exe and os.path.exists(ks_exe):

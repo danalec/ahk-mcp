@@ -66,4 +66,9 @@ json::Value KeyHistoryJson(uint64_t since_seq, size_t max_events,
                            const std::string &filter_key, const std::string &filter_type);
 void ClearKeyHistory();
 
+// Managed line trace: inline hook of the JITted DebugCheckpoint.Hit body (the precode
+// is bypassed by direct call sites); file/line resolved via the bridge.
+json::Value LineTraceJson(uint64_t since_seq, size_t max_events);
+void ClearLineTrace();
+
 } // namespace keysharp

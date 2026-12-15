@@ -710,11 +710,14 @@ json::Value TaskManager::Result(const std::string &task_id)
     std::unique_lock<std::mutex> lk(impl_->mu);
     auto it = impl_->tasks.find(task_id);
     if (it == impl_->tasks.end()) return Err("task not found: " + task_id);
-    impl_->cv.wait(lk, [&]() {
+    int64_t bound_ms = 600000; // 10-minute default cap so a hung worker cannot stall the router
+    if (it->second.ttl > 0) bound_ms = it->second.ttl + 30000;
+    bool done = impl_->cv.wait_for(lk, std::chrono::milliseconds(bound_ms), [&]() {
         auto i = impl_->tasks.find(task_id);
         return impl_->stopping || i == impl_->tasks.end() || impl_->Terminal(i->second.status);
     });
     if (impl_->stopping) return Err("server shutting down");
+    if (!done) return Err("task result timed out", -32603);
     it = impl_->tasks.find(task_id);
     if (it == impl_->tasks.end()) return Err("task not found: " + task_id);
     if (!it->second.hasResult)

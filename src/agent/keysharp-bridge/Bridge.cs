@@ -250,15 +250,17 @@ public static class Entry
 
     // The reopened __Main thunk is a static FN_ method on a freshly loaded nested type
     // (KS_Reopened_N); scan the loaded assemblies for it. Keysharp canonicalises the
-    // function name's case, so the match is case-insensitive.
+    // function name's case, so the match is case-insensitive. Newest assembly first: the
+    // thunk is always in the most recently loaded one, so this stays cheap as units grow.
     static MethodInfo FindThunk(string fn)
     {
         string target = "FN_" + fn;
         const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.IgnoreCase;
-        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+        var asms = AppDomain.CurrentDomain.GetAssemblies();
+        for (int i = asms.Length - 1; i >= 0; i--)
         {
             Type[] types;
-            try { types = asm.GetTypes(); }
+            try { types = asms[i].GetTypes(); }
             catch (ReflectionTypeLoadException ex) { types = ex.Types; }
             catch { continue; }
             foreach (var t in types)

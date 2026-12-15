@@ -142,9 +142,12 @@ Two details made the first attempts fail and are worth pinning:
   case-insensitive (`BindingFlags.IgnoreCase`).
 
 Side effect: each eval imports a small reopened module, so the unit list grows with use
-(measured ~16 modules after 10 evals). The injected `McpEval*` names are filtered out of
+(measured: 51 modules after 50 evals). Cost stays flat — ~1.2 s for the first (cold
+Roslyn compile) then ~60–70 ms steady; `FindThunk` scans newest assembly first so the
+lookup does not degrade as units grow. The injected `McpEval*` names are filtered out of
 `symbols_list`; Keysharp has no public module-unload API, so the growth is bounded by
-eval usage and accepted for a debug tool.
+eval usage and accepted for a debug tool. Simple identifiers (`foo`, `obj.bar`) take the
+hub's DBGp `property_get` fast path; the bridge thunk handles compound expressions.
 
 Gaps are reported explicitly by the tools (AutoIt precedent: `Call` was a
 documented gap, not a silent failure).

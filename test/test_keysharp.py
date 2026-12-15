@@ -162,6 +162,20 @@ def main():
                 call = c.tool("call", {"session_id": s2, "func": "Add", "args": [20, 22]})
                 check("call paused script function (Add(20,22)=42)",
                       call.get("ok") is True and str(call.get("result")) == "42", repr(call))
+                evfloat = c.tool("eval", {"session_id": s2, "expr": "3.0 / 2"})
+                check("eval float (3.0/2=1.5)",
+                      evfloat.get("ok") is True and str(evfloat.get("result")) == "1.5", repr(evfloat))
+                evarr = c.tool("eval", {"session_id": s2, "expr": "[1, 2, 3].Length"})
+                check("eval array member ([1,2,3].Length=3)",
+                      evarr.get("ok") is True and str(evarr.get("result")) == "3", repr(evarr))
+                evunset = c.tool("eval", {"session_id": s2, "expr": "no_such_var_xyz"})
+                check("eval unset var graceful (undefined, no crash)",
+                      evunset.get("ok") is True and evunset.get("type") == "undefined", repr(evunset))
+                evthrow = c.tool("eval", {"session_id": s2, "expr": "Integer('abc')"})
+                check("eval throwing expr errors gracefully", evthrow.get("ok") is False, repr(evthrow))
+                callq = c.tool("call", {"session_id": s2, "func": "StrLen", "args": ['a"b`c']})
+                check("call string arg with quote+backtick (StrLen=5)",
+                      callq.get("ok") is True and str(callq.get("result")) == "5", repr(callq))
                 term = c.tool("debug_terminate", {"session_id": s2})
                 check("debug_terminate Keysharp", term.get("ok") is True, repr(term))
             if sid:

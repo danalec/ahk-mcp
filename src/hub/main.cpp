@@ -810,7 +810,7 @@ int wmain(int argc, wchar_t **argv)
             init.Set("capabilities", std::move(caps));
             json::Value si = json::Value::Object();
             si.Set("name", json::Value::String("ahk-mcp"));
-            si.Set("version", json::Value::String("2.0.1"));
+            si.Set("version", json::Value::String("2.0.2"));
             init.Set("serverInfo", std::move(si));
             result_json = json::Dump(init);
         }

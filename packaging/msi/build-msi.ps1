@@ -1,11 +1,11 @@
 # build-msi.ps1 -- build the ahk-mcp per-machine x64 Windows Installer (.msi).
 #
-#   pwsh -File packaging/msi/build-msi.ps1 -Version 2.0.1 -Force
-#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging\msi\build-msi.ps1 -Version 2.0.1
+#   pwsh -File packaging/msi/build-msi.ps1 -Version 2.0.2 -Force
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging\msi\build-msi.ps1 -Version 2.0.2
 
 [cmdletbinding()]
 param(
-    [string]$Version = '2.0.1',
+    [string]$Version = '2.0.2',
     [string]$BinDir = '',
     [string]$Out = '',
     [switch]$SkipValidate,

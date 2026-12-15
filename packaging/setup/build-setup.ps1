@@ -1,11 +1,11 @@
 # build-setup.ps1 -- build the ahk-mcp Windows setup bundle (.exe) from its MSI.
 #
-#   pwsh -File packaging/setup/build-setup.ps1 -Version 2.0.1 -Force
-#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging\setup\build-setup.ps1 -Version 2.0.1
+#   pwsh -File packaging/setup/build-setup.ps1 -Version 2.0.2 -Force
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging\setup\build-setup.ps1 -Version 2.0.2
 
 [cmdletbinding()]
 param(
-    [string]$Version = '2.0.1',
+    [string]$Version = '2.0.2',
     [string]$Msi = '',
     [string]$Out = '',
     [switch]$SkipToolInstall,

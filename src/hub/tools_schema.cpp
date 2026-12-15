@@ -1,4 +1,4 @@
-// MCP tool schemas for ToolRegistry (45 built-in tools).
+// MCP tool schemas for ToolRegistry (57 built-in tools).
 
 #include "tools_internal.h"
 
@@ -475,6 +475,77 @@ json::Value ToolRegistry::AllToolsList() const
         props.Set("dap_port", Prop("integer", "Optional loopback TCP port to start DAP co-debug server (0 = ephemeral)"));
         props.Set("open_browser", Prop("boolean", "Open the Live Inspector URL in the default browser after start (default false)"));
         list.Push(MakeTool("debug_ui", "Inspect, start, or stop the embedded Live Inspector Web UI and TCP DAP co-debug endpoint.", std::move(props), {}));
+    }
+
+    {
+        json::Value props = json::Value::Object();
+        props.Set("title_filter", Prop("string", "Only windows whose title contains this substring (case-insensitive)"));
+        props.Set("include_invisible", Prop("boolean", "Include hidden/cloaked windows (default false)"));
+        props.Set("timeout_ms", Prop("integer", "Hard timeout (default 10000, 500..60000)"));
+        list.Push(MakeTool("uia_windows", "List top-level windows (hwnd, title, process, rect, visibility state) as the entry point for read-only UI Automation inspection.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("hwnd", Prop("integer", "Target window handle (from uia_windows)"));
+        props.Set("title", Prop("string", "Alternative to hwnd: substring of the window title"));
+        props.Set("depth", Prop("integer", "Max walk depth (default 4, 1..16; raise to 10-14 for Electron/WebView2)"));
+        props.Set("max_nodes", Prop("integer", "Node budget (default 400, 1..2000)"));
+        props.Set("interactive_only", Prop("boolean", "Control view only (default true); false = raw view"));
+        props.Set("from_path", Prop("string", "Resume a truncated walk from this @path continuation"));
+        props.Set("timeout_ms", Prop("integer", "Hard timeout (default 10000)"));
+        list.Push(MakeTool("uia_tree", "Walk a window's read-only UI Automation tree; one compact line per control ending in a durable @path selector (Type[#AutomationId|$ClassName|\"Name\"][:N]). Never invokes patterns.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("query", Prop("string", "Substring matched against Name then AutomationId (case-insensitive)"));
+        props.Set("hwnd", Prop("integer", "Target window handle"));
+        props.Set("title", Prop("string", "Alternative to hwnd: window title substring"));
+        props.Set("control_type", Prop("string", "Restrict to a control type name (Button, Edit, ...)"));
+        props.Set("depth", Prop("integer", "Max search depth (default 8, 1..16)"));
+        props.Set("limit", Prop("integer", "Max ranked matches (default 10, 1..50)"));
+        props.Set("timeout_ms", Prop("integer", "Hard timeout (default 10000)"));
+        list.Push(MakeTool("uia_find", "Find controls by name/AutomationId substring; ranked matches each with a durable @path. Read-only.", std::move(props), {"query"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("hwnd", Prop("integer", "Target window handle"));
+        props.Set("title", Prop("string", "Alternative to hwnd: window title substring"));
+        props.Set("path", Prop("string", "Durable @path of the control (omit for the window root)"));
+        props.Set("timeout_ms", Prop("integer", "Hard timeout (default 10000)"));
+        list.Push(MakeTool("uia_element", "Full read-only dump of one control: properties, bounding rect, pattern availability with live state, and a suggested (unvalidated) AHK v2 snippet.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("x", Prop("integer", "Screen x (with y); omit to use the current cursor position"));
+        props.Set("y", Prop("integer", "Screen y (with x)"));
+        props.Set("timeout_ms", Prop("integer", "Hard timeout (default 10000)"));
+        list.Push(MakeTool("uia_under_cursor", "Dump the read-only UIA element under the cursor (or at given x,y).", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("hwnd", Prop("integer", "Target window handle"));
+        props.Set("title", Prop("string", "Alternative to hwnd: window title substring"));
+        props.Set("path", Prop("string", "Durable @path of the control to outline (omit for the window root)"));
+        props.Set("rect", Prop("object", "Explicit rectangle {x,y,w,h} to outline instead of resolving an element"));
+        props.Set("duration_ms", Prop("integer", "Overlay lifetime (default 2000, 200..10000)"));
+        props.Set("timeout_ms", Prop("integer", "Hard timeout (default 10000)"));
+        list.Push(MakeTool("uia_highlight", "Draw a click-through, auto-expiring border around a control to confirm the selector. Creates only our own overlay; cannot take focus or swallow input.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("action", Prop("string", "symbols (default) | definition | references | hover | workspace_symbols | rename"));
+        props.Set("file", Prop("string", "Target .ahk file (required except for workspace_symbols)"));
+        props.Set("line", Prop("integer", "1-based line for definition/references/hover/rename"));
+        props.Set("character", Prop("integer", "1-based column for definition/references/hover/rename"));
+        props.Set("symbol", Prop("string", "Symbol name (fallback when no position; used by approximate engine)"));
+        props.Set("query", Prop("string", "Query for workspace_symbols"));
+        props.Set("new_name", Prop("string", "New identifier for rename (returns a preview; no files written)"));
+        props.Set("server_path", Prop("string", "Override path to THQBY server/dist/server.js (else auto-discovered)"));
+        props.Set("node_path", Prop("string", "Override path to node.exe"));
+        props.Set("timeout_ms", Prop("integer", "Per-request timeout (default 15000)"));
+        props.Set("engine", Prop("string", "auto (default) | lsp (require server) | text (force approximate fallback)"));
+        props.Set("debug_raw", Prop("boolean", "Include the raw LSP result (diagnostics)"));
+        list.Push(MakeTool("navigate", "Source navigation via a clean-room LSP client (THQBY v2 server spawned as an external process): symbols, definition, references, hover, workspace symbols, rename preview. Falls back to approximate text search (marked approximate) when no server is available.", std::move(props), {}));
     }
 
     json::Value out = json::Value::Object();

@@ -309,6 +309,13 @@ json::Value ToolRegistry::CallTool(const std::string &name, const json::Value &a
     if (name == "modules_list") return ToolModulesList(args);
     if (name == "rust_ahk_surface") return ToolRustAhkSurface(args);
     if (name == "probe_matrix") return ToolProbeMatrix(args);
+    if (name == "uia_windows") return ToolUiaWindows(args);
+    if (name == "uia_tree") return ToolUiaTree(args);
+    if (name == "uia_find") return ToolUiaFind(args);
+    if (name == "uia_element") return ToolUiaElement(args);
+    if (name == "uia_under_cursor") return ToolUiaUnderCursor(args);
+    if (name == "uia_highlight") return ToolUiaHighlight(args);
+    if (name == "navigate") return ToolNavigate(args);
     if (name == "ghydra_status") return ToolGhydraStatus(args);
     if (name == "ghydra_decompile") return ToolGhydraDecompile(args);
     if (name == "ghydra_xrefs") return ToolGhydraXrefs(args);

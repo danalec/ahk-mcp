@@ -105,6 +105,10 @@ std::string BuiltinDomainTags(const std::string &name)
         return "rag tool search discovery invoke deferred";
     if (name == "version" || name == "oracle_config" || name == "rust_ahk_surface")
         return "version oracle checksum sha256 config dialect rust";
+    if (name.rfind("uia_", 0) == 0)
+        return "uia automation ui inspection window control element tree selector path highlight cursor accessibility read-only live inspect find";
+    if (name == "navigate")
+        return "navigate lsp thqby definition references rename hover symbols workspace source code intelligence goto language server";
     return std::string();
 }
 

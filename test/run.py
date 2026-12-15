@@ -29,6 +29,8 @@ SUITES = [
     ("Gate 18: Time-Travel Timeline, Process Picker & HTML/Speedscope Export", "test_timeline_export.py"),
     ("Gate 19: Native Debug Adapter Protocol (DAP stdio & TCP Co-Debug)", "test_dap.py"),
     ("Gate 20: Embedded Live Inspector Web UI, SSE & Co-Debug", "test_web_ui.py"),
+    ("Gate 21: Read-Only UIA Inspector (uia_* tools)", "test_uia.py"),
+    ("Gate 22: Clean-Room Source Navigation (navigate / THQBY LSP)", "test_navigate.py"),
 ]
 
 

@@ -6,10 +6,12 @@
 #include "artifact_store.h"
 #include "dag.h"
 #include "ghydra_client.h"
+#include "lsp_client.h"
 #include "router.h"
 #include "rust_ahk_client.h"
 #include "session.h"
 #include "tool_index.h"
+#include "uia_inspector.h"
 #include "upstream.h"
 #include <string>
 
@@ -94,6 +96,14 @@ private:
     json::Value ToolRustAhkSurface(const json::Value &args);
     json::Value ToolProbeMatrix(const json::Value &args);
 
+    json::Value ToolUiaWindows(const json::Value &args);
+    json::Value ToolUiaTree(const json::Value &args);
+    json::Value ToolUiaFind(const json::Value &args);
+    json::Value ToolUiaElement(const json::Value &args);
+    json::Value ToolUiaUnderCursor(const json::Value &args);
+    json::Value ToolUiaHighlight(const json::Value &args);
+    json::Value ToolNavigate(const json::Value &args);
+
     json::Value ToolGhydraStatus(const json::Value &args);
     json::Value ToolGhydraDecompile(const json::Value &args);
     json::Value ToolGhydraXrefs(const json::Value &args);
@@ -122,6 +132,8 @@ private:
     WebUiServer *web_ui_ = nullptr;
     DapServer *dap_server_ = nullptr;
     SecurityPolicy security_;
+    UiaInspector uia_;
+    LspClient lsp_;
 };
 
 } // namespace hub

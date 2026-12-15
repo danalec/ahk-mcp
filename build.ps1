@@ -77,7 +77,11 @@ $hubSrc = @(
     'src\hub\tools_exec.cpp',
     'src\hub\tools_debug.cpp',
     'src\hub\tools_ghydra.cpp',
-    'src\hub\tools_context.cpp'
+    'src\hub\tools_context.cpp',
+    'src\hub\uia_inspector.cpp',
+    'src\hub\tools_uia.cpp',
+    'src\hub\lsp_client.cpp',
+    'src\hub\tools_navigate.cpp'
 ) -join ' '
 
 $agentSrc = @(
@@ -101,7 +105,7 @@ $bat64 = Join-Path $env:TEMP ("build-ahk64-" + [guid]::NewGuid().ToString('N') +
     "call `"$Vcvars64`" >`"$vcvarsLog64`" 2>&1",
     "if errorlevel 1 (type `"$vcvarsLog64`" & exit /b 1)",
     "cd /d `"$root`"",
-    "cl $cflags /Fo:bin\obj64\ /Fe:bin\ahk-mcp.exe $commonSrc $hubSrc /link user32.lib advapi32.lib version.lib bcrypt.lib ws2_32.lib winhttp.lib shell32.lib",
+    "cl $cflags /Fo:bin\obj64\ /Fe:bin\ahk-mcp.exe $commonSrc $hubSrc /link user32.lib advapi32.lib version.lib bcrypt.lib ws2_32.lib winhttp.lib shell32.lib ole32.lib oleaut32.lib dwmapi.lib gdi32.lib",
     'if errorlevel 1 exit /b 1',
     "cl $cflags /Fo:bin\obj64\ /Fe:bin\ahk-mcp-launch-x64.exe $commonSrc src\launcher\launcher.cpp /link user32.lib advapi32.lib version.lib bcrypt.lib",
     'if errorlevel 1 exit /b 1',

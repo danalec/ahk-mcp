@@ -25,7 +25,7 @@ Copy [`oracles.example.json`](../oracles.example.json) to `oracles.json` (gitign
   - `--rust-ahk-sha256 <hex>` / `AHK_MCP_RUST_AHK_SHA256` / `security.rustAhkSha256` and `--no-rust-desktop-isolation` / `security.isolateRustDesktop`
 - **Live runtime updates (`oracle_config`)**: inspect, set, swap hashes (`sha256` or `adopt_current_hash: true`), clear back to defaults, reload `profiles/*.json`, or persist changes to `oracles.json` without restarting `ahk-mcp.exe`.
 - `--upstream <name>=<command line | http(s)://url | tcp://host:port | {json spec}>` (repeatable) — aggregate a third-party MCP server (see below).
-- `--tool-profile <full|compact>` or `AHK_MCP_TOOL_PROFILE` (or `"toolProfile"` in `oracles.json`; defaults to `full`): `compact` limits `tools/list` to 9 core tools (`version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, `pipeline_run`) while keeping all 50 built-ins and `"exposure": "deferred"` upstream tools searchable via `tool_search` and callable via `tool_call` / `pipeline_run`.
+- `--tool-profile <full|compact>` or `AHK_MCP_TOOL_PROFILE` (or `"toolProfile"` in `oracles.json`; defaults to `full`): `compact` limits `tools/list` to 9 core tools (`version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, `pipeline_run`) while keeping all 57 built-ins and `"exposure": "deferred"` upstream tools searchable via `tool_search` and callable via `tool_call` / `pipeline_run`.
 - `--max-inline-bytes <bytes>` or `AHK_MCP_MAX_INLINE_BYTES` (defaults to `12288` in `compact` profile, `0`/disabled in `full` unless configured via `"artifacts": { "maxInlineBytes": ... }`), `--max-artifact-bytes <bytes>` (default 64 MiB LRU RAM cap), and `--artifacts-dir <dir>` / `AHK_MCP_ARTIFACTS_DIR` (optional disk persistence for cross-process `artifactId` sharing). Pass `"inline": true` on any `tools/call` to bypass spilling.
 - **Interactive Debugger, Live Inspector UI & DAP flags** (see [interactive-debugger.md](./interactive-debugger.md)):
   - `--dap` (standalone stdio Debug Adapter Protocol) or `--dap-tcp <host:port>` (loopback TCP DAP, default `127.0.0.1:4711`)
@@ -66,9 +66,9 @@ The recommended GhydraMCP server for `ahk-mcp`'s Ghidra reverse-engineering tool
 - When Ghidra is running with the `GhydraMCP` extension active on its default loopback port range, `ahk-mcp.exe` automatically discovers it on `127.0.0.1:8192..8207`.
 - To target a specific instance or non-default port, pass `--ghydra-url http://127.0.0.1:<port>` or set `GHYDRA_MCP_URL`.
 
-## Exposed MCP Tools (50 built-in + upstream tools)
+## Exposed MCP Tools (57 built-in + upstream tools)
 
-When `--tool-profile compact` is active, `tools/list` exposes the **9 core tools**: `version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, and `pipeline_run`. All 50 built-ins remain discoverable via `tool_search` and callable via `tool_call` or `pipeline_run`.
+When `--tool-profile compact` is active, `tools/list` exposes the **9 core tools**: `version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, and `pipeline_run`. All 57 built-ins remain discoverable via `tool_search` and callable via `tool_call` or `pipeline_run`.
 
 | Category | Tools |
 |---|---|
@@ -82,3 +82,26 @@ When `--tool-profile compact` is active, `tools/list` exposes the **9 core tools
 | Runtime Inspection, Memory & Eval | `symbols_list`, `runtime_inspect` (`aspect`: `hotkeys`\|`key_history`\|`all`), `gui_render`, `modules_list`, `memory_read`, `eval`, `call` |
 | Hardware Watchpoints & Diff | `watchpoint_set`, `watchpoint_remove`, `diff_trace`, `rust_ahk_surface` |
 | Optional [GhydraMCP](https://github.com/TeskesLab/GhydraMCP/) Bridge | `ghydra_status`, `ghydra_decompile`, `ghydra_xrefs`, `ghydra_sync_crash`, `ghydra_discover_profile` |
+| Read-Only UIA Inspection | `uia_windows`, `uia_tree`, `uia_find`, `uia_element`, `uia_under_cursor`, `uia_highlight` |
+| Source Navigation (clean-room LSP) | `navigate` (`symbols`\|`definition`\|`references`\|`hover`\|`workspace_symbols`\|`rename`) |
+
+### Read-Only UIA Inspection (`uia_*`)
+
+Native Win32 COM UI Automation client in the hub — no AHK dependency, dialect-independent. Strictly read-only: reads properties and pattern availability/live state, never invokes a control pattern or sends input. `uia_highlight` draws only our own click-through, auto-expiring overlay.
+
+Durable `@path` selectors survive app restarts (property chains, not RuntimeIds):
+
+```
+Window/Pane/Button"Save"        # Name discriminator
+Window/Pane/Button#SaveBtn      # AutomationId
+Window/Pane/Button$NativeButton # ClassName
+Window/Pane/Button"Save":2      # 2nd occurrence
+```
+
+`/ : " # $ %` inside values are percent-encoded. Workflow: `uia_windows → uia_tree → uia_find/uia_element → uia_highlight`. Walks are bounded (depth/node caps, hard timeout) so a hung target cannot stall the stdio loop. Empty/minimized/cloaked/elevated windows are reported with a hint rather than as a bug.
+
+### Source Navigation (`navigate`)
+
+Clean-room LSP client written from the LSP specification. The THQBY AutoHotkey v2 language server (LGPL-3.0) is spawned as a **separate process** — the same arm's-length pattern as the GPL AutoHotkey oracles. It is never bundled or committed: it is user-installed (auto-discovered in the VS Code extensions dirs) or runtime-fetched into gitignored `oracles/lsp/`. No server source is read or copied.
+
+Actions: `symbols`, `definition`, `references`, `hover`, `workspace_symbols`, `rename` (preview-only — no files written). Positions are 1-based. `engine`: `auto` (default), `lsp` (require server), `text` (force the approximate text-search fallback, marked `approximate: true`). Without a server/node, navigation falls back to approximate text search automatically. `debug_raw: true` includes the raw LSP result for diagnostics. `server_path`/`node_path` override auto-discovery.

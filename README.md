@@ -9,7 +9,7 @@
 Debug scripts silently with zero popup interruptions, visualize hotkeys and profiler hotspots live in your browser (**Evangelion UI** + 13 hardware themes), inspect processes with a floating VST patchbay monitor, or connect any MCP / DAP client cleanly.
 
 - **Docs:** [`docs/setup-by-os.md`](./docs/setup-by-os.md) · **Live Inspector & DAP:** [`docs/interactive-debugger.md`](./docs/interactive-debugger.md)
-- **Monitor Guide:** [`docs/monitor.md`](./docs/monitor.md) · **Tools (50 built-ins):** [`docs/configuration.md`](./docs/configuration.md)
+- **Monitor Guide:** [`docs/monitor.md`](./docs/monitor.md) · **Tools (57 built-ins):** [`docs/configuration.md`](./docs/configuration.md)
 - **Companion Rust interpreter:** [`danalec/ahk`](https://github.com/danalec/ahk) · **Downloads:** [GitHub Releases](https://github.com/danalec/ahk-mcp/releases/latest)
 
 ---
@@ -53,7 +53,7 @@ Debug scripts silently with zero popup interruptions, visualize hotkeys and prof
 3. **Connect your MCP or DAP client** (Antigravity, Claude Desktop, Neovim, Zed):
 
    ```powershell
-   # Low-token MCP server (9 core tools + search for all 50):
+   # Low-token MCP server (9 core tools + search for all 57):
    .\bin\ahk-mcp.exe --tool-profile compact
    # Standalone DAP adapter, or Co-Debug (MCP + Browser UI + DAP TCP together):
    .\bin\ahk-mcp.exe --dap
@@ -70,7 +70,7 @@ Verify all 21 regression suites locally with `python -I test\run.py`.
 - **Zero-Popup & Memory-Only GUI Debugging**: Intercepts `MsgBox`/error popups in-process and renders GUIs strictly in memory by default (`"Render Window Now"` / `gui_render` reveals windows on demand).
 - **First-Class `key_history`, Hook Virtualization & `KeyManager.ahk`**: Allocation-free 4096-entry KeyHistory/Hotkey/Hook tracker (`key_history`), `block_hooks` virtualization, live `toggle_hooks`/`reclaim_hooks`, deterministic `WM_HOTKEY`/`KBDLLHOOKSTRUCT` injection, static + cross-script conflict detection, and a modular AHK v2 layer framework ([`tools/ahk/KeyManager.ahk`](./tools/ahk/README.md)).
 - **Deep Live Instrumentation**: DBGp debugging (`eval`, `call`, conditional/hit-count/logpoints, live attach), inline prologue flight recorder & QPC profiler, Win32/COM/`DllCall` boundary tracing, `DR0–DR3` watchpoints, VEH crash telemetry, and optional [GhydraMCP](https://github.com/TeskesLab/GhydraMCP/) REST integration (recommended Ghidra bridge).
-- **Context-Efficient MCP Aggregator (`50` built-in tools)**: `--tool-profile compact` shows **9 core tools** while keeping all 50 built-ins searchable via BM25/embedding `tool_search`, `ArtifactStore` RAM spilling (`artifact_query`), parallel DAG orchestration (`pipeline_run`), and upstream MCP aggregation (`<prefix>__<tool>`).
+- **Context-Efficient MCP Aggregator (`57` built-in tools)**: `--tool-profile compact` shows **9 core tools** while keeping all 57 built-ins searchable via BM25/embedding `tool_search`, `ArtifactStore` RAM spilling (`artifact_query`), parallel DAG orchestration (`pipeline_run`), and upstream MCP aggregation (`<prefix>__<tool>`).
 - **Hardened by Security 3-Lite & Native Packaging**: Elastic RAM Job limits, secret env-var sanitization, optional Low Integrity desktops (`S-1-16-4096`), `--lock-config`, and native WiX 7 `.msi` + dark-theme `-setup.exe` installers ([`packaging/README.md`](./packaging/README.md)).
 
 ---
@@ -82,7 +82,7 @@ Verify all 21 regression suites locally with `python -I test\run.py`.
 | [Setup by OS](./docs/setup-by-os.md) | Prebuilt installers (`install.ps1` / `install.sh` / `-setup.exe`), **Windows**, **WSL2**, **Linux / FreeBSD**, **macOS**, and IDE configs |
 | [Interactive Debugger & Multi-Client Co-Debugging](./docs/interactive-debugger.md) | 1-click browser launcher, 14 themes, Live Inspector (`--ui`), native DAP (`--dap`/`--dap-tcp`), Time-Travel export & Co-Debugging |
 | [VST-Patchbay Monitor](./docs/monitor.md) | Floating Rust GUI (`ahk-mcp-monitor`), `[UI]` shortcut, 14 themes, Mini-Rack, CLI flags & tray controls |
-| [Configuration & MCP Tools](./docs/configuration.md) | CLI flags, `oracles.json`, Tool RAG, Artifact Store, DAG pipelines, upstreams & all 50 tools |
+| [Configuration & MCP Tools](./docs/configuration.md) | CLI flags, `oracles.json`, Tool RAG, Artifact Store, DAG pipelines, upstreams & all 57 tools |
 | [Oracles & Verified Checksums](./docs/oracles-and-checksums.md) | `fetch-oracles.ps1`, custom install mapping, verified SHA-256 table & `profiles/*.json` |
 | [Windows Installer Packaging](./packaging/README.md) | Building `.msi` and dark-theme `-setup.exe` with `packaging\build-installer.ps1` |
 | [Architecture & Verification](./docs/architecture.md) | Native payload internals, IPC/DBGp invariants, side effects, build details & test suites |

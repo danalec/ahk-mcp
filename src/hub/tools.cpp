@@ -325,6 +325,11 @@ json::Value ToolRegistry::CallTool(const std::string &name, const json::Value &a
     if (name == "uia_under_cursor") return ToolUiaUnderCursor(args);
     if (name == "uia_highlight") return ToolUiaHighlight(args);
     if (name == "navigate") return ToolNavigate(args);
+    if (name == "doc_search") return ToolDocSearch(args);
+    if (name == "library_list") return ToolLibraryList(args);
+    if (name == "library_info") return ToolLibraryInfo(args);
+    if (name == "library_search") return ToolLibrarySearch(args);
+    if (name == "library_import") return ToolLibraryImport(args);
     if (name == "ghydra_status") return ToolGhydraStatus(args);
     if (name == "ghydra_decompile") return ToolGhydraDecompile(args);
     if (name == "ghydra_xrefs") return ToolGhydraXrefs(args);

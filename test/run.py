@@ -33,6 +33,8 @@ SUITES = [
     ("Gate 22: Clean-Room Source Navigation (navigate / THQBY LSP)", "test_navigate.py"),
     ("Gate 23: MCP Protocol Extensions (resources/prompts/completion/elicitation)", "test_protocol_ext.py"),
     ("Gate 24: Async Tasks (tools/call task augmentation)", "test_tasks.py"),
+    ("Gate 25: Documentation Search (doc_search + ahk://docs resources)", "test_docs.py"),
+    ("Gate 26: Library Catalog (library_list/info/search/import)", "test_library.py"),
 ]
 
 

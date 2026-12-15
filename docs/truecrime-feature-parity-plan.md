@@ -348,7 +348,13 @@ for the P1 items. Implementation status on this branch:
   capabilities, tool annotations/title/outputSchema/structuredContent, prompts,
   completion, resources (list/templates/read/subscribe + updated poller),
   elicitation gating of destructive ops, and async tasks (Gate 23 + Gate 24).
-- Remaining P2 (docs search + library catalog) and P4 items not yet started.
+- **P2 docs search + library catalog implemented and gated** — `doc_search`
+  (BM25 over a runtime-fetched, never-bundled corpus; `tools/fetch_docs.py`) +
+  `ahk://docs/*` resources (Gate 25, incl. live proof vs the real 1222-entry
+  corpus), and `library_list/info/search/import` (Gate 26; import preview-only
+  by default). Tool count 57 → 62.
+- P4 items (file tools, active-file, watch validation, REPL, VS Code, ops/
+  ecosystem) remain deferred per the owner's ranking.
 
 ### Phase 0 — Immediate parity via aggregation (no code, S)
 

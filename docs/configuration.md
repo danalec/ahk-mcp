@@ -25,7 +25,7 @@ Copy [`oracles.example.json`](../oracles.example.json) to `oracles.json` (gitign
   - `--rust-ahk-sha256 <hex>` / `AHK_MCP_RUST_AHK_SHA256` / `security.rustAhkSha256` and `--no-rust-desktop-isolation` / `security.isolateRustDesktop`
 - **Live runtime updates (`oracle_config`)**: inspect, set, swap hashes (`sha256` or `adopt_current_hash: true`), clear back to defaults, reload `profiles/*.json`, or persist changes to `oracles.json` without restarting `ahk-mcp.exe`.
 - `--upstream <name>=<command line | http(s)://url | tcp://host:port | {json spec}>` (repeatable) — aggregate a third-party MCP server (see below).
-- `--tool-profile <full|compact>` or `AHK_MCP_TOOL_PROFILE` (or `"toolProfile"` in `oracles.json`; defaults to `full`): `compact` limits `tools/list` to 9 core tools (`version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, `pipeline_run`) while keeping all 57 built-ins and `"exposure": "deferred"` upstream tools searchable via `tool_search` and callable via `tool_call` / `pipeline_run`.
+- `--tool-profile <full|compact>` or `AHK_MCP_TOOL_PROFILE` (or `"toolProfile"` in `oracles.json`; defaults to `full`): `compact` limits `tools/list` to 9 core tools (`version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, `pipeline_run`) while keeping all 62 built-ins and `"exposure": "deferred"` upstream tools searchable via `tool_search` and callable via `tool_call` / `pipeline_run`.
 - `--max-inline-bytes <bytes>` or `AHK_MCP_MAX_INLINE_BYTES` (defaults to `12288` in `compact` profile, `0`/disabled in `full` unless configured via `"artifacts": { "maxInlineBytes": ... }`), `--max-artifact-bytes <bytes>` (default 64 MiB LRU RAM cap), and `--artifacts-dir <dir>` / `AHK_MCP_ARTIFACTS_DIR` (optional disk persistence for cross-process `artifactId` sharing). Pass `"inline": true` on any `tools/call` to bypass spilling.
 - **Interactive Debugger, Live Inspector UI & DAP flags** (see [interactive-debugger.md](./interactive-debugger.md)):
   - `--dap` (standalone stdio Debug Adapter Protocol) or `--dap-tcp <host:port>` (loopback TCP DAP, default `127.0.0.1:4711`)
@@ -66,9 +66,9 @@ The recommended GhydraMCP server for `ahk-mcp`'s Ghidra reverse-engineering tool
 - When Ghidra is running with the `GhydraMCP` extension active on its default loopback port range, `ahk-mcp.exe` automatically discovers it on `127.0.0.1:8192..8207`.
 - To target a specific instance or non-default port, pass `--ghydra-url http://127.0.0.1:<port>` or set `GHYDRA_MCP_URL`.
 
-## Exposed MCP Tools (57 built-in + upstream tools)
+## Exposed MCP Tools (62 built-in + upstream tools)
 
-When `--tool-profile compact` is active, `tools/list` exposes the **9 core tools**: `version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, and `pipeline_run`. All 57 built-ins remain discoverable via `tool_search` and callable via `tool_call` or `pipeline_run`.
+When `--tool-profile compact` is active, `tools/list` exposes the **9 core tools**: `version`, `check`, `run`, `oracle_config`, `key_history`, `tool_search`, `tool_call`, `artifact_query`, and `pipeline_run`. All 62 built-ins remain discoverable via `tool_search` and callable via `tool_call` or `pipeline_run`.
 
 | Category | Tools |
 |---|---|
@@ -84,6 +84,8 @@ When `--tool-profile compact` is active, `tools/list` exposes the **9 core tools
 | Optional [GhydraMCP](https://github.com/TeskesLab/GhydraMCP/) Bridge | `ghydra_status`, `ghydra_decompile`, `ghydra_xrefs`, `ghydra_sync_crash`, `ghydra_discover_profile` |
 | Read-Only UIA Inspection | `uia_windows`, `uia_tree`, `uia_find`, `uia_element`, `uia_under_cursor`, `uia_highlight` |
 | Source Navigation (clean-room LSP) | `navigate` (`symbols`\|`definition`\|`references`\|`hover`\|`workspace_symbols`\|`rename`) |
+| Documentation Search | `doc_search` (BM25 over a runtime-fetched corpus) |
+| Library Catalog | `library_list`, `library_info`, `library_search`, `library_import` |
 
 ### Read-Only UIA Inspection (`uia_*`)
 
@@ -105,6 +107,19 @@ Window/Pane/Button"Save":2      # 2nd occurrence
 Clean-room LSP client written from the LSP specification. The THQBY AutoHotkey v2 language server (LGPL-3.0) is spawned as a **separate process** — the same arm's-length pattern as the GPL AutoHotkey oracles. It is never bundled or committed: it is user-installed (auto-discovered in the VS Code extensions dirs) or runtime-fetched into gitignored `oracles/lsp/`. No server source is read or copied.
 
 Actions: `symbols`, `definition`, `references`, `hover`, `workspace_symbols`, `rename` (preview-only — no files written). Positions are 1-based. `engine`: `auto` (default), `lsp` (require server), `text` (force the approximate text-search fallback, marked `approximate: true`). Without a server/node, navigation falls back to approximate text search automatically. `debug_raw: true` includes the raw LSP result for diagnostics. `server_path`/`node_path` override auto-discovery.
+
+### Documentation Search (`doc_search`)
+
+BM25 search (reusing the tool-RAG tokenizer) over an AutoHotkey documentation corpus loaded **at runtime** from `oracles/docs/ahk_docs.json` (or `AHK_MCP_DOCS_FILE`, or a per-call `corpus` path). The corpus is **never bundled** — AHK documentation is GPL-derived and this repo is Apache-2.0 with zero bundled AHK content. Fetch it with `python tools/fetch_docs.py` (downloads the MIT-licensed TrueCrime consolidated JSON and converts it; `--from-local <json>` works offline). When absent, `doc_search` returns an actionable fetch hint. Args: `query` (required), `kind` (`Function`/`Variable`/`Class`/`Method`/...), `limit`, `corpus`. Read-only views are exposed as `ahk://docs/{functions,variables,classes,methods}` resources.
+
+### Library Catalog (`library_*`)
+
+Scans `.ahk` libraries in configured directories (`dirs` arg, else `AHK_MCP_LIB_DIRS` `;`-separated, else default `Lib` dirs) and heuristically extracts functions, classes, methods, hotkeys, labels and `#Include` dependencies.
+
+- `library_list` — libraries with symbol counts, classes and includes; `query`/`category` filters.
+- `library_info` — full symbol list for one library (`name` or `path`).
+- `library_search` — fuzzy symbol search across libraries (exact match ranked above substring).
+- `library_import` — copy a library into `target_dir` with a provenance/attribution header. **Preview by default** (`applied:false`); `apply:true` writes and refuses silent overwrite unless `overwrite:true`.
 
 ## MCP Protocol Extensions
 

@@ -5,7 +5,9 @@
 #include "../common/json.h"
 #include "artifact_store.h"
 #include "dag.h"
+#include "docs_index.h"
 #include "ghydra_client.h"
+#include "library_catalog.h"
 #include "lsp_client.h"
 #include "router.h"
 #include "rust_ahk_client.h"
@@ -49,6 +51,9 @@ public:
     void SetSecurityPolicy(const SecurityPolicy &policy) { security_ = policy; router_.SetLockConfig(policy.lock_config); }
 
     static bool IsCompactCoreTool(const std::string &name);
+
+    // Read-only docs resource view (used by the protocol resource handlers).
+    json::Value DocsResource(const std::string &kind);
 
 private:
     json::Value ToolVersion(const json::Value &args);
@@ -103,6 +108,11 @@ private:
     json::Value ToolUiaUnderCursor(const json::Value &args);
     json::Value ToolUiaHighlight(const json::Value &args);
     json::Value ToolNavigate(const json::Value &args);
+    json::Value ToolDocSearch(const json::Value &args);
+    json::Value ToolLibraryList(const json::Value &args);
+    json::Value ToolLibraryInfo(const json::Value &args);
+    json::Value ToolLibrarySearch(const json::Value &args);
+    json::Value ToolLibraryImport(const json::Value &args);
 
     json::Value ToolGhydraStatus(const json::Value &args);
     json::Value ToolGhydraDecompile(const json::Value &args);
@@ -134,6 +144,8 @@ private:
     SecurityPolicy security_;
     UiaInspector uia_;
     LspClient lsp_;
+    DocsIndex docs_;
+    LibraryCatalog libs_;
 };
 
 } // namespace hub

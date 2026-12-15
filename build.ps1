@@ -82,7 +82,11 @@ $hubSrc = @(
     'src\hub\tools_uia.cpp',
     'src\hub\lsp_client.cpp',
     'src\hub\tools_navigate.cpp',
-    'src\hub\protocol_ext.cpp'
+    'src\hub\protocol_ext.cpp',
+    'src\hub\docs_index.cpp',
+    'src\hub\library_catalog.cpp',
+    'src\hub\tools_docs.cpp',
+    'src\hub\tools_library.cpp'
 ) -join ' '
 
 $agentSrc = @(

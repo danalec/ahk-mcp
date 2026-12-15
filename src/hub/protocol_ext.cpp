@@ -357,6 +357,10 @@ json::Value ResourcesList(ToolRegistry &registry)
     add("ahk://oracles", "Oracles", "Configured AutoHotkey oracles and checksums.", "application/json");
     add("ahk://sessions", "Debug Sessions", "Active and completed debug sessions.", "application/json");
     add("ahk://tools", "Tool Catalog", "All built-in tool schemas.", "application/json");
+    add("ahk://docs/functions", "AHK Functions", "Built-in functions (runtime-fetched corpus).", "application/json");
+    add("ahk://docs/variables", "AHK Variables", "Built-in variables (runtime-fetched corpus).", "application/json");
+    add("ahk://docs/classes", "AHK Classes", "Built-in classes (runtime-fetched corpus).", "application/json");
+    add("ahk://docs/methods", "AHK Methods", "Built-in methods (runtime-fetched corpus).", "application/json");
     for (const auto &t : kTemplates)
     {
         std::string uri = std::string("ahk://templates/") + t.slug;
@@ -386,6 +390,9 @@ bool ResourceExists(const std::string &uri, ToolRegistry &registry)
     (void)registry;
     if (uri == "ahk://system/info" || uri == "ahk://oracles" ||
         uri == "ahk://sessions" || uri == "ahk://tools")
+        return true;
+    if (uri == "ahk://docs/functions" || uri == "ahk://docs/variables" ||
+        uri == "ahk://docs/classes" || uri == "ahk://docs/methods")
         return true;
     if (uri.rfind("ahk://templates/", 0) == 0)
     {
@@ -421,6 +428,17 @@ json::Value ResourceRead(const std::string &uri, ToolRegistry &registry)
         else if (uri == "ahk://tools")
         {
             text = json::Dump(registry.AllToolsList());
+        }
+        else if (uri.rfind("ahk://docs/", 0) == 0)
+        {
+            std::string slug = uri.substr(11);
+            std::string kind;
+            if (slug == "functions") kind = "Function";
+            else if (slug == "variables") kind = "Variable";
+            else if (slug == "classes") kind = "Class";
+            else if (slug == "methods") kind = "Method";
+            else return Err("unknown resource: " + uri);
+            text = json::Dump(registry.DocsResource(kind));
         }
         else if (uri.rfind("ahk://session/", 0) == 0 &&
                  uri.size() > 9 && uri.substr(uri.size() - 9) == "/timeline")

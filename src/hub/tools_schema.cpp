@@ -1,4 +1,4 @@
-// MCP tool schemas for ToolRegistry (57 built-in tools).
+// MCP tool schemas for ToolRegistry (62 built-in tools).
 
 #include "tools_internal.h"
 
@@ -546,6 +546,45 @@ json::Value ToolRegistry::AllToolsList() const
         props.Set("engine", Prop("string", "auto (default) | lsp (require server) | text (force approximate fallback)"));
         props.Set("debug_raw", Prop("boolean", "Include the raw LSP result (diagnostics)"));
         list.Push(MakeTool("navigate", "Source navigation via a clean-room LSP client (THQBY v2 server spawned as an external process): symbols, definition, references, hover, workspace symbols, rename preview. Falls back to approximate text search (marked approximate) when no server is available.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("query", Prop("string", "Search terms (BM25 over name/signature/description)"));
+        props.Set("kind", Prop("string", "Filter by kind: Function | Variable | Class | Method"));
+        props.Set("limit", Prop("integer", "Max ranked matches (default 10, 1..100)"));
+        props.Set("corpus", Prop("string", "Corpus JSON path (else AHK_MCP_DOCS_FILE or oracles/docs/ahk_docs.json)"));
+        list.Push(MakeTool("doc_search", "Search a runtime-loaded AutoHotkey documentation corpus (BM25). The corpus is fetched at runtime into gitignored oracles/docs/ (never bundled); returns a fetch hint when absent.", std::move(props), {"query"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("query", Prop("string", "Filter libraries by name/description/category substring"));
+        props.Set("category", Prop("string", "Filter by category (parent directory name)"));
+        props.Set("dirs", Prop("array", "Library directories to scan (else AHK_MCP_LIB_DIRS or default Lib dirs)"));
+        list.Push(MakeTool("library_list", "List AutoHotkey libraries (.ahk) in configured directories with symbol counts, classes and #Include dependencies.", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("name", Prop("string", "Library name (filename without extension)"));
+        props.Set("path", Prop("string", "Library file path (alternative to name)"));
+        props.Set("dirs", Prop("array", "Library directories to scan"));
+        list.Push(MakeTool("library_info", "Detailed metadata for one library: functions, classes, methods, hotkeys, labels and #Include dependencies (heuristic parse).", std::move(props), {}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("query", Prop("string", "Symbol name substring to search across libraries"));
+        props.Set("limit", Prop("integer", "Max ranked matches (default 20, 1..100)"));
+        props.Set("dirs", Prop("array", "Library directories to scan"));
+        list.Push(MakeTool("library_search", "Fuzzy symbol search across all scanned libraries (exact match ranked above substring).", std::move(props), {"query"}));
+    }
+    {
+        json::Value props = json::Value::Object();
+        props.Set("name", Prop("string", "Library name to import"));
+        props.Set("path", Prop("string", "Library file path (alternative to name)"));
+        props.Set("target_dir", Prop("string", "Destination directory for the copied library"));
+        props.Set("dirs", Prop("array", "Library directories to scan for the source"));
+        props.Set("apply", Prop("boolean", "Actually write the copy (default false = preview only)"));
+        props.Set("overwrite", Prop("boolean", "Allow replacing an existing destination file (default false)"));
+        list.Push(MakeTool("library_import", "Import (copy) a library into target_dir with a provenance/attribution header. Preview by default; apply:true writes, refuses silent overwrite unless overwrite:true.", std::move(props), {"target_dir"}));
     }
 
     json::Value out = json::Value::Object();

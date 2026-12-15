@@ -109,6 +109,10 @@ std::string BuiltinDomainTags(const std::string &name)
         return "uia automation ui inspection window control element tree selector path highlight cursor accessibility read-only live inspect find";
     if (name == "navigate")
         return "navigate lsp thqby definition references rename hover symbols workspace source code intelligence goto language server";
+    if (name == "doc_search")
+        return "docs documentation search reference builtin function variable class method manual help bm25";
+    if (name.rfind("library_", 0) == 0)
+        return "library catalog lib import include symbols functions classes scan search dependency";
     return std::string();
 }
 

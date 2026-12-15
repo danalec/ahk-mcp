@@ -324,12 +324,15 @@ def main():
                     if rt7.get("bridgeReady"):
                         break
                 time.sleep(2)
-                guis = c.tool("runtime_inspect", {"session_id": s7, "aspect": "guis"})
+                guis = c.tool("gui_render", {"session_id": s7, "action": "list"})
                 gl = guis.get("guis", [])
                 check("gui_render suppresses script Gui (memory-only)",
-                      guis.get("renderGui") is False
+                      guis.get("ok") is True
                       and any(g.get("suppressedShow") and ".ahk" in g.get("title", "") for g in gl),
                       repr([g for g in gl if g.get("suppressedShow")]))
+                cfg = c.tool("gui_render", {"session_id": s7, "action": "configure", "render_gui": True})
+                check("gui_render configure render_gui", cfg.get("ok") is True and cfg.get("renderGui") is True,
+                      repr(cfg.get("renderGui")))
                 c.tool("debug_terminate", {"session_id": s7})
 
             # 4g. diff_trace: two identical Keysharp runs capture the line trace (via /Debug

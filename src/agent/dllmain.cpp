@@ -292,6 +292,32 @@ json::Value HandleCommand(const json::Value &req)
             dlgs = g_dialogs;
         }
 
+        // Keysharp GUIs are WinForms windows tracked by the inline user32 hooks; the AHK
+        // inspector does not know them, so list from the shield's tracked windows.
+        auto gui_windows = [&](bool inspect) -> json::Value {
+            if (!g_is_keysharp)
+                return inspector::InspectGuiWindows(target_hwnd, inspect, dlgs);
+            json::Value out = json::Value::Object();
+            out.Set("ok", json::Value::Bool(true));
+            out.Set("renderGui", json::Value::Bool(iat_shield::GetRenderGui()));
+            json::Value arr = json::Value::Array();
+            for (const auto &w : iat_shield::SnapshotTrackedWindows())
+            {
+                if (target_hwnd && w.hwnd != target_hwnd)
+                    continue;
+                json::Value g = json::Value::Object();
+                char hb[32];
+                snprintf(hb, sizeof(hb), "0x%llX", (unsigned long long)(uintptr_t)w.hwnd);
+                g.Set("hwnd", json::Value::String(hb));
+                g.Set("class", json::Value::String(enc::WideToUtf8(w.cls)));
+                g.Set("title", json::Value::String(enc::WideToUtf8(w.title)));
+                g.Set("suppressedShow", json::Value::Bool(w.suppressed_show));
+                arr.Push(std::move(g));
+            }
+            out.Set("guis", std::move(arr));
+            return out;
+        };
+
         json::Value data = json::Value::Object();
         if (action == "configure")
         {
@@ -307,23 +333,23 @@ json::Value HandleCommand(const json::Value &req)
                 g_cfg.suppress_all_dialogs = sd ? 1u : 0u;
                 iat_shield::SetSuppressAll(sd);
             }
-            data = inspector::InspectGuiWindows(target_hwnd, false, dlgs);
+            data = gui_windows(false);
         }
         else if (action == "show" || action == "hide")
         {
             bool vis = (action == "show");
             bool rendered = iat_shield::RenderWindow(target_hwnd, vis);
-            data = inspector::InspectGuiWindows(target_hwnd, false, dlgs);
+            data = gui_windows(false);
             data.Set("rendered", json::Value::Bool(rendered));
             data.Set("requestedVisible", json::Value::Bool(vis));
         }
         else if (action == "inspect")
         {
-            data = inspector::InspectGuiWindows(target_hwnd, true, dlgs);
+            data = gui_windows(true);
         }
         else
         {
-            data = inspector::InspectGuiWindows(target_hwnd, false, dlgs);
+            data = gui_windows(false);
         }
         data.Set("action", json::Value::String(action));
         data.Set("type", json::Value::String("reply"));

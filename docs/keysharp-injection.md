@@ -101,6 +101,7 @@ implemented by Keysharp and verified in its source, not exercised by the gate.
 | dialog shield (script MsgBox) | the IAT shield already intercepts Keysharp's MsgBox through a dialog path (suppresses it, but mis-extracts the text as the script name and returns IDCANCEL); the inline trampoline on `user32!MessageBoxW/A/ExW/ExA` additionally intercepts the direct P/Invoke call, capturing the **real message text and the correct button (IDOK)** | full | Gate 22 |
 | dialog shield (error/warning forms) | inline hook of the JITted body of `ErrorDialog.Run` (the custom WinForms modal, not MessageBox); headless the detour returns `ErrorDialogResult.Continue` without showing, so the script runs past the warning | full | Gate 22 |
 | memory_read | generic `VirtualQuery` + SEH-guarded read at any committed address (no AHK layout dependency); works for Keysharp unchanged | full | Gate 22 |
+| gui_render (memory-only GUI) | inline user32 hooks (`CreateWindowExW`/`ShowWindow`/`ShowWindowAsync`/`SetWindowPos`) reuse the IAT shield's GUI detours; `render_gui=False` suppresses WinForms `Gui.Show()`; tracked windows via `runtime_inspect aspect:"guis"` | full (suppression + list) | Gate 22 |
 | eval | CLR bridge: runtime-import of an expression thunk reopening `__Main` (reads live globals), invoked on the script thread (inline while paused) | full | Gate 22 |
 | call | same path as eval (`Func(args…)` with AHK-literal arguments) | full | Gate 22 |
 

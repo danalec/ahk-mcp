@@ -52,6 +52,7 @@ KS_LOOP = '#ErrorStdOut\n#SingleInstance Off\nLoop {\n    Sleep(50)\n}\n'
 KS_MSGBOX = '#ErrorStdOut\n#SingleInstance Off\nMsgBox("should be suppressed")\nFileAppend("after-msgbox", "*")\n'
 KS_WARN = '#SingleInstance Off\nx := no_such_var_xyz\nFileAppend("after-warning", "*")\n'
 KS_EVAL_RUN = '#ErrorStdOut\n#SingleInstance Off\ng_count := 42\nLoop {\n    Sleep(50)\n}\n'
+KS_GUI = '#SingleInstance Off\ng := Gui()\ng.Add("Text",, "hello-mcp")\ng.Show()\nSleep(3000)\n'
 
 
 def main():
@@ -308,6 +309,27 @@ def main():
                       pg.get("ok") is True and any(h.get("hits", 0) > 0 and h.get("line", 0) > 0 for h in hot),
                       repr(hot[:3]))
                 c.tool("debug_terminate", {"session_id": s6})
+
+            # 4f. gui_render: memory-only GUI. A WinForms Gui.Show() is suppressed headless
+            #     via the inline user32 ShowWindow hook (render_gui=False).
+            l7 = c.tool("debug_launch", {"source": KS_GUI, "interpreter": "keysharp",
+                                         "stop_on_entry": False, "headless": True, "render_gui": False})
+            s7 = l7.get("sessionId")
+            check("gui session running", l7.get("ok") is True and l7.get("state") == "running", repr(l7))
+            if s7:
+                for _ in range(40):
+                    time.sleep(0.3)
+                    rt7 = c.tool("runtime_inspect", {"session_id": s7})
+                    if rt7.get("bridgeReady"):
+                        break
+                time.sleep(2)
+                guis = c.tool("runtime_inspect", {"session_id": s7, "aspect": "guis"})
+                gl = guis.get("guis", [])
+                check("gui_render suppresses script Gui (memory-only)",
+                      guis.get("renderGui") is False
+                      and any(g.get("suppressedShow") and ".ahk" in g.get("title", "") for g in gl),
+                      repr([g for g in gl if g.get("suppressedShow")]))
+                c.tool("debug_terminate", {"session_id": s7})
 
         # 5. Live attach: external Keysharp started with /Debug (instrumented),
         #    hub asks it to connect out via Keysharp.exe --attach.

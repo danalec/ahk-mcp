@@ -1031,6 +1031,12 @@ bool InstallInlineUser32Hooks()
         {"MessageBoxA", (void *)&Hook_MessageBoxA, (void **)&g_orig_MessageBoxA},
         {"MessageBoxExW", (void *)&Hook_MessageBoxExW, (void **)&g_orig_MessageBoxExW},
         {"MessageBoxExA", (void *)&Hook_MessageBoxExA, (void **)&g_orig_MessageBoxExA},
+        // GUI rendering suppression (memory-only GUI): .NET WinForms creates/shows windows
+        // via P/Invoke, so the IAT GUI hooks miss them; hook the real user32 functions.
+        {"CreateWindowExW", (void *)&Hook_CreateWindowExW, (void **)&g_orig_CreateWindowExW},
+        {"ShowWindow", (void *)&Hook_ShowWindow, (void **)&g_orig_ShowWindow},
+        {"ShowWindowAsync", (void *)&Hook_ShowWindowAsync, (void **)&g_orig_ShowWindowAsync},
+        {"SetWindowPos", (void *)&Hook_SetWindowPos, (void **)&g_orig_SetWindowPos},
     };
     bool any = false;
     for (const auto &e : entries)

@@ -499,6 +499,26 @@ json::Value RuntimeInspect(const std::string &aspect)
     }
     if (aspect == "trace")
         return LineTraceJson(0, 1000);
+    if (aspect == "guis")
+    {
+        json::Value out = json::Value::Object();
+        out.Set("ok", json::Value::Bool(true));
+        out.Set("renderGui", json::Value::Bool(iat_shield::GetRenderGui()));
+        json::Value arr = json::Value::Array();
+        for (const auto &w : iat_shield::SnapshotTrackedWindows())
+        {
+            json::Value g = json::Value::Object();
+            char hb[32];
+            snprintf(hb, sizeof(hb), "0x%llX", (unsigned long long)(uintptr_t)w.hwnd);
+            g.Set("hwnd", json::Value::String(hb));
+            g.Set("class", json::Value::String(enc::WideToUtf8(w.cls)));
+            g.Set("title", json::Value::String(enc::WideToUtf8(w.title)));
+            g.Set("suppressedShow", json::Value::Bool(w.suppressed_show));
+            arr.Push(std::move(g));
+        }
+        out.Set("guis", std::move(arr));
+        return out;
+    }
     if (aspect == "dialog_status")
     {
         json::Value out = json::Value::Object();

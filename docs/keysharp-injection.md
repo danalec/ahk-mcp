@@ -105,7 +105,7 @@ implemented by Keysharp and verified in its source, not exercised by the gate.
 is not readiness. The hub does not gate the eval tool on it (the agent returns a graceful
 "bridge not ready" until the bridge passes its self-test); actual readiness is
 `runtime_inspect.evalReady`.
-| mem_trace (line/Win32 ring trace) | `DebugCheckpoint.Hit` only calls `Script.TheScript.debugger` — a single sealed `DebugSession` slot (`attachGate`/`IsAttached`); subscribing needs method patching. **Attempted** a Harmony postfix on `DebugCheckpoint.Hit`: Lib.Harmony 2.3.3 and 2.4.3 both fail on the .NET 10 runtime (`MonoMod.Utils.Cil.ILGeneratorProxy<TTarget>` generic-constraint violation), so the patch never installs | gap — blocked by Harmony/MonoMod ↔ .NET 10 incompatibility; alternatives: native inline hook of the JITted method, or a Keysharp-side trace hook | — |
+| mem_trace (line/Win32 ring trace) | `DebugCheckpoint.Hit` only calls `Script.TheScript.debugger` — a single sealed `DebugSession` slot (`attachGate`/`IsAttached`); subscribing needs method patching. **Two approaches attempted, both blocked:** (1) Harmony postfix on `DebugCheckpoint.Hit` — Lib.Harmony 2.3.3/2.4.3 fail on the .NET 10 runtime (`MonoMod.Utils.Cil.ILGeneratorProxy<TTarget>` generic-constraint violation, `patched=False`); (2) native inline hook of the JITted method via the agent trampoline engine — the hook installs (`hookInstalled=True`) but never fires (`count=0`): .NET call sites do not route through the `GetFunctionPointer` precode address | gap — needs a patching library compatible with .NET 10, or a Keysharp-side trace hook | — |
 | veh_crash / hw_watchpoints | — | not applicable to managed code; CLR errors surface via DBGp exception breakpoints | — |
 | key_history | independent `WH_KEYBOARD_LL` hook on a message-loop thread in the agent + ring buffer (the AHK `key_tracker` proxies the runtime's IAT-hooked `SetWindowsHookEx`, which .NET P/Invoke bypasses, so it cannot be reused directly) | full | Gate 22 |
 | hook virtualisation | AHK-specific RegisterHotKey proxy via IAT; not applicable to .NET P/Invoke | gap | — |
@@ -187,12 +187,13 @@ failures.
 
 ## Next increments
 
-1. **Managed line trace**: a Harmony postfix on `DebugCheckpoint.Hit` was attempted but
-   Lib.Harmony (2.3.3 / 2.4.3) fails on the .NET 10 runtime with a MonoMod
-   `ILGeneratorProxy<TTarget>` generic-constraint violation. Alternatives: a native inline
-   hook of the JITted `DebugCheckpoint.Hit` (the agent already has the trampoline engine,
-   but hooking JITted managed code risks the debugged script), or a Keysharp-side trace
-   hook. The broken Harmony dependency was reverted rather than shipped dead.
+1. **Managed line trace**: two approaches attempted and reverted. (a) A Harmony postfix
+   on `DebugCheckpoint.Hit` — Lib.Harmony 2.3.3/2.4.3 fail on .NET 10 with a MonoMod
+   `ILGeneratorProxy<TTarget>` generic-constraint violation. (b) A native inline hook of
+   the JITted method (bridge force-JITs `Hit` and returns `GetFunctionPointer`; agent
+   `hook::Install`s it) — installs but never fires, because .NET call sites bypass the
+   precode address. A trace needs a .NET 10-compatible patching library (or a Keysharp-side
+   hook). Both attempts were reverted rather than shipped dead/ineffective.
 2. **Dialog shield for custom error forms**: the WinForms `ShowDialog` error forms are
    not MessageBox; `#ErrorStdOut` is the current mitigation.
 3. **Eval module growth**: a Keysharp-side module-unload API would let the bridge reclaim

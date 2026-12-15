@@ -368,7 +368,7 @@ json::Value HandleCommand(const json::Value &req)
     }
     if (cmd == "profile_get")
     {
-        json::Value data = tracer::GetProfileJson();
+        json::Value data = g_is_keysharp ? keysharp::ProfileJson() : tracer::GetProfileJson();
         data.Set("type", json::Value::String("reply"));
         if (const json::Value *id_v = req.find("id"))
             data.Set("id", *id_v);
@@ -519,7 +519,7 @@ json::Value HandleCommand(const json::Value &req)
     }
     if (cmd == "modules_list")
     {
-        json::Value data = inspector::ListModules(g_layout);
+        json::Value data = g_is_keysharp ? keysharp::ModulesList() : inspector::ListModules(g_layout);
         data.Set("type", json::Value::String("reply"));
         if (const json::Value *id_v = req.find("id"))
             data.Set("id", *id_v);

@@ -280,6 +280,18 @@ def main():
                 check("trace captures statement checkpoints",
                       tr.get("count", 0) > 0 and any(e.get("line", 0) > 0 for e in tev), repr(tr.get("count")))
                 check("trace resolves source file", any(e.get("file") for e in tev), repr(tev[:2]))
+                ml = c.tool("modules_list", {"session_id": s6})
+                mnames = [m.get("name", "").lower() for m in ml.get("modules", [])]
+                anames = [a.get("name") for a in ml.get("assemblies", [])]
+                check("modules_list native modules (coreclr)",
+                      ml.get("ok") is True and any("coreclr" in n for n in mnames), repr(len(mnames)))
+                check("modules_list managed assemblies (Keysharp.Core)",
+                      "Keysharp.Core" in anames, repr(len(anames)))
+                pg = c.tool("profile_get", {"session_id": s6})
+                hot = pg.get("hotspots", [])
+                check("profile_get hotspots from trace",
+                      pg.get("ok") is True and any(h.get("hits", 0) > 0 and h.get("line", 0) > 0 for h in hot),
+                      repr(hot[:3]))
                 c.tool("debug_terminate", {"session_id": s6})
 
         # 5. Live attach: external Keysharp started with /Debug (instrumented),

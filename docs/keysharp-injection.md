@@ -96,6 +96,8 @@ implemented by Keysharp and verified in its source, not exercised by the gate.
 | live debug_attach | `Keysharp.exe --attach=host:port <pid>` (target must run with `/Debug`) | full | Gate 22 |
 | runtime_inspect | CLR bridge: scriptPath, mainThreadId, pseudoThreadId, debuggerAttached, instrumented, modules | full | Gate 22 |
 | symbols_list | CLR bridge: builtin catalogue (`Vars.AhkDeclaredNames`) + script functions from loaded unit types | full | Gate 22 |
+| modules_list | native module snapshot (`CreateToolhelp32Snapshot`, generic) + managed assemblies (`AppDomain`, name/version/location/dynamic) | full | Gate 22 |
+| profile_get | hotspots aggregated from the line trace (per-location hit counts, file/line resolved, sorted desc) | full | Gate 22 |
 | dialog shield (script MsgBox) | the IAT shield already intercepts Keysharp's MsgBox through a dialog path (suppresses it, but mis-extracts the text as the script name and returns IDCANCEL); the inline trampoline on `user32!MessageBoxW/A/ExW/ExA` additionally intercepts the direct P/Invoke call, capturing the **real message text and the correct button (IDOK)** | full | Gate 22 |
 | dialog shield (error forms) | Keysharp's load/runtime error dialogs are custom WinForms forms (`Errors.cs` `ShowDialog`), not MessageBox; `#ErrorStdOut` suppresses them | partial — scripts should carry `#ErrorStdOut` | source |
 | eval | CLR bridge: runtime-import of an expression thunk reopening `__Main` (reads live globals), invoked on the script thread (inline while paused) | full | Gate 22 |

@@ -71,4 +71,8 @@ void ClearKeyHistory();
 json::Value LineTraceJson(uint64_t since_seq, size_t max_events);
 void ClearLineTrace();
 
+// Loaded modules (native snapshot + managed assemblies) and trace hotspots.
+json::Value ModulesList();
+json::Value ProfileJson();
+
 } // namespace keysharp

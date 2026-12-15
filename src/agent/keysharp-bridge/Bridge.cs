@@ -163,6 +163,7 @@ public static class Entry
                 "call" => Call(req),
                 "trace_addr" => TraceAddr(),
                 "trace_resolve" => TraceResolve(req),
+                "modules" => Modules(),
                 _ => new Dictionary<string, object> { ["ok"] = false, ["error"] = "unknown bridge command: " + cmd },
             };
         }
@@ -242,6 +243,24 @@ public static class Entry
             ["body"] = body,
             ["bodyBytes"] = Convert.ToHexString(bodyBytes),
         };
+    }
+
+    static Dictionary<string, object> Modules()
+    {
+        var list = new List<object>();
+        foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            string loc = "";
+            try { loc = a.Location; } catch { }
+            list.Add(new Dictionary<string, object>
+            {
+                ["name"] = a.GetName().Name ?? "",
+                ["version"] = a.GetName().Version?.ToString() ?? "",
+                ["location"] = loc,
+                ["dynamic"] = a.IsDynamic,
+            });
+        }
+        return new Dictionary<string, object> { ["ok"] = true, ["assemblies"] = list };
     }
 
     static Dictionary<string, object> TraceResolve(JsonElement req)

@@ -9,6 +9,8 @@
 #include "../common/encoding.h"
 
 #include <windows.h>
+#include <tlhelp32.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <deque>
@@ -607,6 +609,103 @@ void ClearLineTrace()
 {
     std::lock_guard<std::mutex> lock(g_trace_mu);
     g_trace.clear();
+}
+
+json::Value ModulesList()
+{
+    auto fmt_hex = [](uint64_t v) -> std::string {
+        char b[32];
+        snprintf(b, sizeof(b), "0x%llX", (unsigned long long)v);
+        return b;
+    };
+    json::Value mods = json::Value::Array();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+    if (snap != INVALID_HANDLE_VALUE)
+    {
+        MODULEENTRY32W me{};
+        me.dwSize = sizeof(me);
+        if (Module32FirstW(snap, &me))
+        {
+            do
+            {
+                json::Value m = json::Value::Object();
+                m.Set("name", json::Value::String(enc::WideToUtf8(me.szModule)));
+                m.Set("path", json::Value::String(enc::WideToUtf8(me.szExePath)));
+                m.Set("base", json::Value::String(fmt_hex((uint64_t)(uintptr_t)me.modBaseAddr)));
+                m.Set("size", json::Value::Int((int64_t)me.modBaseSize));
+                mods.Push(std::move(m));
+            } while (Module32NextW(snap, &me));
+        }
+        CloseHandle(snap);
+    }
+
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("runtime", json::Value::String("Keysharp"));
+    out.Set("modules", std::move(mods));
+    if (g_layout.bridge_ready)
+    {
+        json::Value req = json::Value::Object();
+        req.Set("cmd", json::Value::String("modules"));
+        json::Value rep;
+        if (BridgeRpc(req, rep, 5000) && rep.find("assemblies"))
+            out.Set("assemblies", *rep.find("assemblies"));
+    }
+    return out;
+}
+
+json::Value ProfileJson()
+{
+    // Aggregate the line trace into per-location hit counts (hotspots).
+    std::map<int, uint64_t> counts;
+    {
+        std::lock_guard<std::mutex> lock(g_trace_mu);
+        for (const auto &e : g_trace)
+            counts[e.location]++;
+    }
+    std::map<int, std::pair<int64_t, std::string>> resolved;
+    if (!counts.empty() && g_layout.bridge_ready)
+    {
+        json::Value req = json::Value::Object();
+        req.Set("cmd", json::Value::String("trace_resolve"));
+        json::Value locs = json::Value::Array();
+        for (const auto &kv : counts)
+            locs.items.push_back(json::Value::Int(kv.first));
+        req.Set("locations", std::move(locs));
+        json::Value rep;
+        if (BridgeRpc(req, rep, 5000) && rep.find("resolved") && rep.find("resolved")->IsArray())
+        {
+            for (const auto &r : rep.find("resolved")->items)
+            {
+                int loc = r.find("location") ? (int)r.find("location")->AsInt64(0) : 0;
+                int64_t line = r.find("line") ? r.find("line")->AsInt64(0) : 0;
+                std::string file = r.find("file") ? r.find("file")->AsString() : std::string();
+                resolved[loc] = {line, file};
+            }
+        }
+    }
+    std::vector<std::pair<int, uint64_t>> sorted(counts.begin(), counts.end());
+    std::sort(sorted.begin(), sorted.end(),
+              [](const auto &a, const auto &b) { return a.second > b.second; });
+    json::Value hot = json::Value::Array();
+    for (const auto &kv : sorted)
+    {
+        json::Value h = json::Value::Object();
+        h.Set("location", json::Value::Int(kv.first));
+        h.Set("hits", json::Value::Int((int64_t)kv.second));
+        auto it = resolved.find(kv.first);
+        if (it != resolved.end())
+        {
+            h.Set("line", json::Value::Int(it->second.first));
+            h.Set("file", json::Value::String(it->second.second));
+        }
+        hot.Push(std::move(h));
+    }
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("runtime", json::Value::String("Keysharp"));
+    out.Set("hotspots", std::move(hot));
+    return out;
 }
 
 } // namespace keysharp

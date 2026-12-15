@@ -35,6 +35,11 @@ bool Install(bool suppress_all_dialogs, bool render_gui, DialogCallback cb, void
 // Restores all patched IAT entries (for clean live detach).
 void Uninstall();
 
+// Inline-trampoline dialog hooks on the real user32 MessageBox functions, for .NET
+// targets whose P/Invoke calls bypass the PE IAT (Keysharp). Reuses the IAT detours.
+bool InstallInlineUser32Hooks();
+void UninstallInlineUser32Hooks();
+
 // Updates headless suppression & GUI render modes at runtime.
 void SetSuppressAll(bool suppress_all);
 bool GetSuppressAll();

@@ -589,6 +589,7 @@ json::Value HandleCommand(const json::Value &req)
         if (g_is_keysharp)
         {
             keysharp::Shutdown();
+            iat_shield::UninstallInlineUser32Hooks();
         }
         else
         {
@@ -692,6 +693,8 @@ __declspec(dllexport) int __stdcall Start(const ipc::InjectConfig *cfg)
         {
             // Keysharp backend: dialog shield (above) + CLR bridge. AHK-specific
             // tracer/inspector/VEH/key hooks do not apply to a .NET target.
+            // P/Invoke dialogs bypass the IAT, so hook user32 inline as well.
+            iat_shield::InstallInlineUser32Hooks();
             keysharp::Initialize(g_cfg, g_pe_info, g_caps);
         }
         else
@@ -759,6 +762,7 @@ __declspec(dllexport) void __stdcall Stop()
     if (g_is_keysharp)
     {
         keysharp::Shutdown();
+        iat_shield::UninstallInlineUser32Hooks();
     }
     else
     {

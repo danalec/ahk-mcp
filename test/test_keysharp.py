@@ -24,6 +24,7 @@ KS_DBG = ('#ErrorStdOut\n#SingleInstance Off\n'
 KS_EXC = ('#ErrorStdOut\n#SingleInstance Off\n'
           'try {\n    throw Error("boom")\n}\nFileAppend("after", "*")\n')
 KS_LOOP = '#ErrorStdOut\n#SingleInstance Off\nLoop {\n    Sleep(50)\n}\n'
+KS_MSGBOX = '#ErrorStdOut\n#SingleInstance Off\nMsgBox("should be suppressed")\nFileAppend("after-msgbox", "*")\n'
 
 
 def main():
@@ -60,6 +61,20 @@ def main():
         run = c.tool("run", {"source": KS_OK, "interpreter": "keysharp", "timeout_ms": 60000})
         check("run Keysharp captures output", run.get("ok") is True and "ks-ok:2" in run.get("output", ""),
               repr(run))
+
+        # 2b. Dialog shield: script MsgBox reaches user32 via P/Invoke (bypasses the
+        #     IAT); the inline trampoline must suppress it so the script continues.
+        dlg = c.tool("run", {"source": KS_MSGBOX, "interpreter": "keysharp", "timeout_ms": 30000})
+        check("MsgBox suppressed, script continues",
+              dlg.get("ok") is True and not dlg.get("hung") and "after-msgbox" in dlg.get("output", ""),
+              repr(dlg))
+        # The inline hook intercepts the real MessageBoxW: the captured dialog carries
+        # the actual MsgBox text and the chosen button (IDOK=1). Without the hook a
+        # different dialog is captured, so this discriminates the trampoline.
+        check("MsgBox intercepted with real text + IDOK",
+              any(d.get("raw") == "should be suppressed" and d.get("button") == 1
+                  for d in dlg.get("dialogs", [])),
+              repr(dlg.get("dialogs")))
 
         # 3. Debug launch: native DBGp entry break + injected CLR bridge.
         launch = c.tool("debug_launch", {"source": KS_DBG, "interpreter": "keysharp",
@@ -132,6 +147,8 @@ def main():
                 names = [s.get("name") for s in sym.get("symbols", [])]
                 check("symbols_list via bridge lists Add",
                       sym.get("ok") is True and "Add" in names, repr(sym))
+                check("symbols_list includes builtin catalogue",
+                      "StrLen" in names and "MsgBox" in names, repr(names[:20]))
                 ev = c.tool("eval", {"session_id": s2, "expr": "1 + 1"})
                 if ev.get("ok") is True:
                     print("PASS  eval Keysharp expression")

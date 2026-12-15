@@ -49,8 +49,9 @@ void Shutdown();
 const Layout &GetLayout();
 bool IsInitialized();
 
-// Expression eval / builtin calls. Documented gap in this increment: the bridge
-// reports them unavailable rather than guessing (see docs/keysharp-injection.md).
+// Expression eval / builtin calls. Reported gap: the runtime-import seam that reads
+// the script's globals works from script code but needs the script's own call context,
+// which the bridge cannot safely replicate (see docs/keysharp-injection.md).
 json::Value Eval(const std::string &expr, bool defer);
 json::Value Call(const std::string &func, const std::vector<json::Value> &args, bool defer);
 bool CollectDeferred(int64_t ticket, json::Value &out);

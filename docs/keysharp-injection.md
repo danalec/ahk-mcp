@@ -95,14 +95,53 @@ implemented by Keysharp and verified in its source, not exercised by the gate.
 | exception breakpoints | native DBGp `breakpoint_set type=exception` (caught throw) | full | Gate 22 |
 | live debug_attach | `Keysharp.exe --attach=host:port <pid>` (target must run with `/Debug`) | full | Gate 22 |
 | runtime_inspect | CLR bridge: scriptPath, mainThreadId, pseudoThreadId, debuggerAttached, instrumented, modules | full | Gate 22 |
-| symbols_list | CLR bridge: script functions from loaded unit types | partial (no builtin catalogue yet) | Gate 22 |
-| dialog shield | IAT shield installed; `/ErrorStdOut` covers load-time errors | partial — Keysharp raises runtime dialogs through WinForms/DllImport, not the PE IAT; scripts should carry `#ErrorStdOut` | source |
-| eval | bridge reports unavailable | **gap** — needs a compiler-component bridge (compile snippet through Keysharp's own parser/Roslyn pipeline, run on the script thread) | — |
-| call | bridge reports unavailable | **gap** — same path as eval | — |
-| mem_trace (line/Win32 ring trace) | — | gap — `DebugCheckpoint.Hit` is the natural seam for a future managed trace | — |
+| symbols_list | CLR bridge: builtin catalogue (`Vars.AhkDeclaredNames`) + script functions from loaded unit types | full | Gate 22 |
+| dialog shield (script MsgBox) | the IAT shield already intercepts Keysharp's MsgBox through a dialog path (suppresses it, but mis-extracts the text as the script name and returns IDCANCEL); the inline trampoline on `user32!MessageBoxW/A/ExW/ExA` additionally intercepts the direct P/Invoke call, capturing the **real message text and the correct button (IDOK)** | full | Gate 22 |
+| dialog shield (error forms) | Keysharp's load/runtime error dialogs are custom WinForms forms (`Errors.cs` `ShowDialog`), not MessageBox; `#ErrorStdOut` suppresses them | partial — scripts should carry `#ErrorStdOut` | source |
+| eval | runtime-import seam proven from script code; bridge invocation blocked (see below) | **gap** | — |
+| call | same path as eval | **gap** | — |
+| mem_trace (line/Win32 ring trace) | `DebugCheckpoint.Hit` only calls `Script.TheScript.debugger` — a single sealed `DebugSession` slot (`attachGate`/`IsAttached`); no non-invasive subscription seam | gap — needs method patching (e.g. Harmony) or a Keysharp-side hook | — |
 | veh_crash / hw_watchpoints | — | not applicable to managed code; CLR errors surface via DBGp exception breakpoints | — |
-| key_history / hook virtualisation | — | gap — Keysharp has its own InputHook surface to bridge later | — |
+| key_history / hook virtualisation | Keysharp's InputHook is script-facing (no global event seam); a native `WH_KEYBOARD_LL` hook in the agent is the viable future path | gap | — |
 | timeline / speedscope export | rides on mem_trace | gap until trace exists | — |
+
+### The eval seam: proven from script, blocked from the bridge
+
+A runtime import that reopens `__Main` reads the running script's globals and returns
+the expression value. Proven with vanilla `Keysharp.exe` (no injection):
+
+```autohotkey
+; New.ahk — directives first, then reopen __Main
+#NoTrayIcon
+#SingleInstance Off
+#ErrorStdOut
+#Module __Main
+Resolve() {
+    return g_base + 2 * 3
+}
+```
+```autohotkey
+; main.ahk
+g_base := 10
+Module.Import("New.ahk")
+Api := Module.Import("__Main")
+FileAppend(Api.Resolve(), "*")   ; prints 16
+```
+
+The bridge reproduces the compile (`Module.Import` of a generated thunk reopening
+`__Main`) but the import only **merges into the live `__Main`** when issued from the
+script's own pseudo-thread / call-frame context. From the bridge thread — and from a
+`UIEventScheduler` callback — `ModuleImports.Caller` resolves a context that compiles
+the thunk into a *separate* `__Main` copy, so the function never lands on the running
+module (measured during the investigation: the entry type kept its original method
+count, and each attempted import grew the unit list — a side effect the shipped gap
+avoids by not importing at all). Anchoring a `CallStack` frame (thread-static, so
+isolated) with the entry module and a source location did not change the outcome — the
+merge depends on more than the caller frame. Replicating the full script call context
+means invasive live-stack manipulation that risks the running script, so eval/call are
+reported as a gap rather than shipped fragile. A future increment can finish this by
+installing a script-side eval helper while the auto-execute section runs (correct
+context), or by a Keysharp-side eval API.
 
 Gaps are reported explicitly by the tools (AutoIt precedent: `Call` was a
 documented gap, not a silent failure).

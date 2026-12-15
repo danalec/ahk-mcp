@@ -1,6 +1,7 @@
 // Synchronous Win32 dialog interception via PE IAT hooking.
 
 #include "iat_shield.h"
+#include "trampoline.h"
 
 #include <commctrl.h>
 #include <tlhelp32.h>
@@ -23,6 +24,8 @@ struct IatBackup {
 std::mutex g_mu;
 std::mutex g_wnd_mu;
 std::vector<IatBackup> g_backups;
+std::vector<hook::InlineHook> g_inline_hooks;
+bool g_inline_installed = false;
 std::vector<TrackedWindow> g_tracked_windows;
 std::unordered_map<HWND, std::wstring> g_cached_texts;
 bool g_installed = false;
@@ -1007,6 +1010,52 @@ void Uninstall()
     g_orig_GetSaveFileNameW = nullptr;
     g_orig_GetOpenFileNameA = nullptr;
     g_orig_GetSaveFileNameA = nullptr;
+}
+
+// .NET targets (Keysharp) reach user32 through P/Invoke marshal stubs, which bypass
+// the PE IAT, so the IAT hooks above never see their dialogs. Install the same
+// MessageBox detours as inline trampolines on the real user32 functions instead.
+bool InstallInlineUser32Hooks()
+{
+    std::lock_guard<std::mutex> lock(g_mu);
+    if (g_inline_installed)
+        return true;
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    if (!u32)
+        u32 = LoadLibraryW(L"user32.dll");
+    if (!u32)
+        return false;
+    struct Entry { const char *name; void *detour; void **orig; };
+    const Entry entries[] = {
+        {"MessageBoxW", (void *)&Hook_MessageBoxW, (void **)&g_orig_MessageBoxW},
+        {"MessageBoxA", (void *)&Hook_MessageBoxA, (void **)&g_orig_MessageBoxA},
+        {"MessageBoxExW", (void *)&Hook_MessageBoxExW, (void **)&g_orig_MessageBoxExW},
+        {"MessageBoxExA", (void *)&Hook_MessageBoxExA, (void **)&g_orig_MessageBoxExA},
+    };
+    bool any = false;
+    for (const auto &e : entries)
+    {
+        void *target = (void *)GetProcAddress(u32, e.name);
+        if (!target)
+            continue;
+        hook::InlineHook h{};
+        if (hook::Install(target, e.detour, e.orig, h))
+        {
+            g_inline_hooks.push_back(h);
+            any = true;
+        }
+    }
+    g_inline_installed = any;
+    return any;
+}
+
+void UninstallInlineUser32Hooks()
+{
+    std::lock_guard<std::mutex> lock(g_mu);
+    for (auto &h : g_inline_hooks)
+        hook::Remove(h);
+    g_inline_hooks.clear();
+    g_inline_installed = false;
 }
 
 void SetSuppressAll(bool suppress_all)

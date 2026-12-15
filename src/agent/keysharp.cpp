@@ -203,7 +203,8 @@ bool Initialize(const ipc::InjectConfig &cfg, const pe::Info &pe, discovery::Cap
     else
         g_layout.bridge_error = "could not create bridge pipe server";
 
-    // Eval stays false: the bridge reports eval/call as a documented gap.
+    // eval/call are a reported gap (the runtime-import seam needs the script's own
+    // call context); symbols/inspect are served by the bridge once it is ready.
     caps.eval = false;
     caps.mem_symbols = true; // bridge symbols; readiness is reported by runtime_inspect
     return true;

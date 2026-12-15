@@ -159,23 +159,37 @@ public static class Entry
                 "ping" => Ping(),
                 "inspect" => Inspect(),
                 "symbols" => Symbols(),
-                "eval" => Gap("eval"),
-                "call" => Gap("call"),
+                "eval" => Eval(req),
+                "call" => Call(req),
                 _ => new Dictionary<string, object> { ["ok"] = false, ["error"] = "unknown bridge command: " + cmd },
             };
         }
         catch (Exception ex)
         {
-            return new Dictionary<string, object> { ["ok"] = false, ["error"] = ex.Message };
+            return new Dictionary<string, object> { ["ok"] = false, ["error"] = Unwrap(ex).Message };
         }
     }
 
-    static Dictionary<string, object> Gap(string what) => new()
-    {
-        ["ok"] = false,
-        ["error"] = "Keysharp " + what + " is not implemented yet (compiler-component bridge planned); "
-            + "while paused, DBGp property_get/property_set inspect and change script variables",
-    };
+    static Dictionary<string, object> Err(string message) => new() { ["ok"] = false, ["error"] = message };
+
+    static Exception Unwrap(Exception ex) =>
+        ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
+
+    // eval/call: the AHK-expression seam is proven from script code (a runtime import
+    // reopening __Main reads the script's globals and returns the value). But a runtime
+    // import only merges into the live __Main when issued from the script's own
+    // pseudo-thread / call-frame context; the bridge thread and a scheduler callback
+    // lack it, and replicating it means invasive live-call-stack manipulation that risks
+    // the running script. Reported as a precise gap rather than shipping fragile state
+    // mutation. See docs/keysharp-injection.md for the proven seam and the blocker.
+    static Dictionary<string, object> Eval(JsonElement req) => Gap("eval");
+
+    static Dictionary<string, object> Call(JsonElement req) => Gap("call");
+
+    static Dictionary<string, object> Gap(string what) => Err(
+        "Keysharp " + what + " is not available from the injected bridge yet: a runtime import must "
+        + "run in the script's own call context (docs/keysharp-injection.md); while paused, DBGp "
+        + "property_get/property_set inspect and change script variables");
 
     static Dictionary<string, object> Ping()
     {
@@ -247,6 +261,15 @@ public static class Entry
         var symbols = new List<object>();
         if (s != null)
         {
+            // Builtin surface: the global names the AHK module declares (Variables.AhkDeclaredNames).
+            var vars = Member(s, "Vars");
+            var ahkNames = vars?.GetType()
+                .GetMethod("AhkDeclaredNames", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                ?.Invoke(vars, new object[] { null }) as string[];
+            if (ahkNames != null)
+                foreach (var n in ahkNames)
+                    symbols.Add(new Dictionary<string, object> { ["name"] = n, ["kind"] = "builtin", ["module"] = "AHK" });
+
             var units = Member(s, "Units");
             if (Member(units, "LoadedInstances") is System.Collections.IEnumerable instances)
             {
@@ -263,8 +286,11 @@ public static class Entry
                             if (m.Name.Contains('<') || m.Name.StartsWith("KS_", StringComparison.Ordinal))
                                 continue;
                             // Lowered script functions carry an FN_ prefix; report the
-                            // script-facing name, as the AHK symbols list does.
+                            // script-facing name, as the AHK symbols list does. Injected
+                            // eval thunks are an implementation detail, not script symbols.
                             var name = m.Name.StartsWith("FN_", StringComparison.Ordinal) ? m.Name[3..] : m.Name;
+                            if (name.StartsWith("McpEval", StringComparison.Ordinal))
+                                continue;
                             symbols.Add(new Dictionary<string, object>
                             {
                                 ["name"] = name,

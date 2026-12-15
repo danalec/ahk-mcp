@@ -203,9 +203,9 @@ bool Initialize(const ipc::InjectConfig &cfg, const pe::Info &pe, discovery::Cap
     else
         g_layout.bridge_error = "could not create bridge pipe server";
 
-    // eval/call are a reported gap (the runtime-import seam needs the script's own
-    // call context); symbols/inspect are served by the bridge once it is ready.
-    caps.eval = false;
+    // eval/call are served by the bridge (runtime-import of an expression thunk that
+    // reads the script's live globals); readiness is reported by runtime_inspect.
+    caps.eval = true;
     caps.mem_symbols = true; // bridge symbols; readiness is reported by runtime_inspect
     return true;
 }
@@ -287,6 +287,7 @@ json::Value RuntimeInspect(const std::string &aspect)
     out.Set("imageBase", json::Value::Int((int64_t)(uintptr_t)g_layout.base));
     out.Set("bridgeLoaded", json::Value::Bool(g_layout.bridge_loaded));
     out.Set("bridgeReady", json::Value::Bool(g_layout.bridge_ready));
+    out.Set("evalReady", json::Value::Bool(g_layout.bridge_ready));
     if (!g_layout.bridge_error.empty())
         out.Set("bridgeError", json::Value::String(g_layout.bridge_error));
 

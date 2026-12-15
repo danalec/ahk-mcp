@@ -25,6 +25,7 @@ KS_EXC = ('#ErrorStdOut\n#SingleInstance Off\n'
           'try {\n    throw Error("boom")\n}\nFileAppend("after", "*")\n')
 KS_LOOP = '#ErrorStdOut\n#SingleInstance Off\nLoop {\n    Sleep(50)\n}\n'
 KS_MSGBOX = '#ErrorStdOut\n#SingleInstance Off\nMsgBox("should be suppressed")\nFileAppend("after-msgbox", "*")\n'
+KS_EVAL_RUN = '#ErrorStdOut\n#SingleInstance Off\ng_count := 42\nLoop {\n    Sleep(50)\n}\n'
 
 
 def main():
@@ -149,13 +150,18 @@ def main():
                       sym.get("ok") is True and "Add" in names, repr(sym))
                 check("symbols_list includes builtin catalogue",
                       "StrLen" in names and "MsgBox" in names, repr(names[:20]))
-                ev = c.tool("eval", {"session_id": s2, "expr": "1 + 1"})
-                if ev.get("ok") is True:
-                    print("PASS  eval Keysharp expression")
-                else:
-                    # Known gap: eval/call need the compiler-component bridge; reported, not hidden.
-                    print("XFAIL eval Keysharp (compiler-component bridge planned): "
-                          + str(ev.get("error", "unknown")))
+                ev = c.tool("eval", {"session_id": s2, "expr": "2 + 3"})
+                check("eval paused expression (2+3=5)",
+                      ev.get("ok") is True and str(ev.get("result")) == "5", repr(ev))
+                evg = c.tool("eval", {"session_id": s2, "expr": "a + b"})
+                check("eval paused reads live globals (a+b=3)",
+                      evg.get("ok") is True and str(evg.get("result")) == "3", repr(evg))
+                evf = c.tool("eval", {"session_id": s2, "expr": "Add(2, 3)"})
+                check("eval paused calls script function (Add=5)",
+                      evf.get("ok") is True and str(evf.get("result")) == "5", repr(evf))
+                call = c.tool("call", {"session_id": s2, "func": "Add", "args": [20, 22]})
+                check("call paused script function (Add(20,22)=42)",
+                      call.get("ok") is True and str(call.get("result")) == "42", repr(call))
                 term = c.tool("debug_terminate", {"session_id": s2})
                 check("debug_terminate Keysharp", term.get("ok") is True, repr(term))
             if sid:
@@ -174,6 +180,23 @@ def main():
                 check("continue stops on exception",
                       ec.get("ok") is True and ec.get("state") == "paused", repr(ec))
                 c.tool("debug_terminate", {"session_id": s3})
+
+            # 4c. Eval while the script RUNS (marshalled to the script thread).
+            l4 = c.tool("debug_launch", {"source": KS_EVAL_RUN, "interpreter": "keysharp",
+                                         "stop_on_entry": False, "headless": True})
+            s4 = l4.get("sessionId")
+            check("running-script launch", l4.get("ok") is True and l4.get("state") == "running", repr(l4))
+            if s4:
+                for _ in range(40):
+                    time.sleep(0.3)
+                    rt4 = c.tool("runtime_inspect", {"session_id": s4})
+                    if rt4.get("bridgeReady"):
+                        break
+                time.sleep(0.5)
+                evr = c.tool("eval", {"session_id": s4, "expr": "g_count * 2"})
+                check("eval running reads live global (g_count*2=84)",
+                      evr.get("ok") is True and str(evr.get("result")) == "84", repr(evr))
+                c.tool("debug_terminate", {"session_id": s4})
 
         # 5. Live attach: external Keysharp started with /Debug (instrumented),
         #    hub asks it to connect out via Keysharp.exe --attach.

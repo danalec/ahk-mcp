@@ -175,21 +175,149 @@ public static class Entry
     static Exception Unwrap(Exception ex) =>
         ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
 
-    // eval/call: the AHK-expression seam is proven from script code (a runtime import
-    // reopening __Main reads the script's globals and returns the value). But a runtime
-    // import only merges into the live __Main when issued from the script's own
-    // pseudo-thread / call-frame context; the bridge thread and a scheduler callback
-    // lack it, and replicating it means invasive live-call-stack manipulation that risks
-    // the running script. Reported as a precise gap rather than shipping fragile state
-    // mutation. See docs/keysharp-injection.md for the proven seam and the blocker.
-    static Dictionary<string, object> Eval(JsonElement req) => Gap("eval");
+    // eval/call: compile an expression thunk as a runtime import reopening __Main, so it
+    // reads the script's live globals, then invoke the lowered FN_ method. The thunk lands
+    // on a freshly loaded reopened-module type (not the original EntryModuleType), so it is
+    // found by scanning the loaded assemblies. Runs on the script thread while the script
+    // runs; inline while stopped at a DBGp breakpoint (no script code runs concurrently).
+    static int _evalCounter;
 
-    static Dictionary<string, object> Call(JsonElement req) => Gap("call");
+    static Dictionary<string, object> Eval(JsonElement req)
+    {
+        string expr = req.TryGetProperty("expr", out var e) ? e.GetString() : "";
+        return EvalExpression(expr);
+    }
 
-    static Dictionary<string, object> Gap(string what) => Err(
-        "Keysharp " + what + " is not available from the injected bridge yet: a runtime import must "
-        + "run in the script's own call context (docs/keysharp-injection.md); while paused, DBGp "
-        + "property_get/property_set inspect and change script variables");
+    static Dictionary<string, object> Call(JsonElement req)
+    {
+        string func = req.TryGetProperty("func", out var f) ? f.GetString() : "";
+        var args = new List<string>();
+        if (req.TryGetProperty("args", out var a) && a.ValueKind == JsonValueKind.Array)
+            foreach (var item in a.EnumerateArray())
+                args.Add(AhkLiteral(item));
+        return EvalExpression(func + "(" + string.Join(", ", args) + ")");
+    }
+
+    static string AhkLiteral(JsonElement v) => v.ValueKind switch
+    {
+        JsonValueKind.Number => v.GetRawText(),
+        JsonValueKind.True => "true",
+        JsonValueKind.False => "false",
+        _ => AhkQuote(v.ValueKind == JsonValueKind.String ? v.GetString() : v.ToString()),
+    };
+
+    static string AhkQuote(string s) => "\"" + (s ?? "").Replace("`", "``").Replace("\"", "`\"") + "\"";
+
+    static Dictionary<string, object> EvalExpression(string expr)
+    {
+        var s = Script();
+        if (s == null)
+            return Err("Keysharp script not ready");
+        if (string.IsNullOrWhiteSpace(expr))
+            return Err("empty expression");
+        string fn = "McpEval" + Interlocked.Increment(ref _evalCounter);
+        string snippet = "#NoTrayIcon\n#SingleInstance Off\n#ErrorStdOut\n#Module __Main\n"
+            + fn + "() {\n    return (" + expr + ")\n}\n";
+        string path = Path.Combine(Path.GetTempPath(), "ahk-mcp-ks-eval-" + Environment.ProcessId + "-" + fn + ".ahk");
+        try
+        {
+            File.WriteAllText(path, snippet);
+            Func<object> work = () =>
+            {
+                var moduleType = _core.GetType("Keysharp.Runtime.Module");
+                var import = moduleType?.GetMethod("Import", BindingFlags.Static | BindingFlags.Public);
+                if (import == null)
+                    throw new InvalidOperationException("Keysharp.Runtime.Module.Import not found");
+                var importResult = import.Invoke(null, new object[] { null, path });
+                var mi = FindThunk(fn);
+                if (mi == null)
+                    throw new InvalidOperationException("eval thunk not lowered: FN_" + fn
+                        + " (import returned " + (importResult?.GetType().Name ?? "<null>") + ")");
+                return mi.Invoke(null, Array.Empty<object>());
+            };
+            object result = DebuggerPaused(s) ? work() : MarshalToScriptThread(s, work);
+            return new Dictionary<string, object> { ["ok"] = true, ["result"] = CoerceString(result) };
+        }
+        catch (Exception ex)
+        {
+            return Err(Unwrap(ex).Message);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { }
+        }
+    }
+
+    // The reopened __Main thunk is a static FN_ method on a freshly loaded nested type
+    // (KS_Reopened_N); scan the loaded assemblies for it. Keysharp canonicalises the
+    // function name's case, so the match is case-insensitive.
+    static MethodInfo FindThunk(string fn)
+    {
+        string target = "FN_" + fn;
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.IgnoreCase;
+        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            Type[] types;
+            try { types = asm.GetTypes(); }
+            catch (ReflectionTypeLoadException ex) { types = ex.Types; }
+            catch { continue; }
+            foreach (var t in types)
+            {
+                if (t == null)
+                    continue;
+                var mi = t.GetMethod(target, flags);
+                if (mi != null)
+                    return mi;
+            }
+        }
+        return null;
+    }
+
+    static bool DebuggerPaused(object s)
+    {
+        var dbg = Member(s, "debugger");
+        if (dbg == null)
+            return false;
+        var sf = dbg.GetType().GetField("state", BindingFlags.Instance | BindingFlags.NonPublic);
+        string name = sf?.GetValue(dbg)?.ToString() ?? "";
+        return name == "Break" || name == "Starting";
+    }
+
+    static object MarshalToScriptThread(object s, Func<object> work)
+    {
+        var sched = Member(s, "UIEventScheduler");
+        if (sched == null)
+            return work();
+        var mi = sched.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            .FirstOrDefault(m => m.Name == "EnqueueCallback" && m.GetParameters().Length == 3
+                && m.GetParameters()[0].ParameterType == typeof(Action));
+        if (mi == null)
+            return work();
+        var queueType = mi.GetParameters()[1].ParameterType;
+        object interactive = Enum.ToObject(queueType, 1); // ScriptEventQueue.Interactive
+        using var ev = new ManualResetEventSlim(false);
+        object res = null;
+        Exception err = null;
+        Action cb = () =>
+        {
+            try { res = work(); }
+            catch (Exception e) { err = e; }
+            finally { ev.Set(); }
+        };
+        mi.Invoke(sched, new object[] { cb, interactive, 0L });
+        if (!ev.Wait(15000))
+            throw new TimeoutException("eval timed out: the script thread is not pumping events (continue the script, or eval while it runs)");
+        if (err != null)
+            throw err;
+        return res;
+    }
+
+    static string CoerceString(object v) => v switch
+    {
+        null => "",
+        string str => str,
+        _ => v.ToString() ?? "",
+    };
 
     static Dictionary<string, object> Ping()
     {

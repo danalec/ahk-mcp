@@ -49,9 +49,9 @@ void Shutdown();
 const Layout &GetLayout();
 bool IsInitialized();
 
-// Expression eval / builtin calls. Reported gap: the runtime-import seam that reads
-// the script's globals works from script code but needs the script's own call context,
-// which the bridge cannot safely replicate (see docs/keysharp-injection.md).
+// Expression eval / builtin calls, served by the managed bridge: it runtime-imports
+// an expression thunk reopening __Main (reads the script's live globals) and invokes
+// the lowered FN_ method on the script thread (inline while stopped at a breakpoint).
 json::Value Eval(const std::string &expr, bool defer);
 json::Value Call(const std::string &func, const std::vector<json::Value> &args, bool defer);
 bool CollectDeferred(int64_t ticket, json::Value &out);

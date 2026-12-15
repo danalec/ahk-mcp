@@ -98,14 +98,14 @@ implemented by Keysharp and verified in its source, not exercised by the gate.
 | symbols_list | CLR bridge: builtin catalogue (`Vars.AhkDeclaredNames`) + script functions from loaded unit types | full | Gate 22 |
 | dialog shield (script MsgBox) | the IAT shield already intercepts Keysharp's MsgBox through a dialog path (suppresses it, but mis-extracts the text as the script name and returns IDCANCEL); the inline trampoline on `user32!MessageBoxW/A/ExW/ExA` additionally intercepts the direct P/Invoke call, capturing the **real message text and the correct button (IDOK)** | full | Gate 22 |
 | dialog shield (error forms) | Keysharp's load/runtime error dialogs are custom WinForms forms (`Errors.cs` `ShowDialog`), not MessageBox; `#ErrorStdOut` suppresses them | partial — scripts should carry `#ErrorStdOut` | source |
-| eval | runtime-import seam proven from script code; bridge invocation blocked (see below) | **gap** | — |
-| call | same path as eval | **gap** | — |
+| eval | CLR bridge: runtime-import of an expression thunk reopening `__Main` (reads live globals), invoked on the script thread (inline while paused) | full | Gate 22 |
+| call | same path as eval (`Func(args…)` with AHK-literal arguments) | full | Gate 22 |
 | mem_trace (line/Win32 ring trace) | `DebugCheckpoint.Hit` only calls `Script.TheScript.debugger` — a single sealed `DebugSession` slot (`attachGate`/`IsAttached`); no non-invasive subscription seam | gap — needs method patching (e.g. Harmony) or a Keysharp-side hook | — |
 | veh_crash / hw_watchpoints | — | not applicable to managed code; CLR errors surface via DBGp exception breakpoints | — |
 | key_history / hook virtualisation | Keysharp's InputHook is script-facing (no global event seam); a native `WH_KEYBOARD_LL` hook in the agent is the viable future path | gap | — |
 | timeline / speedscope export | rides on mem_trace | gap until trace exists | — |
 
-### The eval seam: proven from script, blocked from the bridge
+### How eval/call works (and the two traps that hid it)
 
 A runtime import that reopens `__Main` reads the running script's globals and returns
 the expression value. Proven with vanilla `Keysharp.exe` (no injection):
@@ -128,20 +128,23 @@ Api := Module.Import("__Main")
 FileAppend(Api.Resolve(), "*")   ; prints 16
 ```
 
-The bridge reproduces the compile (`Module.Import` of a generated thunk reopening
-`__Main`) but the import only **merges into the live `__Main`** when issued from the
-script's own pseudo-thread / call-frame context. From the bridge thread — and from a
-`UIEventScheduler` callback — `ModuleImports.Caller` resolves a context that compiles
-the thunk into a *separate* `__Main` copy, so the function never lands on the running
-module (measured during the investigation: the entry type kept its original method
-count, and each attempted import grew the unit list — a side effect the shipped gap
-avoids by not importing at all). Anchoring a `CallStack` frame (thread-static, so
-isolated) with the entry module and a source location did not change the outcome — the
-merge depends on more than the caller frame. Replicating the full script call context
-means invasive live-stack manipulation that risks the running script, so eval/call are
-reported as a gap rather than shipped fragile. A future increment can finish this by
-installing a script-side eval helper while the auto-execute section runs (correct
-context), or by a Keysharp-side eval API.
+The bridge generates a thunk `McpEvalN() { return (expr) }` reopening `__Main`,
+`Module.Import`s it, and invokes the lowered method. While the script runs the work is
+marshalled to the script thread (`UIEventScheduler.EnqueueCallback`); while stopped at a
+DBGp breakpoint it runs inline on the bridge thread (no script code runs concurrently).
+Two details made the first attempts fail and are worth pinning:
+
+- **The thunk is not on `EntryModuleType`.** A reopen loads a *nested* type
+  `…Program+KS_File_0+KS_Reopened_N`; the `FN_` method lives there. The bridge scans the
+  loaded assemblies for it rather than reflecting the entry type.
+- **Keysharp canonicalises the function name's case.** `McpEval1` lowers to
+  `FN_Mcpeval1`, so an exact-case `GetMethod("FN_McpEval1")` misses it; the lookup is
+  case-insensitive (`BindingFlags.IgnoreCase`).
+
+Side effect: each eval imports a small reopened module, so the unit list grows with use
+(measured ~16 modules after 10 evals). The injected `McpEval*` names are filtered out of
+`symbols_list`; Keysharp has no public module-unload API, so the growth is bounded by
+eval usage and accepted for a debug tool.
 
 Gaps are reported explicitly by the tools (AutoIt precedent: `Call` was a
 documented gap, not a silent failure).
@@ -165,10 +168,12 @@ project resolution, same as the AHK oracles). An explicit path also resolves.
 
 ## Next increments
 
-1. **eval/call**: compile snippets through the deployed
-   `components/scripting` parser+compiler, execute on the script thread via
-   `UIEventScheduler.EnqueueCallback`, read results back through the bridge.
-2. **Dialog shield for .NET**: trampoline-hook `user32!MessageBoxW` (the repo
-   already has `trampoline.cpp`) instead of relying on the IAT.
-3. **Managed line trace**: subscribe at `DebugCheckpoint.Hit` for the timeline.
-4. **Builtin symbol catalogue** and Keysharp InputHook key history.
+1. **Managed line trace**: subscribe at `DebugCheckpoint.Hit` for the timeline — needs
+   method patching (e.g. Harmony) or a Keysharp-side hook, since the debugger slot is
+   single and sealed.
+2. **Key history**: a native `WH_KEYBOARD_LL` hook in the agent (Keysharp's InputHook is
+   script-facing, no global seam).
+3. **Dialog shield for custom error forms**: the WinForms `ShowDialog` error forms are
+   not MessageBox; `#ErrorStdOut` is the current mitigation.
+4. **Eval module growth**: a Keysharp-side module-unload API would let the bridge reclaim
+   the reopened eval modules.

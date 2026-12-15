@@ -9,6 +9,8 @@
 
 #include <windows.h>
 #include <atomic>
+#include <cstdio>
+#include <deque>
 #include <mutex>
 
 namespace keysharp {
@@ -173,6 +175,97 @@ json::Value NotReady()
     return out;
 }
 
+// ---- Independent low-level key recorder ----
+// A global WH_KEYBOARD_LL hook feeds a ring buffer; unlike the AHK key_tracker (which
+// proxies the runtime's IAT-hooked SetWindowsHookEx), this does not depend on the target
+// importing user32 through its IAT, so it works for .NET P/Invoke.
+struct KeyEvt {
+    uint64_t seq;
+    DWORD vk;
+    DWORD scan;
+    DWORD flags;
+    DWORD time;
+    bool down;
+};
+std::mutex g_keys_mu;
+std::deque<KeyEvt> g_keys;
+std::atomic<uint64_t> g_key_seq{0};
+HHOOK g_kb_hook = nullptr;
+HANDLE g_kb_thread = nullptr;
+DWORD g_kb_tid = 0;
+constexpr size_t kKeyCap = 4096;
+
+LRESULT CALLBACK KeysharpKbProc(int code, WPARAM wp, LPARAM lp)
+{
+    if (code >= 0 && lp)
+    {
+        auto *k = (KBDLLHOOKSTRUCT *)lp;
+        bool down = (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN);
+        bool up = (wp == WM_KEYUP || wp == WM_SYSKEYUP);
+        if (down || up)
+        {
+            KeyEvt e{g_key_seq.fetch_add(1) + 1, k->vkCode, k->scanCode, k->flags, k->time, down};
+            std::lock_guard<std::mutex> lock(g_keys_mu);
+            g_keys.push_back(e);
+            if (g_keys.size() > kKeyCap)
+                g_keys.pop_front();
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+// A low-level hook is called on the thread that installed it, which must pump messages;
+// the injector's Start thread does not, so the hook lives on its own message-loop thread.
+DWORD WINAPI KeyHookThread(LPVOID)
+{
+    g_kb_tid = GetCurrentThreadId();
+    HMODULE mod = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       (LPCWSTR)&KeysharpKbProc, &mod);
+    g_kb_hook = SetWindowsHookExW(WH_KEYBOARD_LL, KeysharpKbProc, mod, 0);
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0)
+    {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (g_kb_hook)
+    {
+        UnhookWindowsHookEx(g_kb_hook);
+        g_kb_hook = nullptr;
+    }
+    return 0;
+}
+
+void InstallKeyHook()
+{
+    if (g_kb_thread)
+        return;
+    g_kb_thread = CreateThread(nullptr, 0, KeyHookThread, nullptr, 0, nullptr);
+}
+
+void UninstallKeyHook()
+{
+    if (g_kb_thread)
+    {
+        if (g_kb_tid)
+            PostThreadMessageW(g_kb_tid, WM_QUIT, 0, 0);
+        WaitForSingleObject(g_kb_thread, 2000);
+        CloseHandle(g_kb_thread);
+        g_kb_thread = nullptr;
+        g_kb_tid = 0;
+    }
+}
+
+std::string VkName(DWORD vk)
+{
+    if (vk >= 0x30 && vk <= 0x5A)
+        return std::string(1, (char)vk);
+    char buf[16];
+    snprintf(buf, sizeof(buf), "0x%02X", (unsigned)vk);
+    return buf;
+}
+
 } // namespace
 
 bool Detect(const pe::Info &pe, const std::wstring &exe_path)
@@ -198,6 +291,7 @@ bool Initialize(const ipc::InjectConfig &cfg, const pe::Info &pe, discovery::Cap
     g_bridge_pipe = ipc::CreateNamedPipeServer(L"\\\\.\\pipe\\" + g_pipe_name);
 
     g_initialized.store(true);
+    InstallKeyHook();
     if (g_bridge_pipe != INVALID_HANDLE_VALUE)
         g_init_thread = CreateThread(nullptr, 0, InitThreadProc, nullptr, 0, nullptr);
     else
@@ -213,6 +307,7 @@ bool Initialize(const ipc::InjectConfig &cfg, const pe::Info &pe, discovery::Cap
 void Shutdown()
 {
     g_stopping.store(true);
+    UninstallKeyHook();
     if (g_layout.bridge_ready)
     {
         json::Value bye = json::Value::Object();
@@ -316,6 +411,49 @@ json::Value SymbolsList()
     if (!BridgeRpc(req, out, 5000))
         return NotReady();
     return out;
+}
+
+json::Value KeyHistoryJson(uint64_t since_seq, size_t max_events,
+                           const std::string &filter_key, const std::string &filter_type)
+{
+    json::Value out = json::Value::Object();
+    out.Set("ok", json::Value::Bool(true));
+    out.Set("runtime", json::Value::String("Keysharp"));
+    out.Set("hookInstalled", json::Value::Bool(g_kb_hook != nullptr));
+    json::Value arr = json::Value::Array();
+    std::lock_guard<std::mutex> lock(g_keys_mu);
+    size_t emitted = 0;
+    for (const auto &e : g_keys)
+    {
+        if (e.seq <= since_seq)
+            continue;
+        std::string kn = VkName(e.vk);
+        std::string ty = e.down ? "down" : "up";
+        if (!filter_key.empty() && _stricmp(kn.c_str(), filter_key.c_str()) != 0)
+            continue;
+        if (!filter_type.empty() && _stricmp(ty.c_str(), filter_type.c_str()) != 0)
+            continue;
+        json::Value ev = json::Value::Object();
+        ev.Set("seq", json::Value::Int((int64_t)e.seq));
+        ev.Set("vk", json::Value::Int((int64_t)e.vk));
+        ev.Set("scan", json::Value::Int((int64_t)e.scan));
+        ev.Set("flags", json::Value::Int((int64_t)e.flags));
+        ev.Set("time", json::Value::Int((int64_t)e.time));
+        ev.Set("type", json::Value::String(ty));
+        ev.Set("key", json::Value::String(kn));
+        arr.items.push_back(std::move(ev));
+        if (++emitted >= max_events)
+            break;
+    }
+    out.Set("events", std::move(arr));
+    out.Set("count", json::Value::Int((int64_t)emitted));
+    return out;
+}
+
+void ClearKeyHistory()
+{
+    std::lock_guard<std::mutex> lock(g_keys_mu);
+    g_keys.clear();
 }
 
 } // namespace keysharp

@@ -59,4 +59,11 @@ bool CollectDeferred(int64_t ticket, json::Value &out);
 json::Value RuntimeInspect(const std::string &aspect);
 json::Value SymbolsList();
 
+// Independent WH_KEYBOARD_LL key recorder. The AHK key_tracker proxies the runtime's
+// IAT-hooked SetWindowsHookEx, which .NET P/Invoke bypasses, so Keysharp needs its own
+// global low-level hook feeding a ring buffer.
+json::Value KeyHistoryJson(uint64_t since_seq, size_t max_events,
+                           const std::string &filter_key, const std::string &filter_type);
+void ClearKeyHistory();
+
 } // namespace keysharp

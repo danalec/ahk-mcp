@@ -102,7 +102,8 @@ implemented by Keysharp and verified in its source, not exercised by the gate.
 | call | same path as eval (`Func(args…)` with AHK-literal arguments) | full | Gate 22 |
 | mem_trace (line/Win32 ring trace) | `DebugCheckpoint.Hit` only calls `Script.TheScript.debugger` — a single sealed `DebugSession` slot (`attachGate`/`IsAttached`); no non-invasive subscription seam | gap — needs method patching (e.g. Harmony) or a Keysharp-side hook | — |
 | veh_crash / hw_watchpoints | — | not applicable to managed code; CLR errors surface via DBGp exception breakpoints | — |
-| key_history / hook virtualisation | Keysharp's InputHook is script-facing (no global event seam); a native `WH_KEYBOARD_LL` hook in the agent is the viable future path | gap | — |
+| key_history | independent `WH_KEYBOARD_LL` hook on a message-loop thread in the agent + ring buffer (the AHK `key_tracker` proxies the runtime's IAT-hooked `SetWindowsHookEx`, which .NET P/Invoke bypasses, so it cannot be reused directly) | full | Gate 22 |
+| hook virtualisation | AHK-specific RegisterHotKey proxy via IAT; not applicable to .NET P/Invoke | gap | — |
 | timeline / speedscope export | rides on mem_trace | gap until trace exists | — |
 
 ### How eval/call works (and the two traps that hid it)
@@ -174,9 +175,12 @@ project resolution, same as the AHK oracles). An explicit path also resolves.
 1. **Managed line trace**: subscribe at `DebugCheckpoint.Hit` for the timeline — needs
    method patching (e.g. Harmony) or a Keysharp-side hook, since the debugger slot is
    single and sealed.
-2. **Key history**: a native `WH_KEYBOARD_LL` hook in the agent (Keysharp's InputHook is
-   script-facing, no global seam).
-3. **Dialog shield for custom error forms**: the WinForms `ShowDialog` error forms are
+2. **Dialog shield for custom error forms**: the WinForms `ShowDialog` error forms are
    not MessageBox; `#ErrorStdOut` is the current mitigation.
-4. **Eval module growth**: a Keysharp-side module-unload API would let the bridge reclaim
+3. **Eval module growth**: a Keysharp-side module-unload API would let the bridge reclaim
    the reopened eval modules.
+
+Key history captures input on the session's own desktop: a non-headless (interactive)
+session records real user input; a headless session on an isolated desktop only records
+input injected on that desktop (the gate injects via `SendInput` on the interactive
+desktop, so its key-history case runs non-headless).

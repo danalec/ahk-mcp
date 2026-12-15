@@ -11,10 +11,35 @@ import os
 import subprocess
 import sys
 import time
+import ctypes
+from ctypes import wintypes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_protocol import HubClient  # noqa: E402
+
+
+def _send_key(vk):
+    """Inject a key press+release via SendInput (x64 INPUT is 40 bytes)."""
+    ULONG_PTR = ctypes.c_size_t
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                    ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+    class IU(ctypes.Union):
+        _fields_ = [("ki", KEYBDINPUT), ("pad", ctypes.c_byte * 32)]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("u", IU)]
+
+    arr = (INPUT * 2)()
+    arr[0].type = 1
+    arr[0].u.ki.wVk = vk
+    arr[1].type = 1
+    arr[1].u.ki.wVk = vk
+    arr[1].u.ki.dwFlags = 2  # KEYEVENTF_KEYUP
+    return ctypes.windll.user32.SendInput(2, arr, ctypes.sizeof(INPUT))
 
 KS_OK = '#ErrorStdOut\n#SingleInstance Off\nx := 1 + 1\nFileAppend("ks-ok:" x, "*")\n'
 KS_BAD = '#ErrorStdOut\n#SingleInstance Off\nx := (1 +\nFileAppend("never", "*")\n'
@@ -211,6 +236,31 @@ def main():
                 check("eval running reads live global (g_count*2=84)",
                       evr.get("ok") is True and str(evr.get("result")) == "84", repr(evr))
                 c.tool("debug_terminate", {"session_id": s4})
+
+            # 4d. Key history: independent WH_KEYBOARD_LL hook. Input must be on the
+            #     session's desktop, so this runs non-headless (interactive).
+            l5 = c.tool("debug_launch", {"source": KS_LOOP, "interpreter": "keysharp",
+                                         "stop_on_entry": False, "headless": False})
+            s5 = l5.get("sessionId")
+            check("key-history session running", l5.get("ok") is True and l5.get("state") == "running",
+                  repr(l5))
+            if s5:
+                for _ in range(40):
+                    time.sleep(0.3)
+                    rt5 = c.tool("runtime_inspect", {"session_id": s5})
+                    if rt5.get("bridgeReady"):
+                        break
+                c.tool("key_history", {"session_id": s5, "action": "clear"})
+                time.sleep(0.3)
+                _send_key(0x41)  # A
+                _send_key(0x42)  # B
+                time.sleep(0.8)
+                kh = c.tool("key_history", {"session_id": s5, "action": "read", "maxEvents": 50})
+                events = [(e.get("key"), e.get("type")) for e in kh.get("events", [])]
+                check("key_history hook installed", kh.get("hookInstalled") is True, repr(kh))
+                check("key_history captures injected keys",
+                      ("A", "down") in events and ("B", "down") in events, repr(events))
+                c.tool("debug_terminate", {"session_id": s5})
 
         # 5. Live attach: external Keysharp started with /Debug (instrumented),
         #    hub asks it to connect out via Keysharp.exe --attach.

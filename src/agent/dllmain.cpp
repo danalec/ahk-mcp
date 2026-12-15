@@ -536,11 +536,15 @@ json::Value HandleCommand(const json::Value &req)
             size_t max_ev = req.find("maxEvents") ? (size_t)req.find("maxEvents")->AsInt64(200) : 200;
             std::string fk = req.find("filterKey") ? req.find("filterKey")->AsString() : std::string();
             std::string ft = req.find("filterType") ? req.find("filterType")->AsString() : std::string();
-            data = key_tracker::ReadHistoryJson(since, max_ev, fk, ft);
+            data = g_is_keysharp ? keysharp::KeyHistoryJson(since, max_ev, fk, ft)
+                               : key_tracker::ReadHistoryJson(since, max_ev, fk, ft);
         }
         else if (action == "clear")
         {
-            key_tracker::ClearHistory();
+            if (g_is_keysharp)
+                keysharp::ClearKeyHistory();
+            else
+                key_tracker::ClearHistory();
             data.Set("ok", json::Value::Bool(true));
         }
         else if (action == "hotkeys")

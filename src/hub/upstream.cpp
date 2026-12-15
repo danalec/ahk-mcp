@@ -1225,7 +1225,7 @@ bool UpstreamClient::StartLocked(std::string &err)
     init.Set("capabilities", json::Value::Object());
     json::Value ci = json::Value::Object();
     ci.Set("name", json::Value::String("ahk-mcp"));
-    ci.Set("version", json::Value::String("2.0.1"));
+    ci.Set("version", json::Value::String("2.0.2"));
     init.Set("clientInfo", std::move(ci));
     json::Value init_res;
     if (!RpcLocked("initialize", init, startup_timeout_ms_, init_res, err))

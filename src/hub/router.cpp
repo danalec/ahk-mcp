@@ -104,6 +104,24 @@ std::wstring NormalizeFull(const std::wstring &p)
     return n ? std::wstring(buf, (size_t)n) : p;
 }
 
+bool DirExistsW(const std::wstring &p)
+{
+    DWORD a = GetFileAttributesW(p.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+std::wstring ParentDir(const std::wstring &p)
+{
+    std::wstring full = NormalizeFull(p);
+    size_t slash = full.find_last_of(L"\\/");
+    if (slash == std::wstring::npos || slash == 0)
+        return full;
+    std::wstring parent = full.substr(0, slash);
+    if (parent.size() == 2 && parent[1] == L':')
+        return parent + L"\\";
+    return parent;
+}
+
 } // namespace
 
 bool OracleRouter::NormalizeSha256(const std::string &raw, std::string &out_lower)
@@ -861,13 +879,50 @@ void OracleRouter::DiscoverDefaultsLocked(const std::wstring &hub_dir)
 {
     hub_dir_ = hub_dir;
 
-    // Sibling trees relative to ahk-mcp\bin\ (..) -> ahk-project
-    std::wstring proj = hub_dir + L"\\..\\..";
+    // Resolve paths worktree-aware. In a git worktree the hub root is
+    // ahk-mcp/.worktrees/<name>, so the sibling project root (ahk-project) and the
+    // gitignored oracles/ directory (owned by the main checkout) must be found by
+    // walking up. In a normal checkout both resolve to the previous hub_dir\..
+    // arithmetic, leaving main-repo behaviour unchanged.
+    std::wstring repo_root = NormalizeFull(hub_dir + L"\\..");
 
-    // Predefined organized oracles directory (AHK_MCP_ORACLES_DIR or <hub_root>\oracles)
+    // proj = ahk-project: nearest ancestor that contains the ahk-mcp checkout.
+    std::wstring proj = repo_root + L"\\..";
+    {
+        std::wstring cur = repo_root;
+        for (int i = 0; i < 8; ++i)
+        {
+            if (DirExistsW(cur + L"\\ahk-mcp"))
+            {
+                proj = cur;
+                break;
+            }
+            std::wstring parent = ParentDir(cur);
+            if (parent == cur)
+                break;
+            cur = parent;
+        }
+    }
+
+    // oracles_dir = AHK_MCP_ORACLES_DIR, else nearest ancestor owning oracles/.
     std::wstring oracles_dir = EnvW(L"AHK_MCP_ORACLES_DIR");
     if (oracles_dir.empty())
-        oracles_dir = hub_dir + L"\\..\\oracles";
+    {
+        oracles_dir = repo_root + L"\\oracles";
+        std::wstring cur = repo_root;
+        for (int i = 0; i < 8; ++i)
+        {
+            if (DirExistsW(cur + L"\\oracles"))
+            {
+                oracles_dir = cur + L"\\oracles";
+                break;
+            }
+            std::wstring parent = ParentDir(cur);
+            if (parent == cur)
+                break;
+            cur = parent;
+        }
+    }
 
     RegisterCandidateLocked("v2", Dialect::V2, oracles_dir + L"\\v2\\AutoHotkey64.exe");
     RegisterCandidateLocked("v2-x86", Dialect::V2, oracles_dir + L"\\v2\\AutoHotkey32.exe");

@@ -10,10 +10,11 @@ import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-PROJ = os.path.dirname(ROOT)
-HEADLESS = os.path.join(PROJ, "ahk-headless", "bin", "ahk-headless.exe")
 sys.path.insert(0, HERE)
-from test_protocol import HubClient  # noqa: E402
+from test_protocol import HubClient, project_root  # noqa: E402
+
+PROJ = project_root()
+HEADLESS = os.path.join(PROJ, "ahk-headless", "bin", "ahk-headless.exe")
 
 
 class HeadlessClient:

@@ -6,9 +6,10 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-PROJ = os.path.dirname(ROOT)
 sys.path.insert(0, HERE)
-from test_protocol import HubClient  # noqa: E402
+from test_protocol import HubClient, project_root  # noqa: E402
+
+PROJ = project_root()
 
 
 def main():

@@ -18,7 +18,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, TOOLS)
 
 import fetch_oracles as fo  # noqa: E402
-from test_protocol import HubClient  # noqa: E402
+from test_protocol import HubClient, find_oracles_dir  # noqa: E402
 
 
 def make_minimal_pe(bits):
@@ -248,7 +248,7 @@ def main():
               repr(sugs))
 
         # 5. Live ahk-mcp.exe auto-discovers AHK_MCP_ORACLES_DIR without --config
-        real_oracles = os.path.join(ROOT, "oracles")
+        real_oracles = find_oracles_dir()
         if os.path.isdir(os.path.join(real_oracles, "v2")):
             c_auto = HubClient(env={"AHK_MCP_ORACLES_DIR": real_oracles})
             try:

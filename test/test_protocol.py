@@ -16,6 +16,47 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 HUB = os.path.join(ROOT, "bin", "ahk-mcp.exe")
 
+
+def project_root():
+    """Resolve ahk-project even from a git worktree.
+
+    ROOT may be ahk-mcp/.worktrees/<name>; walk up to the directory that contains
+    the ahk-mcp checkout (ahk-project). Falls back to dirname(ROOT).
+    """
+    base = ROOT
+    for _ in range(8):
+        if os.path.isdir(os.path.join(base, "ahk-mcp")):
+            return base
+        parent = os.path.dirname(base)
+        if parent == base:
+            break
+        base = parent
+    return os.path.dirname(ROOT)
+
+
+def find_rust_ahk():
+    """Locate the Rust ahk interpreter from the main project root (worktree-safe)."""
+    proj = project_root()
+    for name in ("ahk", "ahk-security-3lite"):
+        p = os.path.join(proj, name, "target", "release", "ahk.exe")
+        if os.path.isfile(p):
+            return p
+    return ""
+
+
+def find_oracles_dir():
+    """Nearest ancestor of ROOT that owns an oracles/ directory (the main checkout)."""
+    base = ROOT
+    for _ in range(8):
+        cand = os.path.join(base, "oracles")
+        if os.path.isdir(cand):
+            return cand
+        parent = os.path.dirname(base)
+        if parent == base:
+            break
+        base = parent
+    return os.path.join(ROOT, "oracles")
+
 _EMPTY_CFG_PATH = None
 
 

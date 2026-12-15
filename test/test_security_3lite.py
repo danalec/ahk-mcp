@@ -19,20 +19,10 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-PROJ = os.path.dirname(ROOT)
 sys.path.insert(0, HERE)
-from test_protocol import HubClient  # noqa: E402
+from test_protocol import HubClient, project_root, find_rust_ahk  # noqa: E402
 
-
-def find_rust_ahk():
-    candidates = [
-        os.path.join(PROJ, "ahk", "target", "release", "ahk.exe"),
-        os.path.join(PROJ, "ahk-security-3lite", "target", "release", "ahk.exe"),
-    ]
-    for p in candidates:
-        if os.path.isfile(p):
-            return p
-    return ""
+PROJ = project_root()
 
 
 def sha256_file(path):

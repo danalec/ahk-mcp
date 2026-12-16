@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The ahk-mcp Windows setup bundle (.exe): compact dark-theme WiX Burn
+  bootstrapper inspired by moonlight-qt / rgy wrapping the per-machine ahk-mcp MSI.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Bundle Name="ahk-mcp"
+          Version="$(var.Version)"
+          Manufacturer="dan alec"
+          UpgradeCode="$(var.UpgradeCode)"
+          HelpUrl="https://github.com/danalec/ahk-mcp"
+          UpdateUrl="https://github.com/danalec/ahk-mcp/releases"
+          AboutUrl="https://github.com/danalec/ahk-mcp"
+          DisableModify="yes"
+          IconSourceFile="$(var.IconFile)">
+
+    <bal:Condition Message="ahk-mcp requires Windows 10 or later." Condition="VersionNT &gt;= v10.0" />
+    <bal:Condition Message="This installer requires a 64-bit x86_64 version of Windows." Condition="(VersionNT64 AND NOT NativeMachine) OR (NativeMachine = 34404)" />
+
+    <Variable Name="InstallFolder" Type="formatted" Value="[ProgramFiles64Folder]ahk-mcp" bal:Overridable="yes" />
+    <Variable Name="AddToPathCheckbox" Type="numeric" Value="1" bal:Overridable="yes" />
+    <Variable Name="CreateShortcutCheckbox" Type="numeric" Value="1" bal:Overridable="yes" />
+
+    <!-- Preserve prior choices from the MSI's HKLM\Software\danalec\ahk-mcp key on upgrade. -->
+    <util:RegistrySearch Variable="HasInstallFolderRegKey"
+                         Root="HKLM"
+                         Key="Software\danalec\ahk-mcp"
+                         Value="InstallFolder"
+                         Bitness="always64"
+                         Result="exists" />
+    <util:RegistrySearch Variable="InstallFolder"
+                         Root="HKLM"
+                         Key="Software\danalec\ahk-mcp"
+                         Value="InstallFolder"
+                         Bitness="always64"
+                         Result="value"
+                         Condition="HasInstallFolderRegKey" />
+
+    <util:RegistrySearch Variable="HasAddToPathRegKey"
+                         Root="HKLM"
+                         Key="Software\danalec\ahk-mcp"
+                         Value="AddToPath"
+                         Bitness="always64"
+                         Result="exists" />
+    <util:RegistrySearch Variable="AddToPathCheckbox"
+                         Root="HKLM"
+                         Key="Software\danalec\ahk-mcp"
+                         Value="AddToPath"
+                         Bitness="always64"
+                         Result="value"
+                         Condition="HasAddToPathRegKey" />
+
+    <util:RegistrySearch Variable="HasCreateShortcutRegKey"
+                         Root="HKLM"
+                         Key="Software\danalec\ahk-mcp"
+                         Value="CreateShortcut"
+                         Bitness="always64"
+                         Result="exists" />
+    <util:RegistrySearch Variable="CreateShortcutCheckbox"
+                         Root="HKLM"
+                         Key="Software\danalec\ahk-mcp"
+                         Value="CreateShortcut"
+                         Bitness="always64"
+                         Result="value"
+                         Condition="HasCreateShortcutRegKey" />
+
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense"
+                                              LicenseUrl="https://www.apache.org/licenses/LICENSE-2.0"
+                                              ThemeFile="$(var.ThemeFile)"
+                                              LogoFile="$(var.LogoPng)"
+                                              ShowVersion="yes"
+                                              SuppressOptionsUI="no"
+                                              LaunchTarget="[InstallFolder]\ahk-mcp-monitor.exe"
+                                              LaunchWorkingFolder="[InstallFolder]" />
+      <Payload Name="ahk-mcp.ico" SourceFile="$(var.IconFile)" Compressed="yes" />
+      <Payload Name="btn-primary.png" SourceFile="$(var.AssetsDir)\btn-primary.png" Compressed="yes" />
+      <Payload Name="btn-primary-hover.png" SourceFile="$(var.AssetsDir)\btn-primary-hover.png" Compressed="yes" />
+      <Payload Name="btn-primary-pressed.png" SourceFile="$(var.AssetsDir)\btn-primary-pressed.png" Compressed="yes" />
+      <Payload Name="btn-secondary.png" SourceFile="$(var.AssetsDir)\btn-secondary.png" Compressed="yes" />
+      <Payload Name="btn-secondary-hover.png" SourceFile="$(var.AssetsDir)\btn-secondary-hover.png" Compressed="yes" />
+      <Payload Name="btn-secondary-pressed.png" SourceFile="$(var.AssetsDir)\btn-secondary-pressed.png" Compressed="yes" />
+      <Payload Name="divider.png" SourceFile="$(var.AssetsDir)\divider.png" Compressed="yes" />
+      <Payload Name="card-bg.png" SourceFile="$(var.AssetsDir)\card-bg.png" Compressed="yes" />
+    </BootstrapperApplication>
+
+    <Chain>
+      <MsiPackage Id="AhkMcpMsi"
+                  SourceFile="$(var.MsiPath)"
+                  Name="$(var.MsiName)"
+                  Compressed="yes"
+                  Vital="yes"
+                  Visible="no">
+        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]" />
+        <MsiProperty Name="ADDTOPATH" Value="[AddToPathCheckbox]" />
+        <MsiProperty Name="CREATESHORTCUT" Value="[CreateShortcutCheckbox]" />
+      </MsiPackage>
+    </Chain>
+  </Bundle>
+</Wix>

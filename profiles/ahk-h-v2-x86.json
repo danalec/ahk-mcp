@@ -1,0 +1,49 @@
+{
+  "name": "ahk-h-v2-x86",
+  "oracle": "h-v2-x86",
+  "dialect": "h-v2",
+  "version": "2.0-H",
+  "isLatest": true,
+  "upstreamUrl": "https://github.com/HotKeyIt/ahkdll-v2-release",
+  "license": "GPL-2.0-only (not redistributed; user-supplied binary)",
+  "sha256": "798263fb593108af050e7195215f08730676e0fb0eedc9cf832235fa8dbd7126",
+  "bits": 32,
+  "timestamp": 1644374387,
+  "imageBase": 4194304,
+  "rvas": {
+    "dbgpCommands": {
+      "run": 143904,
+      "step_into": 143984,
+      "step_over": 144064,
+      "step_out": 144144,
+      "break": 144224,
+      "stop": 144320,
+      "detach": 144384,
+      "status": 142448,
+      "stack_get": 146816,
+      "stack_depth": 146752,
+      "context_get": 148144,
+      "context_names": 148096,
+      "property_get": 149344,
+      "property_set": 149376,
+      "property_value": 150928,
+      "feature_get": 142528,
+      "feature_set": 143536,
+      "breakpoint_set": 144480,
+      "breakpoint_get": 145680,
+      "breakpoint_update": 145936,
+      "breakpoint_remove": 146416,
+      "breakpoint_list": 146560,
+      "stdout": 152544,
+      "stderr": 152576,
+      "typemap_get": 149296,
+      "source": 150960
+    }
+  },
+  "offsets": {
+    "lineFileIndex": 2,
+    "lineLineNumber": 4,
+    "lineNextLine": 20,
+    "lineBreakpoint": 32
+  }
+}

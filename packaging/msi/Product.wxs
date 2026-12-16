@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The ahk-mcp MSI: per-machine x64 Windows Installer package installing
+  ahk-mcp.exe, x64/x86 agent DLLs & launchers, ahk-mcp-monitor.exe,
+  runtime profiles, oracle setup helpers, Start Menu shortcut, and Machine PATH.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <?foreach STAGE in $(var.Stage)?>
+
+  <?define UpgradeCode = "$(var.UpgradeCode)"?>
+
+  <Package Name="ahk-mcp"
+           Manufacturer="dan alec"
+           Version="$(var.MsiVersion)"
+           UpgradeCode="$(var.UpgradeCode)"
+           ProductCode="$(var.ProductCode)"
+           Scope="perMachine"
+           Compressed="yes"
+           InstallerVersion="500"
+           Codepage="UTF-8">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of ahk-mcp is already installed. Uninstall it first."
+                  Schedule="afterInstallInitialize" />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Upgrade-preserved choices read from HKLM\Software\danalec\ahk-mcp before CostFinalize. -->
+    <Property Id="ADDTOPATH" Secure="yes" />
+    <Property Id="CREATESHORTCUT" Secure="yes" />
+    <Property Id="LAST_ADDTOPATH">
+      <RegistrySearch Id="LastAddToPathSearch" Root="HKLM" Key="Software\danalec\ahk-mcp" Name="AddToPath" Type="raw" />
+    </Property>
+    <Property Id="LAST_CREATESHORTCUT">
+      <RegistrySearch Id="LastCreateShortcutSearch" Root="HKLM" Key="Software\danalec\ahk-mcp" Name="CreateShortcut" Type="raw" />
+    </Property>
+
+    <CustomAction Id="SetAddLocal" Property="ADDLOCAL" Value="ALL" />
+    <CustomAction Id="AddToPathFromReg" Property="ADDTOPATH" Value="[LAST_ADDTOPATH]" />
+    <CustomAction Id="AddToPathDefault" Property="ADDTOPATH" Value="1" />
+    <CustomAction Id="ShortcutFromReg" Property="CREATESHORTCUT" Value="[LAST_CREATESHORTCUT]" />
+    <CustomAction Id="ShortcutDefault" Property="CREATESHORTCUT" Value="1" />
+
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.Resources)\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.Resources)\dialog.bmp" />
+    <WixVariable Id="WixUIExclamationIco" Value="$(var.Resources)\exclam.ico" />
+    <WixVariable Id="WixUIInfoIco" Value="$(var.Resources)\info.ico" />
+    <WixVariable Id="WixUINewIco" Value="$(var.Resources)\new.ico" />
+    <WixVariable Id="WixUIUpIco" Value="$(var.Resources)\up.ico" />
+    <ui:WixUI Id="WixUI_InstallDir" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="ahk-mcp">
+        <Directory Id="ProfilesFolder" Name="profiles" />
+        <Directory Id="ToolsFolder" Name="tools" />
+        <Directory Id="ScriptsFolder" Name="scripts" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AhkMcpMenuFolder" Name="ahk-mcp" />
+    </StandardDirectory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="CoreBinaries" Guid="3F2A91B4-8C4D-4E7A-9B12-6D5F8A3E7C01">
+        <File Id="ahk_mcp.exe" Name="ahk-mcp.exe" Source="$(var.Stage)\ahk-mcp.exe" KeyPath="yes" />
+        <File Id="ahk_mcp_agent_x64.dll" Name="ahk-mcp-agent-x64.dll" Source="$(var.Stage)\ahk-mcp-agent-x64.dll" />
+        <File Id="ahk_mcp_agent_x86.dll" Name="ahk-mcp-agent-x86.dll" Source="$(var.Stage)\ahk-mcp-agent-x86.dll" />
+        <File Id="ahk_mcp_launch_x64.exe" Name="ahk-mcp-launch-x64.exe" Source="$(var.Stage)\ahk-mcp-launch-x64.exe" />
+        <File Id="ahk_mcp_launch_x86.exe" Name="ahk-mcp-launch-x86.exe" Source="$(var.Stage)\ahk-mcp-launch-x86.exe" />
+        <File Id="ahk_mcp_monitor.exe" Name="ahk-mcp-monitor.exe" Source="$(var.Stage)\ahk-mcp-monitor.exe" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+      </Component>
+
+      <Component Id="DocumentsAndConfig" Guid="6E4B12C8-7D3A-4F91-8A54-2C9E1B7D4A02">
+        <File Id="README.md" Source="$(var.Stage)\README.md" />
+        <File Id="LICENSE" Source="$(var.Stage)\LICENSE" />
+        <File Id="NOTICE" Source="$(var.Stage)\NOTICE" />
+        <File Id="oracles.example.json" Source="$(var.Stage)\oracles.example.json" />
+        <File Id="fetch_oracles.ps1" Name="fetch-oracles.ps1" Source="$(var.Stage)\fetch-oracles.ps1" />
+        <File Id="ahk_mcp_ui.cmd" Name="ahk-mcp-ui.cmd" Source="$(var.Stage)\ahk-mcp-ui.cmd" />
+        <RegistryValue Root="HKLM" Key="Software\danalec\ahk-mcp" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\danalec\ahk-mcp" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" />
+        <RegistryValue Root="HKLM" Key="Software\danalec\ahk-mcp" Name="Version" Type="string" Value="$(var.Version)" />
+        <RegistryValue Root="HKLM" Key="Software\danalec\ahk-mcp" Name="AddToPath" Type="string" Value="[ADDTOPATH]" />
+        <RegistryValue Root="HKLM" Key="Software\danalec\ahk-mcp" Name="CreateShortcut" Type="string" Value="[CREATESHORTCUT]" />
+      </Component>
+
+      <Component Id="MachinePath" Guid="9A7C34E2-5F1B-4D83-B690-4E8A2C1F5D03">
+        <Environment Id="AhkMcpPath" Name="PATH" Value="[INSTALLFOLDER]" Permanent="no"
+                     Part="last" Action="set" System="yes" />
+        <RegistryValue Root="HKLM" Key="Software\danalec\ahk-mcp" Name="PathInstalled" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="MonitorShortcut" Guid="C2E856F1-9A4B-4C72-8D13-7F6B9E2A4C04">
+        <Shortcut Id="MonitorMenuShortcut"
+                  Directory="AhkMcpMenuFolder"
+                  Name="AHK-MCP Monitor"
+                  Target="[INSTALLFOLDER]ahk-mcp-monitor.exe"
+                  Icon="AhkMcp.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Description="Floating VST-patchbay MCP semaphore &amp; hash monitor" />
+        <Shortcut Id="LiveInspectorMenuShortcut"
+                  Directory="AhkMcpMenuFolder"
+                  Name="AHK-MCP Live Inspector"
+                  Target="[INSTALLFOLDER]ahk-mcp-ui.cmd"
+                  Icon="AhkMcp.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Description="Launch AHK-MCP Live Inspector &amp; Co-Debugger in browser" />
+        <RemoveFolder Id="RemoveMenuFolder" Directory="AhkMcpMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\danalec\ahk-mcp" Name="ShortcutInstalled" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ProfilesFolder">
+      <Component Id="Profiles" Guid="D5F178A3-2E6C-4B94-9C25-8A1D3E7B6F05">
+        <File Id="prof_ahk_h_v1_x64" Name="ahk-h-v1-x64.json" Source="$(var.Stage)\profiles\ahk-h-v1-x64.json" />
+        <File Id="prof_ahk_h_v1_x86" Name="ahk-h-v1-x86.json" Source="$(var.Stage)\profiles\ahk-h-v1-x86.json" />
+        <File Id="prof_ahk_h_v2_x64" Name="ahk-h-v2-x64.json" Source="$(var.Stage)\profiles\ahk-h-v2-x64.json" />
+        <File Id="prof_ahk_h_v2_x86" Name="ahk-h-v2-x86.json" Source="$(var.Stage)\profiles\ahk-h-v2-x86.json" />
+        <File Id="prof_ahk_v1_x64" Name="ahk-v1.1.37.02-x64.json" Source="$(var.Stage)\profiles\ahk-v1.1.37.02-x64.json" />
+        <File Id="prof_ahk_v1_x86" Name="ahk-v1.1.37.02-x86.json" Source="$(var.Stage)\profiles\ahk-v1.1.37.02-x86.json" />
+        <File Id="prof_ahk_v2_x64" Name="ahk-v2.0.33-x64.json" Source="$(var.Stage)\profiles\ahk-v2.0.33-x64.json" />
+        <File Id="prof_ahk_v2_x86" Name="ahk-v2.0.33-x86.json" Source="$(var.Stage)\profiles\ahk-v2.0.33-x86.json" />
+        <File Id="prof_ahk_v21_39_x64" Name="ahk-v2.1-alpha.39-x64.json" Source="$(var.Stage)\profiles\ahk-v2.1-alpha.39-x64.json" />
+        <File Id="prof_ahk_v21_39_x86" Name="ahk-v2.1-alpha.39-x86.json" Source="$(var.Stage)\profiles\ahk-v2.1-alpha.39-x86.json" />
+        <File Id="prof_ahk_v21_40_x64" Name="ahk-v2.1-alpha.40-x64.json" Source="$(var.Stage)\profiles\ahk-v2.1-alpha.40-x64.json" />
+        <File Id="prof_ahk_v21_40_x86" Name="ahk-v2.1-alpha.40-x86.json" Source="$(var.Stage)\profiles\ahk-v2.1-alpha.40-x86.json" />
+        <RegistryValue Root="HKLM" Key="Software\danalec\ahk-mcp" Name="ProfilesInstalled" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ToolsFolder">
+      <Component Id="Tools" Guid="E8A390B7-4F7D-4C85-A346-9B2E4C8D7A06">
+        <File Id="fetch_oracles.py" Name="fetch_oracles.py" Source="$(var.Stage)\tools\fetch_oracles.py" />
+        <File Id="probe_profile.py" Name="probe_profile.py" Source="$(var.Stage)\tools\probe_profile.py" />
+        <RegistryValue Root="HKLM" Key="Software\danalec\ahk-mcp" Name="ToolsInstalled" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ScriptsFolder">
+      <Component Id="Scripts" Guid="F1B4C2D8-7E9A-4B15-8C62-3D0E5F9A2B07">
+        <File Id="launch_inspector.ps1" Name="launch-inspector.ps1" Source="$(var.Stage)\scripts\launch-inspector.ps1" />
+        <RegistryValue Root="HKLM" Key="Software\danalec\ahk-mcp" Name="ScriptsInstalled" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="Main" Title="ahk-mcp" Level="1" ConfigurableDirectory="INSTALLFOLDER">
+      <ComponentRef Id="CoreBinaries" />
+      <ComponentRef Id="DocumentsAndConfig" />
+      <ComponentRef Id="Profiles" />
+      <ComponentRef Id="Tools" />
+      <ComponentRef Id="Scripts" />
+      <Feature Id="PathFeature" Title="Add to system PATH" Level="1" AllowAdvertise="no">
+        <Level Value="0" Condition="ADDTOPATH = &quot;0&quot;" />
+        <ComponentRef Id="MachinePath" />
+      </Feature>
+      <Feature Id="ShortcutFeature" Title="Start Menu Shortcut" Level="1" AllowAdvertise="no">
+        <Level Value="0" Condition="CREATESHORTCUT = &quot;0&quot;" />
+        <ComponentRef Id="MonitorShortcut" />
+      </Feature>
+    </Feature>
+
+    <InstallUISequence>
+      <Custom Action="SetAddLocal" Before="CostFinalize" Condition="NOT ADDLOCAL AND NOT Installed AND NOT REMOVE" />
+      <Custom Action="AddToPathFromReg" Before="AddToPathDefault" Condition="NOT ADDTOPATH AND LAST_ADDTOPATH" />
+      <Custom Action="AddToPathDefault" Before="ShortcutFromReg" Condition="NOT ADDTOPATH" />
+      <Custom Action="ShortcutFromReg" Before="ShortcutDefault" Condition="NOT CREATESHORTCUT AND LAST_CREATESHORTCUT" />
+      <Custom Action="ShortcutDefault" Before="CostFinalize" Condition="NOT CREATESHORTCUT" />
+    </InstallUISequence>
+
+    <InstallExecuteSequence>
+      <Custom Action="SetAddLocal" Before="CostFinalize" Condition="NOT ADDLOCAL AND NOT Installed AND NOT REMOVE" />
+      <Custom Action="AddToPathFromReg" Before="AddToPathDefault" Condition="NOT ADDTOPATH AND LAST_ADDTOPATH" />
+      <Custom Action="AddToPathDefault" Before="ShortcutFromReg" Condition="NOT ADDTOPATH" />
+      <Custom Action="ShortcutFromReg" Before="ShortcutDefault" Condition="NOT CREATESHORTCUT AND LAST_CREATESHORTCUT" />
+      <Custom Action="ShortcutDefault" Before="CostFinalize" Condition="NOT CREATESHORTCUT" />
+    </InstallExecuteSequence>
+
+    <Icon Id="AhkMcp.exe" SourceFile="$(var.Resources)\ahk-mcp.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AhkMcp.exe" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/danalec/ahk-mcp" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/danalec/ahk-mcp" />
+    <Property Id="ARPCOMMENTS" Value="AutoHotkey multi-oracle MCP hub, debugger agents, and floating semaphore monitor." />
+    <Property Id="ARPDISPLAYVERSION" Value="$(var.Version)" />
+  </Package>
+  <?endforeach?>
+</Wix>

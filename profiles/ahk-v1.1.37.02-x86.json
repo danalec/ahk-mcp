@@ -1,0 +1,53 @@
+{
+  "name": "ahk-v1.1.37.02-x86",
+  "oracle": "v1-x86",
+  "dialect": "v1",
+  "version": "1.1.37.02",
+  "isLatest": true,
+  "upstreamUrl": "https://github.com/AutoHotkey/AutoHotkey/releases/tag/v1.1.37.02",
+  "license": "GPL-2.0-only (not redistributed; user-supplied binary)",
+  "sha256": "ba35b8b4346b79b8bb4f97360025cb6befaf501b03149a3b5fef8f07bdf265c7",
+  "bits": 32,
+  "timestamp": 1710568939,
+  "imageBase": 4194304,
+  "rvas": {
+    "dbgpCommands": {
+      "run": 26620,
+      "step_into": 26646,
+      "step_over": 26670,
+      "step_out": 26696,
+      "break": 26778,
+      "stop": 26805,
+      "detach": 26833,
+      "status": 25789,
+      "stack_get": 28438,
+      "stack_depth": 28386,
+      "context_get": 29023,
+      "context_names": 28989,
+      "property_get": 29640,
+      "property_set": 32998,
+      "property_value": 29662,
+      "feature_get": 25856,
+      "feature_set": 26387,
+      "breakpoint_set": 26889,
+      "breakpoint_get": 27702,
+      "breakpoint_update": 27888,
+      "breakpoint_remove": 28178,
+      "breakpoint_list": 28285,
+      "stdout": 34770,
+      "stderr": 34799,
+      "typemap_get": 29606,
+      "source": 33822
+    },
+    "preExecLine": 24643,
+    "mCurrLine": 898740,
+    "preExecLineAbi": "fastcall_rcx",
+    "mSocket": 898736
+  },
+  "offsets": {
+    "lineFileIndex": 2,
+    "lineLineNumber": 4,
+    "lineNextLine": 20,
+    "lineBreakpoint": 32
+  }
+}

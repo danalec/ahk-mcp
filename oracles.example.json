@@ -1,0 +1,54 @@
+{
+  "oracles": {
+    "v1": {
+      "path": "C:\\Program Files\\AutoHotkey\\v1.1.37.02\\AutoHotkeyU64.exe",
+      "sha256": "effdea83c6b7a1dc2ce9e9d40e91dfd59bed9fcbd580903423648b7ca97d9696",
+      "version": "1.1.37.02"
+    },
+    "v1-x86": {
+      "path": "C:\\Program Files\\AutoHotkey\\v1.1.37.02\\AutoHotkeyU32.exe",
+      "sha256": "ba35b8b4346b79b8bb4f97360025cb6befaf501b03149a3b5fef8f07bdf265c7",
+      "version": "1.1.37.02"
+    },
+    "v2": {
+      "path": "C:\\Program Files\\AutoHotkey\\v2\\AutoHotkey64.exe",
+      "sha256": "b16d6e9ae90ac154a0940139cfeb0874ebab7eec4e4972fb181be42282ab57e9",
+      "version": "2.0.33"
+    },
+    "v2-x86": {
+      "path": "C:\\Program Files\\AutoHotkey\\v2\\AutoHotkey32.exe",
+      "sha256": "bc7a4787bdad2cf0ac078463ae333b215b460ba5e446e785205640a876a3b952",
+      "version": "2.0.33"
+    },
+    "v2.1": {
+      "path": "C:\\path\\to\\ahk-v2.1-alpha\\AutoHotkey64.exe",
+      "sha256": "f4ff64aa9c31406a41737602ece5620f22802b31522337996b4a18981d4489e8",
+      "version": "2.1-alpha.40"
+    },
+    "v2.1-x86": {
+      "path": "C:\\path\\to\\ahk-v2.1-alpha\\AutoHotkey32.exe",
+      "sha256": "b4f8d5e4e9111287703729cdf113b9950a33115f22189afdb1fe207d1a25451d",
+      "version": "2.1-alpha.40"
+    },
+    "h-v1": {
+      "path": "C:\\path\\to\\ahkdll-v1-release\\x64w\\AutoHotkey.exe",
+      "sha256": "0041408abe8d4f48141c954d1ce9f64746907541329bee681197cf90c3db9edb",
+      "version": "1.1.37.02-H"
+    },
+    "h-v1-x86": {
+      "path": "C:\\path\\to\\ahkdll-v1-release\\Win32w\\AutoHotkey.exe",
+      "sha256": "9c3d655b5ce6a137ba2748c1ffb51bf0638c494b5d43b2c414fcc3c23b6e1127",
+      "version": "1.1.37.02-H"
+    },
+    "h-v2": {
+      "path": "C:\\path\\to\\ahkdll-v2-release\\x64w\\AutoHotkey.exe",
+      "sha256": "0ae1e8d420ef24237bfe05a90003c55215587004d528b7e2fe88b3c1270f214b",
+      "version": "2.0-H"
+    },
+    "h-v2-x86": {
+      "path": "C:\\path\\to\\ahkdll-v2-release\\Win32w\\AutoHotkey.exe",
+      "sha256": "798263fb593108af050e7195215f08730676e0fb0eedc9cf832235fa8dbd7126",
+      "version": "2.0-H"
+    }
+  }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "ahk-mcp-monitor-win"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency no_std Win32 layered floating window for ahk-mcp-monitor"
+
+[dependencies]
+ahk-mcp-monitor-core = { path = "../core" }

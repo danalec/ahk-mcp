@@ -1,0 +1,8 @@
+[package]
+name = "ahk-mcp-monitor-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency no_std VST patchbay model, MCP protocol, and software rasterizer for ahk-mcp-monitor"
+
+[dependencies]

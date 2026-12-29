@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+# SPDX-License-Identifier: AGPL-3.0-only
+PackageIdentifier: danalec.ahk-mcp
+PackageVersion: 2.0.3
+PackageLocale: en-US
+Publisher: danalec
+PublisherUrl: https://github.com/danalec
+PublisherSupportUrl: https://github.com/danalec/ahk-mcp/issues
+Author: Dan Alec Yamaguchi
+PackageName: ahk-mcp
+PackageUrl: https://github.com/danalec/ahk-mcp
+License: AGPL-3.0-only
+LicenseUrl: https://github.com/danalec/ahk-mcp/blob/main/LICENSE
+PrivacyUrl: https://github.com/danalec/ahk-mcp/blob/main/PRIVACY.md
+Copyright: Copyright (c) 2026 Dan Alec Yamaguchi
+ShortDescription: In-memory MCP debugger, flight recorder, and live inspector for AutoHotkey, Keysharp, and AutoIt
+Description: |-
+  ahk-mcp is an MCP JSON-RPC 2.0 supervisor, in-process debugger/tracer agent
+  pair (x64 & x86), Keysharp CLR bridge, offline Live Inspector Web UI, and
+  floating VST-patchbay monitor for unmodified AutoHotkey (v1.1 / v2.0 / v2.1 /
+  AHK_H), Keysharp, and AutoIt v3 / AutoItX runtimes.
+
+  Supports headless dialog suppression, memory-only GUI inspection, hardware
+  watchpoints, key_history virtualization, DBGp/DAP co-debugging, and multi-
+  oracle parity checks.
+Moniker: ahk-mcp
+Tags:
+  - autohotkey
+  - autoit
+  - keysharp
+  - mcp
+  - debugger
+  - profiler
+  - automation
+ReleaseNotesUrl: https://github.com/danalec/ahk-mcp/releases/tag/v2.0.3
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0

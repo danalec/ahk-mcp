@@ -1,0 +1,9 @@
+[package]
+name = "ahk-mcp-monitor-x11"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency no_std X11 floating window for ahk-mcp-monitor on Linux and FreeBSD"
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+ahk-mcp-monitor-core = { path = "../core" }

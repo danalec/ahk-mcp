@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+# SPDX-License-Identifier: AGPL-3.0-only
+# Updated by packaging/msi/sync-winget.ps1 from the verified MSI Property table.
+PackageIdentifier: danalec.ahk-mcp
+PackageVersion: 2.0.3
+MinimumOSVersion: 10.0.17763.0
+InstallerType: wix
+Scope: machine
+InstallModes:
+  - silent
+  - interactive
+UpgradeBehavior: install
+ElevationRequirement: elevationRequired
+Commands:
+  - ahk-mcp
+  - ahk-mcp-monitor
+  - ahk-mcp-ui
+ReleaseDate: 2026-12-16
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/danalec/ahk-mcp/releases/download/v2.0.3/ahk-mcp-2.0.3-x86_64.msi
+    InstallerSha256: D6E95E09DB2796B2C8CF9D21DA367804A28B7236FAB0C4412D7573FDC853B8B6
+    ProductCode: '{C51C82FF-768E-8A50-AABC-812E9055C20C}'
+    AppsAndFeaturesEntries:
+      - UpgradeCode: '{B4D7E2A9-6F1C-4A83-9E52-7C3A1D8F4B61}'
+ManifestType: installer
+ManifestVersion: 1.28.0

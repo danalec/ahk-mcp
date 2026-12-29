@@ -1,0 +1,123 @@
+name: Watch AutoHotkey Releases
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      families:
+        description: "Space-separated families to check (default: v2 v2.1 v1 h-v2 h-v1)"
+        required: false
+        default: "v2 v2.1 v1 h-v2 h-v1"
+        type: string
+
+concurrency:
+  group: watch-autohotkey
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  watch:
+    name: Check upstream AutoHotkey releases & verify gates
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: true
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Check upstream releases & regenerate Tier-1 profiles
+        id: check
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FAMILIES: ${{ inputs.families || 'v2 v2.1 v1 h-v2 h-v1' }}
+        run: |
+          $fams = $env:FAMILIES.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)
+          python -I -u tools/check_upstream_oracles.py --update --families @fams --report-file .dist/oracle-update.md
+
+      - name: Build ahk-mcp hub & agents for regression gates
+        if: steps.check.outputs.updates_found == 'true'
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Run protocol, isolation & debugger gates on updated oracles
+        id: gates
+        if: steps.check.outputs.updates_found == 'true'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $env:AHK_MCP_ORACLES_DIR = (Resolve-Path oracles).Path
+          $failed = @()
+          foreach ($t in @(
+            'test/test_protocol.py',
+            'test/test_desktop_isolation.py',
+            'test/test_debugger.py',
+            'test/test_tracer_profiler.py',
+            'test/test_headless_gui.py',
+            'test/test_key_history.py',
+            'test/test_oracle_config.py',
+            'test/test_fetch_oracles.py'
+          )) {
+            Write-Host "=== Running $t ==="
+            python -I -u $t
+            if ($LASTEXITCODE -ne 0) { $failed += $t }
+          }
+          if ($failed.Count -gt 0) {
+            "gate_status=FAIL ($($failed -join ', '))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            exit 1
+          }
+          "gate_status=PASS" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Open or update pull request
+        if: steps.check.outputs.updates_found == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GATE_STATUS: ${{ steps.gates.outputs.gate_status || 'NOT RUN' }}
+          GATE_OUTCOME: ${{ steps.gates.outcome }}
+        run: |
+          set -euo pipefail
+          git diff --quiet -- profiles/ oracles.example.json docs/oracles-and-checksums.md && \
+            [ -z "$(git ls-files --others --exclude-standard -- profiles/)" ] && \
+            { echo "No tracked profile changes to commit."; exit 0; }
+
+          BRANCH="bot/autohotkey-oracles"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add -- profiles/ oracles.example.json docs/oracles-and-checksums.md
+          git commit -m "chore(profiles): update upstream AutoHotkey Tier-1 profiles"
+          git push --force-with-lease origin "$BRANCH"
+
+          {
+            cat .dist/oracle-update.md
+            echo ""
+            echo "### Verification Gates"
+            echo "- Status: **${GATE_STATUS}**"
+          } > .dist/pr-body.md
+
+          if gh pr view "$BRANCH" >/dev/null 2>&1; then
+            gh pr edit "$BRANCH" --body-file .dist/pr-body.md
+          else
+            EXTRA=""
+            if [ "$GATE_OUTCOME" != "success" ]; then
+              EXTRA="--draft"
+            fi
+            # shellcheck disable=SC2086
+            gh pr create --base main --head "$BRANCH" $EXTRA \
+              --title "chore(profiles): update upstream AutoHotkey Tier-1 profiles" \
+              --body-file .dist/pr-body.md
+          fi
+
+          if [ "$GATE_OUTCOME" != "success" ]; then
+            echo "::error::Verification gates failed against updated AutoHotkey oracles: ${GATE_STATUS}"
+            exit 1
+          fi

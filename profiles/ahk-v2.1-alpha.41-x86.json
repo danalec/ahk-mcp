@@ -1,0 +1,58 @@
+{
+  "name": "ahk-v2.1-alpha.41-x86",
+  "oracle": "v2.1-x86",
+  "dialect": "v2.1",
+  "version": "2.1-alpha.41",
+  "isLatest": true,
+  "upstreamUrl": "https://github.com/AutoHotkey/AutoHotkey/releases/tag/v2.1-alpha.41",
+  "license": "GPL-2.0-only (not redistributed; user-supplied binary)",
+  "sha256": "451fd9f337a86a769c92561f777a06fd7f48f4a497b696ec229d7c032717f78a",
+  "bits": 32,
+  "timestamp": 1797735835,
+  "imageBase": 4194304,
+  "rvas": {
+    "dbgpCommands": {
+      "run": 32048,
+      "step_into": 32068,
+      "step_over": 32088,
+      "step_out": 32108,
+      "break": 32194,
+      "stop": 32228,
+      "detach": 32255,
+      "status": 31267,
+      "stack_get": 33703,
+      "stack_depth": 33651,
+      "context_get": 34189,
+      "context_names": 34153,
+      "property_get": 34876,
+      "property_set": 39818,
+      "property_value": 34898,
+      "feature_get": 31337,
+      "feature_set": 31823,
+      "breakpoint_set": 32292,
+      "breakpoint_get": 33055,
+      "breakpoint_update": 33165,
+      "breakpoint_remove": 33450,
+      "breakpoint_list": 33568,
+      "stdout": 41749,
+      "stderr": 41774,
+      "typemap_get": 34840,
+      "source": 40770
+    },
+    "g_script": 893128,
+    "g_script_is_ptr": false,
+    "preExecLine": 30002,
+    "mCurrLine": 892996,
+    "preExecLineAbi": "stdcall_1",
+    "mSocket": 892992
+  },
+  "offsets": {
+    "lineFileIndex": 2,
+    "lineLineNumber": 4,
+    "lineNextLine": 20,
+    "lineBreakpoint": 32
+  },
+  "quirks": [
+    "moduleEntryStop"
+  ]
+}

@@ -1,0 +1,19 @@
+[package]
+name = "ahk-mcp-monitor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Floating VST-patchbay semaphore monitor for ahk-mcp and connected MCP servers"
+
+[[bin]]
+name = "ahk-mcp-monitor"
+path = "src/main.rs"
+
+[dependencies]
+ahk-mcp-monitor-core = { path = "../../crates/core" }
+
+[target.'cfg(windows)'.dependencies]
+ahk-mcp-monitor-win = { path = "../../crates/win" }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+ahk-mcp-monitor-x11 = { path = "../../crates/x11" }

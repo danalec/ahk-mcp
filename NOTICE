@@ -1,0 +1,21 @@
+ahk-mcp
+Copyright 2026 Dan Alec Yamaguchi
+
+This product is dual-licensed under the GNU Affero General Public License v3.0
+(AGPL-3.0-only; see LICENSE) for open-source use, or a commercial license for
+closed-source / proprietary / SaaS deployments (contact danalec@gmail.com).
+It is a clean-room implementation containing NO AutoHotkey source code and
+NO AutoHotkey binary code.
+
+Third-Party Runtime Notice (Not Redistributed):
+- Vanilla AutoHotkey (v1.1, v2.0, v2.1-alpha: https://github.com/AutoHotkey/AutoHotkey)
+  and AutoHotkey_H (https://github.com/HotKeyIt/ahkdll-v1-release,
+  https://github.com/HotKeyIt/ahkdll-v2-release, https://github.com/thqby/AutoHotkey_H)
+  are licensed under the GNU General Public License v2.0 (GPL-2.0-only).
+- This repository and its build outputs MUST NOT redistribute any AutoHotkey
+  executables, DLLs, installers, archives, or GPL-2.0 source code. Users must
+  obtain and install official AutoHotkey binaries directly from upstream.
+- Metadata files under profiles/*.json contain solely factual PE inspection
+  attributes (SHA-256 checksums, bitness, COFF timestamps, image bases, RVAs,
+  and structure offsets) used to identify and instrument unmodified user-supplied
+  binaries at runtime.
